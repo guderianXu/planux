@@ -1,0 +1,4 @@
+menu "Planux packages"
+source "$BR2_EXTERNAL_PLANUX_PATH/package/planux-base/Config.in"
+source "$BR2_EXTERNAL_PLANUX_PATH/package/planux-desktop-preview/Config.in"
+endmenu

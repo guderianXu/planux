@@ -1,0 +1,5 @@
+config BR2_PACKAGE_PLANUX_BASE
+	bool "Planux C base commands"
+	select BR2_PACKAGE_OPENSSL
+	help
+	  Planux-owned init, shell, and basic commands written in C.

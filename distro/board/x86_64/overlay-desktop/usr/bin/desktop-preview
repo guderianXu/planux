@@ -1,0 +1,45 @@
+#!/bin/dash
+set -eu
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin
+export HOME=/data SHELL=/bin/sh
+export LANG=C.UTF-8
+export XDG_RUNTIME_DIR=/run/planux-preview
+export WAYLAND_DISPLAY=wayland-0
+export LIBSEAT_BACKEND=builtin
+export SEATD_VTBOUND=${SEATD_VTBOUND:-0}
+
+umask 077
+mkdir -p "${XDG_RUNTIME_DIR}" /dev/pts
+if [ ! -c /dev/pts/ptmx ]; then
+    mount -t devpts -o mode=0620,ptmxmode=0666 devpts /dev/pts
+fi
+dbus-uuidgen --ensure=/etc/machine-id
+cp /etc/machine-id /var/lib/dbus/machine-id
+
+if [ ! -S /run/udev/control ]; then
+    udevd --daemon
+    udevadm trigger --type=subsystems --action=add
+    udevadm trigger --type=devices --action=add
+    udevadm settle --timeout=10
+fi
+
+weston --backend=drm --renderer=pixman --idle-time=0 \
+    --socket="${WAYLAND_DISPLAY}" --config=/etc/planux-preview.ini &
+weston_pid=$!
+trap 'kill "${weston_pid}" 2>/dev/null || :; wait "${weston_pid}" || :' EXIT
+trap 'exit 0' HUP INT TERM
+
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if [ -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" ]; then
+        export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
+        export MACOS_SHELL_RENDER_MODE=software
+        export MACOS_PREVIEW_WIDTH=1152 MACOS_PREVIEW_HEIGHT=704
+        export MACOS_SHELL_RENDER_TELEMETRY_JSON="${XDG_RUNTIME_DIR}/shell-render.json"
+        dbus-run-session -- /usr/bin/macos-desktop-shell --preview
+        exit
+    fi
+    kill -0 "${weston_pid}" 2>/dev/null || break
+    sleep 1
+done
+echo 'Planux desktop preview: Weston did not provide a Wayland socket.' >&2
+exit 1

@@ -1,0 +1,48 @@
+From: Planux <planux@localhost>
+Subject: [PATCH] PM: expose the number of disk image restores in this session
+
+The caller of hybrid sleep resumes through the same sysfs write after a
+RAM wake and after restoring a disk image. Expose a read-only counter so
+userspace can discard the old sleep deadline after a disk restore.
+
+--- a/kernel/power/hibernate.c
++++ b/kernel/power/hibernate.c
+@@ -47,6 +47,7 @@
+ dev_t swsusp_resume_device;
+ sector_t swsusp_resume_block;
+ __visible int in_suspend __nosavedata;
++static unsigned long hibernate_restore_count;
+ 
+ static char hibernate_compressor[CRYPTO_MAX_ALG_NAME] = CONFIG_HIBERNATION_DEF_COMP;
+ 
+@@ -363,6 +364,7 @@
+ 		pr_err("Error %d creating image\n", error);
+ 
+ 	if (!in_suspend) {
++		hibernate_restore_count++;
+ 		events_check_enabled = false;
+ 		clear_or_poison_free_pages();
+ 	}
+@@ -1401,12 +1403,22 @@
+ 
+ power_attr(reserved_size);
+ 
++static ssize_t hibernate_restore_count_show(struct kobject *kobj,
++					 struct kobj_attribute *attr,
++					 char *buf)
++{
++	return sysfs_emit(buf, "%lu\n", READ_ONCE(hibernate_restore_count));
++}
++
++power_attr_ro(hibernate_restore_count);
++
+ static struct attribute *g[] = {
+ 	&disk_attr.attr,
+ 	&resume_offset_attr.attr,
+ 	&resume_attr.attr,
+ 	&image_size_attr.attr,
+ 	&reserved_size_attr.attr,
++	&hibernate_restore_count_attr.attr,
+ 	NULL,
+ };
+ 

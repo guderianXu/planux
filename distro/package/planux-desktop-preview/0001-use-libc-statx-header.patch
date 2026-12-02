@@ -1,0 +1,13 @@
+Use the existing sys/stat.h declaration of statx. Linux's UAPI header
+redeclares the same structure with the musl 1.2.6 toolchain.
+
+--- a/linux-desktop/src/finder/trash_store.h
++++ b/linux-desktop/src/finder/trash_store.h
+@@ -15,7 +15,6 @@
+ #include <sys/stat.h>
+ #include <sys/syscall.h>
+ #include <linux/fs.h>
+-#include <linux/stat.h>
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <cerrno>

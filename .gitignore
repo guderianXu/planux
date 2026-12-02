@@ -1,0 +1,13 @@
+/linux-source/
+/desktop-source/
+/vm/vendor/
+/vm/out/
+/distro/src/planux-cmd
+/distro/src/sh
+/distro/src/init
+/distro/src/planux-powerd
+/distro/src/wifi
+/distro/src/planux-dhcp-hook
+*.o
+__pycache__/
+*.pyc

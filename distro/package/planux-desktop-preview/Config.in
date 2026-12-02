@@ -1,0 +1,17 @@
+config BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW
+	bool "Planux desktop preview"
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_PACKAGE_QT6DECLARATIVE_QUICK
+	depends on BR2_PACKAGE_QT6WAYLAND
+	depends on BR2_PACKAGE_WESTON_DRM
+	select BR2_PACKAGE_PLANUX_VTERM
+	select BR2_PACKAGE_PLANUX_CJK_FONT
+	help
+	  Build the pinned Linux desktop Shell for a nested Qt preview
+	  window inside the Weston development session.
+
+config BR2_PACKAGE_PLANUX_VTERM
+	bool
+
+config BR2_PACKAGE_PLANUX_CJK_FONT
+	bool

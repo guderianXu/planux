@@ -1,0 +1,18 @@
+From: Planux <planux@localhost>
+Subject: [PATCH] PM: clear the wakeup count check when hibernate returns
+
+Like pm_suspend(), hibernate() can be called after userspace arms a
+wakeup count check. Hybrid sleep can return after a matched check and
+a later RTC wake. Clear the old check before releasing the sleep lock
+so the RTC event does not abort the next hibernation.
+
+--- a/kernel/power/hibernate.c
++++ b/kernel/power/hibernate.c
+@@ -896,6 +896,7 @@
+ 	pm_restore_console();
+ 	hibernate_release();
+  Unlock:
++	events_check_enabled = false;
+ 	unlock_system_sleep(sleep_flags);
+ 	pr_info("hibernation exit\n");
+ 

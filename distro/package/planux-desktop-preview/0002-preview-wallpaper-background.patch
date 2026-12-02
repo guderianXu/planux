@@ -1,0 +1,22 @@
+Keep icon placeholders out of the wallpaper on images without local
+wallpaper resources. The settings loader snapshots its inputs, so filter
+them before passing them in.
+
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -274,9 +274,13 @@
+     const bool standaloneShell = qtCompositorSession
+         && qEnvironmentVariable("MACOS_DESKTOP_SESSION_MODE") == QStringLiteral("standalone");
+     DesktopSettingsController desktopSettings;
++    const auto wallpaperFile = [&assetUrls](const QString &key) {
++        const QUrl url = assetUrls.value(key).toUrl();
++        return url.isLocalFile() ? url.toString() : QString();
++    };
+     desktopSettings.setWallpaperDefaults(
+-        assetUrls.value(QStringLiteral("wallpaper/macos-forest.png")).toUrl().toString(),
+-        assetUrls.value(QStringLiteral("wallpaper/macos-forest-hires.png")).toUrl().toString());
++        wallpaperFile(QStringLiteral("wallpaper/macos-forest.png")),
++        wallpaperFile(QStringLiteral("wallpaper/macos-forest-hires.png")));
+     desktopSettings.setStandaloneSession(standaloneShell);
+     if (standaloneShell) linuxServices.bindNotificationSettings(&desktopSettings, &notificationService);
+     WidgetModel widgetModel;

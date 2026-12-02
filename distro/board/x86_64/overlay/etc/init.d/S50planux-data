@@ -1,0 +1,18 @@
+#!/bin/sh
+# Mount the separate persistent data disk. The system image is replaceable.
+case "$1" in
+  start)
+    mkdir -p /data
+    if [ -b /dev/vdb ]; then
+      mount -t ext4 /dev/vdb /data || echo "Planux: failed to mount /dev/vdb" >&2
+    else
+      echo "Planux: no data disk attached" >&2
+    fi
+    ;;
+  stop)
+    if mountpoint -q /data; then
+      sync
+      umount -l /data
+    fi
+    ;;
+esac
