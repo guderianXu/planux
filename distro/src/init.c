@@ -219,7 +219,8 @@ int main(void)
     load_wireless_drivers();
     make_directory("/data");
     int native_boot = has_boot_argument("planux.native=1");
-    int protected_desktop = native_boot && has_boot_argument("planux.sway=1");
+    int sway_boot = has_boot_argument("planux.sway=1");
+    int protected_desktop = native_boot && sway_boot;
     if (!native_boot && mount("/dev/vdb", "/data", "ext4", 0, NULL) < 0)
         fprintf(stderr, "init: /data unavailable: %s\n", strerror(errno));
     int codex_guest = setup_codex_guest();
@@ -228,15 +229,16 @@ int main(void)
     puts(native_boot ? "Planux 0.2 - UEFI desktop preview" :
          "Planux 0.2 - C commands (type help)");
 
-    // This image must acknowledge the lock before any automatic sleep.
-    // Keep the desktop power policy disabled until that handshake is supported.
-    pid_t power_pid = protected_desktop ? -1 : fork();
+    pid_t power_pid = fork();
     if (power_pid == 0) {
-        execl("/sbin/planux-powerd", "planux-powerd", (char *)NULL);
+        if (sway_boot)
+            execl("/sbin/planux-powerd", "planux-powerd", "--lock-desktop", (char *)NULL);
+        else
+            execl("/sbin/planux-powerd", "planux-powerd", (char *)NULL);
         perror("init: planux-powerd");
         _exit(127);
     }
-    if (!protected_desktop && power_pid < 0) perror("init: fork planux-powerd");
+    if (power_pid < 0) perror("init: fork planux-powerd");
     pid_t desktop_pid = start_desktop_preview(native_boot);
     if (native_boot && !protected_desktop && desktop_pid < 0) show_native_console();
 
@@ -251,6 +253,7 @@ int main(void)
             pid_t finished = waitpid(-1, NULL, 0);
             if (finished == desktop_pid) desktop_pid = -1;
             if (finished == proxy_pid) proxy_pid = -1;
+            if (finished == power_pid) power_pid = -1;
             continue;
         }
         shell_pid = fork();

@@ -4,24 +4,13 @@ set -eu
 export XDG_RUNTIME_DIR=/run/planux-sway
 export LIBSEAT_BACKEND=seatd
 export SEATD_SOCK=/run/seatd.sock
-export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
-export WLR_RENDERER=pixman
-export MACOS_SHELL_RENDER_MODE=software
+export QT_QPA_PLATFORM=wayland
 export MACOS_PREVIEW_WIDTH=1152 MACOS_PREVIEW_HEIGHT=704
-export MACOS_SHELL_RENDER_TELEMETRY_JSON="$XDG_RUNTIME_DIR/shell-render.json"
+export PLANUX_DESKTOP_MENU=1
+export GSETTINGS_BACKEND=keyfile
+export PLANUX_NO_STATUS_NOTIFIER=1
 unset WAYLAND_DISPLAY
 
-set --
-if [ "${SEATD_VTBOUND:-0}" = 1 ]; then
-    if [ ! -f /etc/planux-lock-enabled ]; then
-        echo 'Choose a password for the Planux desktop account (planux).'
-        /usr/sbin/lock-setup
-    else
-        set -- --login
-    fi
-fi
-
-/usr/libexec/planux-start-sway --prepare
 mkdir -p /dev/shm
 shm_mounted=false
 while read -r device directory rest; do
@@ -31,13 +20,35 @@ while read -r device directory rest; do
     fi
 done < /proc/mounts
 "$shm_mounted" || mount -t tmpfs -o mode=1777,nosuid,nodev,noexec tmpfs /dev/shm
+if [ "${SEATD_VTBOUND:-0}" = 1 ]; then
+    /usr/libexec/planux-greeter
+fi
+
+/usr/libexec/planux-start-sway --prepare
 seatd -u planux -l error &
 seat_pid=$!
-trap 'kill "$seat_pid" 2>/dev/null || :; wait "$seat_pid" || :' EXIT
+menu_pid=
+cleanup()
+{
+    if [ -n "$menu_pid" ]; then
+        kill "$menu_pid" 2>/dev/null || :
+        wait "$menu_pid" || :
+    fi
+    kill "$seat_pid" 2>/dev/null || :
+    wait "$seat_pid" || :
+}
+trap cleanup EXIT
 trap 'exit 0' HUP INT TERM
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
     if [ -S "$SEATD_SOCK" ]; then
-        /usr/libexec/planux-start-sway "$@"
+        /usr/sbin/planux-desktopd &
+        menu_pid=$!
+        for attempt in 1 2 3; do
+            [ -S /run/planux-desktop/control.sock ] && break
+            kill -0 "$menu_pid" 2>/dev/null || break
+            sleep 1
+        done
+        /usr/libexec/planux-start-sway
         exit
     fi
     kill -0 "$seat_pid" 2>/dev/null || break

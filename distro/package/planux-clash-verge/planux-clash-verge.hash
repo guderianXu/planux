@@ -1,0 +1,3 @@
+# Digest published with the upstream GitHub release. Only its static cores
+# and data files are used. The application itself is built from source.
+sha256  add8564811ba4d2305da443288d23a26c5ed19674b676a0bb58b99ec4f7d13cf  Clash.Verge_2.5.10_amd64.deb

@@ -1,0 +1,65 @@
+#!/bin/dash
+set -eu
+
+requested=${PLANUX_RENDERER_REQUESTED:-software}
+compositor=${WLR_RENDERER:-pixman}
+reason=${PLANUX_RENDERER_REASON:-selected-software}
+runtime=${XDG_RUNTIME_DIR:?}
+status="$runtime/renderer.status"
+telemetry="$runtime/shell-render.json"
+export MACOS_SHELL_RENDER_TELEMETRY_JSON="$telemetry"
+umask 077
+
+publish()
+{
+    printf 'requested=%s\ncompositor=%s\nshell=%s\nreason=%s\n' \
+        "$requested" "$compositor" "$1" "$reason" > "$status"
+}
+
+# The marker persists until the next session. It never represents a lock ack.
+: > "$runtime/.renderer-shell-started"
+rm -f "$telemetry"
+
+if [ "$compositor" = gles2 ]; then
+    unset QT_QUICK_BACKEND MACOS_SHELL_RENDER_MODE
+    export QSG_RHI_BACKEND=opengl
+    publish starting-opengl
+    macos-desktop-shell --preview &
+    shell_pid=$!
+    stop_shell()
+    {
+        kill "$shell_pid" 2>/dev/null || :
+        wait "$shell_pid" 2>/dev/null || :
+    }
+    trap 'stop_shell; exit 1' HUP INT TERM
+
+    attempts=0
+    while [ "$attempts" -lt 40 ] && kill -0 "$shell_pid" 2>/dev/null; do
+        # Qt's QSGRendererInterface::OpenGL value is 3. Verify that the
+        # desktop root has submitted a frame before reporting the backend.
+        if [ -s "$telemetry" ] && jq -e --argjson pid "$shell_pid" '
+            .processPid == $pid and
+            any(.windows[]?;
+                .objectName == "desktopSessionRoot" and .alive and
+                .actualBackend == "3" and .submittedFrames > 0)
+        ' "$telemetry" >/dev/null 2>&1; then
+            publish opengl
+            wait "$shell_pid"
+            exit "$?"
+        fi
+        attempts=$((attempts + 1))
+        sleep 0.5
+    done
+
+    # Replacing only the shell leaves the compositor and lock state intact.
+    stop_shell
+    trap - HUP INT TERM
+    reason=qt-gpu-startup-failed
+    echo 'Planux: Qt OpenGL startup failed, retrying with software' >&2
+    rm -f "$telemetry"
+fi
+
+unset QSG_RHI_BACKEND
+export QT_QUICK_BACKEND=software MACOS_SHELL_RENDER_MODE=software
+publish software
+exec macos-desktop-shell --preview

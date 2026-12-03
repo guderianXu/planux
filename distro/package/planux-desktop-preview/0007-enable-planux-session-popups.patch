@@ -1,0 +1,84 @@
+Enable the system menu in the Planux Sway preview session.
+
+--- a/linux-desktop/qml/MacosDesktop/TopBar.qml
++++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+@@ -18,6 +18,8 @@
+     property bool desktopRefreshAvailable: false
+     signal systemActionRequested(string action)
+     property bool standaloneSession: false
++    readonly property bool planuxSession: typeof desktopSettings !== "undefined" && desktopSettings
++        && (desktopSettings.state.systemActions || ({})).backend === "Planux desktop service"
+     property bool qaAppleMenu: false
+     signal ordinaryWindowMenuOpenChanged(bool opened,string ownerName)
+     property var panelWindow:null
+@@ -894,7 +896,7 @@
+         onHeightChanged: bar.scheduleInputRegionLayout()
+         Item {
+             id: appleMenuTrigger
+-            property bool interactive: bar.standaloneSession
++            property bool interactive: bar.standaloneSession || bar.planuxSession
+             width: 18; height: 20
+             Image {
+                 anchors.centerIn: parent
+@@ -906,7 +908,7 @@
+             }
+             MouseArea {
+                 anchors.fill: parent
+-                enabled: bar.standaloneSession
++                enabled: appleMenuTrigger.interactive
+                 acceptedButtons: Qt.LeftButton | Qt.RightButton
+                 onClicked: function(mouse) {
+                     if (inputRouter.isPrimaryButton(mouse.button) || inputRouter.isContextButton(mouse.button)) {
+@@ -1031,8 +1033,7 @@
+             bar.dismissWindowMenu()
+             menuContent.setHighlight(-1)
+             menuContent.forceActiveFocus()
+-            if (typeof desktopSettings !== "undefined" && desktopSettings
+-                && (desktopSettings.state.systemActions || ({})).backend === "Planux desktop service")
++            if (bar.planuxSession)
+                 desktopSettings.refreshDomain("systemActions")
+         }
+         background: Rectangle { radius: 11; color: ThemeTokens.surfaceElevated; border.color: ThemeTokens.border; border.width: 1 }
+@@ -1243,9 +1244,7 @@
+             objectName: "batteryStatusTrigger"
+             width: Math.max(28, batteryStatusRow.implicitWidth + 8)
+             visible: bar.shouldShow("controlcenter-battery-id", true, (bar.serviceSnapshot.power || ({})).available === true)
+-            interactive: (bar.serviceSnapshot.power || ({})).available === true
+-                || (typeof desktopSettings !== "undefined" && desktopSettings
+-                    && (desktopSettings.powerProfileState || ({})).available === true)
++            interactive: (bar.serviceSnapshot.power || ({})).available === true || bar.planuxSession
+             active: bar.activeRightPopup === "battery"
+             accessibleName: "电池 " + bar.batteryPercent()
+             onTriggered: bar.rightPopupRequested("battery", batteryStatusTrigger)
+--- a/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
++++ b/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
+@@ -75,9 +75,9 @@
+                 Accessible.role: Accessible.CheckBox
+                 Accessible.name: "Wi‑Fi"
+                 Accessible.checkable: true
+-                Accessible.checked: wifiService && wifiService.wifiEnabled
+-                Rectangle { anchors.fill: parent; radius: 13; color: wifiService && wifiService.wifiEnabled ? ThemeTokens.accent : ThemeTokens.switchOff }
+-                Rectangle { width: 22; height: 22; radius: 11; y: 2; x: wifiService && wifiService.wifiEnabled ? 18 : 2; color: ThemeTokens.switchThumb; Behavior on x { NumberAnimation { duration: 130 } } }
++                Accessible.checked: wifiService && wifiService.available && wifiService.wifiEnabled
++                Rectangle { anchors.fill: parent; radius: 13; color: radioSwitch.Accessible.checked ? ThemeTokens.accent : ThemeTokens.switchOff }
++                Rectangle { width: 22; height: 22; radius: 11; y: 2; x: radioSwitch.Accessible.checked ? 18 : 2; color: ThemeTokens.switchThumb; Behavior on x { NumberAnimation { duration: 130 } } }
+                 TapHandler {
+                     enabled: wifiService && wifiService.available && !wifiService.busy
+                     acceptedButtons: Qt.LeftButton
+@@ -96,14 +96,14 @@
+         Rectangle { width: parent.width; height: 1; color: ThemeTokens.divider }
+         Text {
+             width: parent.width
+-            visible: wifiService && wifiService.errorText !== ""
++            visible: wifiService && wifiService.available && wifiService.errorText !== ""
+             text: wifiService ? wifiService.errorText : ""
+             color: ThemeTokens.errorText; font.pixelSize: 11; wrapMode: Text.WordWrap
+         }
+         Text {
+             width: parent.width
+             visible: !wifiService || !wifiService.available
+-            text: wifiService ? (wifiService.errorText || "未检测到 Wi‑Fi 硬件") : "Wi‑Fi 服务不可用"
++            text: wifiService ? "未检测到可用的 Wi‑Fi 接口" : "Wi‑Fi 服务不可用"
+             color: ThemeTokens.mutedText; font.pixelSize: 12; wrapMode: Text.WordWrap
+         }
+         Text { text: "可用网络"; visible: wifiService && wifiService.available && wifiService.wifiEnabled; color: ThemeTokens.mutedText; font.pixelSize: 11 }

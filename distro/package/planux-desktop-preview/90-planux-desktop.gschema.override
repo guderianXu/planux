@@ -1,0 +1,5 @@
+[org.gnome.desktop.interface]
+gtk-theme='Planux'
+
+[org.gnome.desktop.wm.preferences]
+button-layout='close,minimize,maximize:'

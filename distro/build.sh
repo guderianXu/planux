@@ -51,8 +51,9 @@ if [[ -f "${platform_stamp}" && "$(cat "${platform_stamp}")" != "${platform_sha}
   make -C "${buildroot_dir}" O="${output_dir}" clean
 fi
 make -C "${buildroot_dir}" O="${output_dir}" BR2_EXTERNAL="${source_dir}" planux_c_x86_64_defconfig
-make -C "${buildroot_dir}" O="${output_dir}" planux-base-dirclean
+make -C "${buildroot_dir}" O="${output_dir}" planux-base-dirclean planux-codex-dirclean
 make -C "${buildroot_dir}" O="${output_dir}" -j"$(nproc)"
+python3 "${source_dir}/tools/check-builtin-apps.py" --codex-only "${output_dir}/images/rootfs.ext4"
 
 exec 9>"${source_dir}/release/.image.lock"
 flock -n 9 || { echo 'Power off Planux before publishing a new system image.' >&2; exit 1; }

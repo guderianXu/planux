@@ -6,4 +6,6 @@ if [ ! -f /etc/planux-lock-enabled ]; then
     echo 'Planux: configure a desktop account password before locking.' >&2
     exit 1
 fi
+export QT_QUICK_BACKEND=software
+unset QSG_RHI_BACKEND
 exec /usr/bin/macos-desktop-lock-preview --session-lock

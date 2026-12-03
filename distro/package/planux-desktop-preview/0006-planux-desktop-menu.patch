@@ -1,0 +1,799 @@
+Connect the existing desktop menu to Planux system services.
+
+--- a/linux-desktop/src/linux_adapters/wifi_service.h
++++ b/linux-desktop/src/linux_adapters/wifi_service.h
+@@ -9,6 +9,7 @@
+ class WifiService final : public QObject {
+     Q_OBJECT
+     Q_PROPERTY(QObject *profiles READ profiles CONSTANT)
++    Q_PROPERTY(bool planuxBackend READ planuxBackend CONSTANT)
+     Q_PROPERTY(bool available READ available NOTIFY availableChanged)
+     Q_PROPERTY(bool wifiEnabled READ wifiEnabled NOTIFY wifiEnabledChanged)
+     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+@@ -24,6 +25,7 @@
+     ~WifiService() override;
+ 
+     QObject *profiles() const;
++    bool planuxBackend() const;
+     bool available() const;
+     bool wifiEnabled() const;
+     bool busy() const;
+@@ -54,9 +56,10 @@
+     void operationTimedOut();
+ 
+ private:
+-    enum class Operation { None, Radio, Devices, Networks, Toggle, Connect, Disconnect };
++    enum class Operation { None, Radio, Devices, Status, Networks, Toggle, Connect, Disconnect };
+ 
+-    void startProcess(Operation operation, const QStringList &arguments);
++    void startProcess(Operation operation, const QStringList &arguments, const QByteArray &secret = {});
++    void startRadioProbe();
+     void startDeviceProbe();
+     void startNetworkScan();
+     void finishRefresh(const QString &connectedSsid = QString());
+@@ -71,6 +74,7 @@
+     void setErrorText(const QString &value);
+ 
+     WifiProfiles *profiles_;
++    const bool planux_ = qEnvironmentVariableIntValue("PLANUX_DESKTOP_MENU") == 1;
+     QProcess process_;
+     QTimer timeout_;
+     Operation operation_ = Operation::None;
+--- a/linux-desktop/src/linux_adapters/wifi_service.cpp
++++ b/linux-desktop/src/linux_adapters/wifi_service.cpp
+@@ -8,6 +8,88 @@
+ namespace {
+ 
+ constexpr int kOperationTimeoutMs = 12000;
++const QString planuxControl = QStringLiteral("/usr/bin/planux-desktopctl");
++
++int hexDigit(char value) {
++    if (value >= '0' && value <= '9') return value - '0';
++    if (value >= 'a' && value <= 'f') return value - 'a' + 10;
++    if (value >= 'A' && value <= 'F') return value - 'A' + 10;
++    return -1;
++}
++
++QString decodeSsid(const QByteArray &value) {
++    QByteArray decoded;
++    for (qsizetype i = 0; i < value.size(); ++i) {
++        const char byte = value[i];
++        if (byte != '\\') {
++            decoded += byte;
++            continue;
++        }
++        if (++i >= value.size()) return {};
++        switch (value[i]) {
++        case '\\': decoded += '\\'; break;
++        case '"': decoded += '"'; break;
++        case 'n': decoded += '\n'; break;
++        case 'r': decoded += '\r'; break;
++        case 't': decoded += '\t'; break;
++        case 'e': decoded += '\x1b'; break;
++        case 'x': {
++            if (i + 2 >= value.size()) return {};
++            const int high = hexDigit(value[i + 1]);
++            const int low = hexDigit(value[i + 2]);
++            if (high < 0 || low < 0) return {};
++            decoded += char(high * 16 + low);
++            i += 2;
++            break;
++        }
++        default: return {};
++        }
++    }
++    const QString result = QString::fromUtf8(decoded);
++    return decoded.size() <= 32 && !decoded.contains('\0') && result.toUtf8() == decoded ? result : QString();
++}
++
++QString statusSsid(const QByteArray &status) {
++    QString ssid;
++    bool connected = false;
++    for (const auto &line : status.split('\n')) {
++        if (line == "wpa_state=COMPLETED") connected = true;
++        if (line.startsWith("ssid=")) ssid = decodeSsid(line.mid(5));
++    }
++    return connected ? ssid : QString();
++}
++
++QVariantList parsePlanuxScan(const QByteArray &scan, const QString &device, const QString &connected) {
++    QString escapedRows;
++    for (const auto &line : scan.split('\n')) {
++        const auto columns = line.split('\t');
++        if (columns.size() != 5) continue;
++        const QString ssid = decodeSsid(columns[4]);
++        if (ssid.isEmpty()) continue;
++        const QByteArray flags = columns[3];
++        QString security;
++        if (flags.contains("WPA2-PSK") || flags.contains("RSN-PSK"))
++            security = QStringLiteral("WPA2");
++        else if (flags.contains("SAE"))
++            security = QStringLiteral("WPA3");
++        else if (!flags.contains("WPA") && !flags.contains("RSN") && !flags.contains("WEP")
++                 && !flags.contains("OWE") && !flags.contains("WAPI") && !flags.contains("PRIVACY")
++                 && !flags.contains("DPP"))
++            security = QStringLiteral("--");
++        else
++            security = QStringLiteral("不支持的安全类型");
++        QString escaped = ssid;
++        if (escaped.contains('\n') || escaped.contains('\r')) continue;
++        escaped.replace('\\', QStringLiteral("\\\\"));
++        escaped.replace(':', QStringLiteral("\\:"));
++        bool signalOk = false;
++        const int signalDbm = columns[2].toInt(&signalOk);
++        escapedRows += QStringLiteral("%1:%2:%3:%4:%5\n")
++            .arg(ssid == connected ? QStringLiteral("*") : QString(), escaped, security,
++                 QString::number(signalOk ? 2 * (qBound(-100, signalDbm, -50) + 100) : 0), device);
++    }
++    return WifiParsing::parseTerseWifiRows(escapedRows);
++}
+ 
+ QString commandError(const QByteArray &stderrBytes, const QString &fallback) {
+     const QString text = QString::fromLocal8Bit(stderrBytes).trimmed();
+@@ -36,7 +118,8 @@
+     }
+ }
+ 
+-QObject *WifiService::profiles() const { return profiles_; }
++QObject *WifiService::profiles() const { return planux_ ? nullptr : profiles_; }
++bool WifiService::planuxBackend() const { return planux_; }
+ 
+ bool WifiService::available() const { return available_; }
+ bool WifiService::wifiEnabled() const { return wifiEnabled_; }
+@@ -94,7 +177,7 @@
+     emit errorTextChanged();
+ }
+ 
+-void WifiService::startProcess(Operation operation, const QStringList &arguments) {
++void WifiService::startProcess(Operation operation, const QStringList &arguments, const QByteArray &secret) {
+     if (process_.state() != QProcess::NotRunning) {
+         process_.kill();
+         process_.waitForFinished(100);
+@@ -103,7 +186,12 @@
+     process_.setProgram(arguments.constFirst());
+     process_.setArguments(arguments.mid(1));
+     process_.start();
+-    timeout_.start(kOperationTimeoutMs);
++    if (planux_) {
++        if (!secret.isEmpty()) process_.write(secret);
++        process_.closeWriteChannel();
++    }
++    timeout_.start(planux_ && operation == Operation::Connect ? 75000
++                  : planux_ && operation == Operation::Networks ? 25000 : kOperationTimeoutMs);
+ }
+ 
+ void WifiService::refresh() {
+@@ -111,11 +199,20 @@
+     setBusy(true);
+     setState(QStringLiteral("scanning"));
+     setErrorText(QString());
+-    startProcess(Operation::Radio, {QStringLiteral("nmcli"), QStringLiteral("-t"), QStringLiteral("-f"),
+-                                    QStringLiteral("WIFI"), QStringLiteral("radio")});
++    startRadioProbe();
++}
++
++void WifiService::startRadioProbe() {
++    if (planux_) startProcess(Operation::Radio, {planuxControl, QStringLiteral("wifi-radio")});
++    else startProcess(Operation::Radio, {QStringLiteral("nmcli"), QStringLiteral("-t"), QStringLiteral("-f"),
++                                         QStringLiteral("WIFI"), QStringLiteral("radio")});
+ }
+ 
+ void WifiService::startDeviceProbe() {
++    if (planux_) {
++        startProcess(Operation::Devices, {planuxControl, QStringLiteral("wifi-devices")});
++        return;
++    }
+     startProcess(Operation::Devices,
+                  {QStringLiteral("nmcli"), QStringLiteral("-t"), QStringLiteral("--escape"),
+                   QStringLiteral("yes"), QStringLiteral("-f"), QStringLiteral("DEVICE,TYPE,STATE,CONNECTION"),
+@@ -124,6 +221,10 @@
+ 
+ void WifiService::startNetworkScan() {
+     setState(QStringLiteral("scanning"));
++    if (planux_) {
++        startProcess(Operation::Networks, {planuxControl, QStringLiteral("wifi-scan"), deviceName_});
++        return;
++    }
+     startProcess(Operation::Networks,
+                  {QStringLiteral("nmcli"), QStringLiteral("-t"), QStringLiteral("--escape"),
+                   QStringLiteral("yes"), QStringLiteral("-f"),
+@@ -133,7 +234,7 @@
+ }
+ 
+ void WifiService::finishRefresh(const QString &connectedSsid) {
+-    profiles_->refresh(deviceName_);
++    if (!planux_) profiles_->refresh(deviceName_);
+     setConnectedSsid(connectedSsid);
+     setBusy(false);
+     if (!wifiEnabled_) {
+@@ -165,7 +266,9 @@
+     const QByteArray stdoutBytes = process_.readAllStandardOutput();
+     const QByteArray stderrBytes = process_.readAllStandardError();
+     if (exitStatus != QProcess::NormalExit || exitCode != 0) {
+-        failOperation(commandError(stderrBytes, QStringLiteral("NetworkManager 操作失败")), completed == Operation::Radio || completed == Operation::Devices);
++        failOperation(commandError(stderrBytes, planux_ ? QStringLiteral("Planux Wi-Fi 操作失败")
++                                                        : QStringLiteral("NetworkManager 操作失败")),
++                      completed == Operation::Radio || completed == Operation::Devices);
+         return;
+     }
+ 
+@@ -174,7 +277,7 @@
+         const QString radio = QString::fromLocal8Bit(stdoutBytes).trimmed();
+         setAvailable(true);
+         setWifiEnabledValue(radio.compare(QStringLiteral("enabled"), Qt::CaseInsensitive) == 0);
+-        if (!wifiEnabled_) {
++        if (!wifiEnabled_ && !planux_) {
+             setNetworks({});
+             finishRefresh();
+         } else {
+@@ -184,6 +287,26 @@
+     }
+     case Operation::Devices: {
+         QString selectedDevice;
++        if (planux_) {
++            for (const QByteArray &line : stdoutBytes.split('\n')) {
++                if (!line.trimmed().isEmpty()) {
++                    selectedDevice = QString::fromUtf8(line.trimmed());
++                    break;
++                }
++            }
++            setDeviceName(selectedDevice);
++            setAvailable(!selectedDevice.isEmpty());
++            if (selectedDevice.isEmpty()) {
++                setNetworks({});
++                failOperation(QStringLiteral("未检测到 Wi-Fi 硬件"), true);
++            } else if (!wifiEnabled_) {
++                setNetworks({});
++                finishRefresh();
++            } else {
++                startProcess(Operation::Status, {planuxControl, QStringLiteral("wifi-status"), deviceName_});
++            }
++            return;
++        }
+         for (const QString &line : QString::fromLocal8Bit(stdoutBytes).split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+             const QStringList fields = WifiParsing::splitTerseFields(line.trimmed());
+             if (fields.size() >= 3 && fields.at(1) == QStringLiteral("wifi")) {
+@@ -201,7 +324,16 @@
+         }
+         return;
+     }
++    case Operation::Status:
++        setConnectedSsid(statusSsid(stdoutBytes));
++        startNetworkScan();
++        return;
+     case Operation::Networks: {
++        if (planux_) {
++            setNetworks(parsePlanuxScan(stdoutBytes, deviceName_, connectedSsid_));
++            finishRefresh(connectedSsid_);
++            return;
++        }
+         const QVariantList rows = WifiParsing::parseTerseWifiRows(QString::fromLocal8Bit(stdoutBytes));
+         setNetworks(rows);
+         QString current;
+@@ -221,8 +353,7 @@
+         setErrorText(QString());
+         setState(completed == Operation::Connect ? QStringLiteral("connected") : QStringLiteral("scanning"));
+         setBusy(true);
+-        startProcess(Operation::Radio, {QStringLiteral("nmcli"), QStringLiteral("-t"), QStringLiteral("-f"),
+-                                        QStringLiteral("WIFI"), QStringLiteral("radio")});
++        startRadioProbe();
+         return;
+     case Operation::None:
+         break;
+@@ -231,15 +362,15 @@
+ 
+ void WifiService::processError(QProcess::ProcessError error) {
+     if (error == QProcess::FailedToStart) {
+-        failOperation(QStringLiteral("NetworkManager 不可用：找不到 nmcli"), true);
++        failOperation(planux_ ? QStringLiteral("Planux Wi-Fi 服务不可用") : QStringLiteral("NetworkManager 不可用：找不到 nmcli"), true);
+     } else if (process_.state() == QProcess::NotRunning && operation_ != Operation::None) {
+-        failOperation(QStringLiteral("NetworkManager 进程异常退出"));
++        failOperation(planux_ ? QStringLiteral("Planux Wi-Fi 服务异常退出") : QStringLiteral("NetworkManager 进程异常退出"));
+     }
+ }
+ 
+ void WifiService::operationTimedOut() {
+     if (process_.state() != QProcess::NotRunning) process_.kill();
+-    failOperation(QStringLiteral("NetworkManager 操作超时"));
++    failOperation(planux_ ? QStringLiteral("Planux Wi-Fi 操作超时") : QStringLiteral("NetworkManager 操作超时"));
+ }
+ 
+ void WifiService::setWifiEnabled(bool enabled) {
+@@ -247,9 +378,12 @@
+     setBusy(true);
+     setState(QStringLiteral("toggling"));
+     setErrorText(QString());
+-    startProcess(Operation::Toggle,
+-                 {QStringLiteral("nmcli"), QStringLiteral("radio"), QStringLiteral("wifi"),
+-                  enabled ? QStringLiteral("on") : QStringLiteral("off")});
++    if (planux_)
++        startProcess(Operation::Toggle, {planuxControl, enabled ? QStringLiteral("wifi-on") : QStringLiteral("wifi-off")});
++    else
++        startProcess(Operation::Toggle,
++                     {QStringLiteral("nmcli"), QStringLiteral("radio"), QStringLiteral("wifi"),
++                      enabled ? QStringLiteral("on") : QStringLiteral("off")});
+ }
+ 
+ void WifiService::connectToNetwork(const QString &ssid, const QString &password) {
+@@ -269,6 +403,25 @@
+     setBusy(true);
+     setState(QStringLiteral("connecting"));
+     setErrorText(QString());
++    if (planux_) {
++        QString security = password.isEmpty() ? QStringLiteral("open") : QStringLiteral("wpa2");
++        for (const auto &value : networks_) {
++            const auto row = value.toMap();
++            if (row.value(QStringLiteral("ssid")).toString() != ssid) continue;
++            const QString label = row.value(QStringLiteral("security")).toString();
++            if (label == QStringLiteral("WPA3")) security = QStringLiteral("wpa3");
++            else if (label == QStringLiteral("WPA2")) security = QStringLiteral("wpa2");
++            else if (row.value(QStringLiteral("secure")).toBool()) {
++                failOperation(QStringLiteral("此网络的认证方式暂不支持"));
++                return;
++            } else security = QStringLiteral("open");
++            break;
++        }
++        QByteArray secret = security == QStringLiteral("open") ? QByteArray() : password.toUtf8();
++        startProcess(Operation::Connect, {planuxControl, QStringLiteral("wifi-connect"), deviceName_, ssid, security}, secret);
++        secret.fill('\0');
++        return;
++    }
+     QStringList arguments{QStringLiteral("nmcli"), QStringLiteral("--wait"), QStringLiteral("20"),
+                           QStringLiteral("device"), QStringLiteral("wifi"), QStringLiteral("connect"), ssid};
+     if (!password.isEmpty()) arguments << QStringLiteral("password") << password;
+@@ -285,7 +438,10 @@
+     setBusy(true);
+     setState(QStringLiteral("disconnecting"));
+     setErrorText(QString());
+-    startProcess(Operation::Disconnect,
+-                 {QStringLiteral("nmcli"), QStringLiteral("device"), QStringLiteral("disconnect"), deviceName_});
+-}
+-
++    if (planux_)
++        startProcess(Operation::Disconnect, {planuxControl, QStringLiteral("wifi-disconnect"), deviceName_});
++    else
++        startProcess(Operation::Disconnect,
++                     {QStringLiteral("nmcli"), QStringLiteral("device"), QStringLiteral("disconnect"), deviceName_});
++}
++
+--- a/linux-desktop/src/linux_adapters/desktop_settings_controller.cpp
++++ b/linux-desktop/src/linux_adapters/desktop_settings_controller.cpp
+@@ -18,6 +18,51 @@
+ using namespace DesktopSettingsBackendSupport;
+ 
+ namespace {
++const QString planuxControl = QStringLiteral("/usr/bin/planux-desktopctl");
++bool planuxMenuEnabled() { return qEnvironmentVariableIntValue("PLANUX_DESKTOP_MENU") == 1; }
++
++class PlanuxPowerTransport final : public Login1Transport {
++public:
++    Login1Capability can(const QString &action) override {
++        QString output, error;
++        if (!call(QStringLiteral("capabilities"), 1500, &output, &error))
++            return {QStringLiteral("na"), error};
++        return {output.split(' ', Qt::SkipEmptyParts).contains(action.toLower())
++                    ? QStringLiteral("yes") : QStringLiteral("no"), {}};
++    }
++
++    bool validateActiveLocalSession(QString *error) override {
++        return call(QStringLiteral("capabilities"), 1500, nullptr, error);
++    }
++
++    bool invoke(const QString &action, QString *error) override {
++        const QString command = action.toLower();
++        if (!QStringList{"suspend", "reboot", "poweroff"}.contains(command))
++            return false;
++        return call(command, command == QStringLiteral("suspend") ? 90000 : 3000, nullptr, error);
++    }
++
++private:
++    static bool call(const QString &action, int timeoutMs, QString *output, QString *error) {
++        QProcess process;
++        process.start(planuxControl, {action});
++        if (!process.waitForStarted(1000) || !process.waitForFinished(timeoutMs)) {
++            if (process.state() != QProcess::NotRunning) {
++                process.kill();
++                process.waitForFinished(500);
++            }
++            if (error) *error = QStringLiteral("Planux 桌面服务未响应");
++            return false;
++        }
++        if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
++            if (error) *error = QString::fromUtf8(process.readAllStandardError()).trimmed();
++            return false;
++        }
++        if (output) *output = QString::fromUtf8(process.readAllStandardOutput()).trimmed();
++        return true;
++    }
++};
++
+ QVariantMap stateBase(const QString &backend) {
+     return {{"available", false}, {"busy", false}, {"error", QString()}, {"backend", backend}};
+ }
+@@ -184,7 +229,8 @@
+ }
+ 
+ void Worker::refreshPower() {
+-    QVariantMap value = stateBase(QStringLiteral("login1 typed GIO"));
++    QVariantMap value = stateBase(planuxMenuEnabled() ? QStringLiteral("Planux desktop service")
++                                                     : QStringLiteral("login1 typed GIO"));
+     bool available = false;
+     for (const QString &action : {QStringLiteral("Suspend"), QStringLiteral("Reboot"), QStringLiteral("PowerOff")}) {
+         const Login1Capability capability = power_->can(action);
+@@ -195,10 +241,13 @@
+     }
+     // logind permission is necessary but not sufficient for secure sleep.
+     // Keep its raw result visible while refusing the unsupported session path.
+-    value["canSuspend"] = false;
+-    value["secureLockAvailable"] = false;
+-    value["safeSuspendAvailable"] = false;
+-    value["suspendBlockedReason"] = QStringLiteral("Secure compositor lock is unavailable; suspend is disabled");
++    const bool safeSuspend = planuxMenuEnabled() && value.value("canSuspend").toBool();
++    value["canLock"] = planuxMenuEnabled() && QFile::exists(QStringLiteral("/etc/planux-lock-enabled"));
++    value["canSuspend"] = safeSuspend;
++    value["secureLockAvailable"] = value["canLock"];
++    value["safeSuspendAvailable"] = safeSuspend;
++    value["suspendBlockedReason"] = safeSuspend ? QString()
++        : QStringLiteral("Secure compositor lock is unavailable; suspend is disabled");
+     value["available"] = available;
+     emit stateReady(QStringLiteral("systemActions"), value);
+ }
+@@ -396,7 +445,7 @@
+ }
+ 
+ void Worker::requestPower(QString action, quint64 generation, QString requestId) {
+-    if (action == QStringLiteral("Suspend")) {
++    if (action == QStringLiteral("Suspend") && !planuxMenuEnabled()) {
+         emit responseReady(QStringLiteral("power"), {{"accepted", false}, {"busy", false},
+             {"error", QStringLiteral("Secure compositor lock is unavailable; suspend is disabled")},
+             {"action", action}, {"capability", QStringLiteral("blocked-until-secure-lock")},
+@@ -454,13 +503,22 @@
+ DesktopSettingsController::DesktopSettingsController(QObject *parent, Login1Transport *power,
+                                                      TrackpadTransport *trackpad, PowerProfileTransport *profiles)
+     : QObject(parent), power_(power), trackpad_(trackpad), profiles_(profiles) {
+-    if (!profiles) { ownedProfiles_ = std::make_unique<CommandPowerProfileTransport>(); profiles_ = ownedProfiles_.get(); }
+-    if (!power) { ownedPower_ = std::make_unique<GIoLogin1Transport>(); power_ = ownedPower_.get(); }
++    if (!profiles) {
++        ownedProfiles_ = std::make_unique<CommandPowerProfileTransport>(
++            planuxMenuEnabled() ? planuxControl : QStringLiteral("powerprofilesctl"));
++        profiles_ = ownedProfiles_.get();
++    }
++    if (!power) {
++        if (planuxMenuEnabled()) ownedPower_ = std::make_unique<PlanuxPowerTransport>();
++        else ownedPower_ = std::make_unique<GIoLogin1Transport>();
++        power_ = ownedPower_.get();
++    }
+     if (!trackpad) { ownedTrackpad_ = std::make_unique<NativeTrackpadTransport>(); trackpad_ = ownedTrackpad_.get(); }
+     state_ = {{"battery", stateBase("sysfs/UPower")}, {"appearance", stateBase("GSettings + user config")},
+         {"menuBar", stateBase("RuntimeServices QSettings/GSettings")}, {"screenTime", usage_.state()},
+         {"trackpad", stateBase("native QPA ack")}, {"system", stateBase("Linux host")},
+-        {"systemActions", stateBase("login1 typed GIO")},
++        {"systemActions", stateBase(planuxMenuEnabled() ? QStringLiteral("Planux desktop service")
++                                                         : QStringLiteral("login1 typed GIO"))},
+         {"wallpaper", stateBase("local verified wallpaper snapshots")},
+         {"powerProfiles", profileSnapshot({})}};
+     auto wallpaper = state_.value(QStringLiteral("wallpaper")).toMap();
+@@ -1178,7 +1236,9 @@
+     dispatchRefreshGroup(QStringLiteral("trackpad"));
+ }
+ 
+-void DesktopSettingsController::setStandaloneSession(bool enabled) { standalone_ = enabled; QMetaObject::invokeMethod(worker_, "setBatteryTracking", Qt::QueuedConnection, Q_ARG(bool, enabled)); auto value = state_["systemActions"].toMap(); value["standalone"] = enabled; state_["systemActions"] = value; publish(); }
++void DesktopSettingsController::setStandaloneSession(bool enabled) {
++    enabled = enabled || planuxMenuEnabled();
++    standalone_ = enabled; QMetaObject::invokeMethod(worker_, "setBatteryTracking", Qt::QueuedConnection, Q_ARG(bool, enabled)); auto value = state_["systemActions"].toMap(); value["standalone"] = enabled; state_["systemActions"] = value; publish(); }
+ 
+ void DesktopSettingsController::setUsageContext(QString appId, QString displayName, qint64 idleForMs, bool activeSession) {
+     pendingUsageContext_ = {{"id", appId}, {"name", displayName}, {"idle", idleForMs},
+@@ -1205,10 +1265,15 @@
+     QMetaObject::invokeMethod(worker_, "saveCurrentUsage", Qt::QueuedConnection, Q_ARG(quint64, generation));
+ }
+ 
++bool DesktopSettingsController::lockDesktop() {
++    return standalone_ && planuxMenuEnabled() && QFile::exists(QStringLiteral("/etc/planux-lock-enabled"))
++        && QProcess::startDetached(QStringLiteral("/usr/bin/lock-session"), {});
++}
++
+ QVariantMap DesktopSettingsController::requestSystemAction(QString action, bool confirmed) {
+     if (!QSet<QString>{"suspend", "reboot", "powerOff"}.contains(action)) return {{"accepted", false}, {"busy", false}, {"error", "unknown action"}};
+     if (!confirmed || !standalone_) return {{"accepted", false}, {"busy", false}, {"error", "confirmation and standalone session required"}};
+-    if (action == QStringLiteral("suspend"))
++    if (action == QStringLiteral("suspend") && !planuxMenuEnabled())
+         return {{"accepted", false}, {"busy", false}, {"error", "Secure compositor lock is unavailable; suspend is disabled"}};
+     if (busy_.contains("power-action")) return {{"accepted", false}, {"busy", true}, {"error", "power action busy"}};
+     const QString managerAction = action == "suspend" ? "Suspend" : action == "reboot" ? "Reboot" : "PowerOff";
+--- a/linux-desktop/src/linux_adapters/desktop_settings_controller.h
++++ b/linux-desktop/src/linux_adapters/desktop_settings_controller.h
+@@ -120,6 +120,9 @@
+     Q_INVOKABLE void reportWallpaperLoadFailure(QString failedSource,
+                                                 QString fallbackSource,
+                                                 quint64 revision);
++    /** Launch the Planux lock in the caller's graphical session. True means
++     * the launcher started. Presentation and authentication belong to Sway. */
++    Q_INVOKABLE bool lockDesktop();
+     Q_INVOKABLE QVariantMap requestSystemAction(QString action, bool confirmed);
+     void setStandaloneSession(bool enabled);
+     /** Owner-thread admission for scalar foreground/input metadata. One worker
+--- a/linux-desktop/qml/MacosDesktop/TopBar.qml
++++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+@@ -426,6 +426,7 @@
+         if (action === "suspend") return state.available === true && state.canSuspend === true
+         if (action === "reboot") return state.available === true && state.canReboot === true
+         if (action === "powerOff") return state.available === true && state.canPowerOff === true
++        if (action === "lock") return state.canLock === true
+         return false
+     }
+     // Native menu windows sit below the panel's TopBar region. Expose their
+@@ -1024,7 +1025,16 @@
+         popupType: Popup.Item
+         modal: true; dim: false; focus: true
+         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+-        onOpened: { bar.dismissTerminalMenu(); bar.dismissMonitorMenu(); bar.dismissWindowMenu(); menuContent.setHighlight(-1); menuContent.forceActiveFocus() }
++        onOpened: {
++            bar.dismissTerminalMenu()
++            bar.dismissMonitorMenu()
++            bar.dismissWindowMenu()
++            menuContent.setHighlight(-1)
++            menuContent.forceActiveFocus()
++            if (typeof desktopSettings !== "undefined" && desktopSettings
++                && (desktopSettings.state.systemActions || ({})).backend === "Planux desktop service")
++                desktopSettings.refreshDomain("systemActions")
++        }
+         background: Rectangle { radius: 11; color: ThemeTokens.surfaceElevated; border.color: ThemeTokens.border; border.width: 1 }
+         contentItem: FocusScope {
+             id: menuContent
+@@ -1032,7 +1042,13 @@
+             implicitWidth: 256
+             implicitHeight: menuColumn.implicitHeight
+             property int highlightedIndex: -1
+-            function rows() { return [aboutRow, settingsRow, forceQuitRow, sleepRow, rebootRow, powerOffRow].concat(bar.desktopRefreshAvailable ? [refreshRow, logoutRow] : [logoutRow]) }
++            function rows() {
++                var list = [aboutRow, settingsRow, forceQuitRow, sleepRow, rebootRow, powerOffRow]
++                if (bar.desktopRefreshAvailable) list.push(refreshRow)
++                if (lockRow.visible) list.push(lockRow)
++                list.push(logoutRow)
++                return list
++            }
+             function setHighlight(index) {
+                 var list = rows()
+                 for (var i = 0; i < list.length; ++i) list[i].highlighted = i === index
+@@ -1078,7 +1094,15 @@
+                     onPointerEntered: menuContent.setHighlight(6)
+                     onTriggered: { sessionMenu.close(); bar.refreshRequested() }
+                 }
+-                AppleMenuItem { id: logoutRow; objectName: "appleMenuLogout"; text: "退出桌面会话…"; onPointerEntered: menuContent.setHighlight(bar.desktopRefreshAvailable ? 7 : 6); onTriggered: { sessionMenu.close(); bar.logoutRequested() } }
++                AppleMenuItem {
++                    id: lockRow
++                    objectName: "appleMenuLock"
++                    visible: bar.systemActionAvailable("lock")
++                    text: "锁定屏幕"
++                    onPointerEntered: menuContent.setHighlight(menuContent.rows().indexOf(lockRow))
++                    onTriggered: { sessionMenu.close(); bar.systemActionRequested("lock") }
++                }
++                AppleMenuItem { id: logoutRow; objectName: "appleMenuLogout"; text: "退出桌面会话…"; onPointerEntered: menuContent.setHighlight(menuContent.rows().indexOf(logoutRow)); onTriggered: { sessionMenu.close(); bar.logoutRequested() } }
+             }
+         }
+     }
+@@ -1220,6 +1244,8 @@
+             width: Math.max(28, batteryStatusRow.implicitWidth + 8)
+             visible: bar.shouldShow("controlcenter-battery-id", true, (bar.serviceSnapshot.power || ({})).available === true)
+             interactive: (bar.serviceSnapshot.power || ({})).available === true
++                || (typeof desktopSettings !== "undefined" && desktopSettings
++                    && (desktopSettings.powerProfileState || ({})).available === true)
+             active: bar.activeRightPopup === "battery"
+             accessibleName: "电池 " + bar.batteryPercent()
+             onTriggered: bar.rightPopupRequested("battery", batteryStatusTrigger)
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -91,6 +91,7 @@
+     function requestSystemAction(action) {
+         if (action === "about") { aboutDialog.open(); return }
+         if (action === "settings") { settings.showFixture("settings"); root.enterBuiltin("系统设置"); return }
++        if (action === "lock") { desktopSettings.lockDesktop(); return }
+         root.pendingSystemAction = action
+         root.pendingSystemActionRequestId = ""
+         root.systemActionError = ""
+--- a/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
++++ b/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
+@@ -4,6 +4,7 @@
+     id: popup
+     objectName: "wifiStatusPopup"
+     signal settingsRequested()
++    property string selectedNetwork: ""
+     accessibleName: "Wi‑Fi 菜单"
+     width: 324
+     height: contentColumn.implicitHeight + 20
+@@ -22,19 +23,37 @@
+     }
+     function selectNetwork(network) {
+         if (!wifiService || wifiService.busy || network.hidden === true || network.connected === true) return
+-        // This compact menu never accepts credentials. Open networks retain
+-        // direct activation; secured setup stays in the existing Settings flow.
+         if (network.secure === true) {
+-            popup.settingsRequested()
++            if (wifiService.planuxBackend) {
++                popup.selectedNetwork = String(network.ssid || "")
++                passwordField.clear()
++                passwordField.forceActiveFocus()
++            } else {
++                popup.settingsRequested()
++            }
+             return
+         }
+         wifiService.connectToNetwork(String(network.ssid || ""), "")
+     }
+     function signalBars(network) { return Math.max(0, Math.min(4, Math.ceil(Number(network.signal || 0) / 25))) }
+ 
+-    onVisibleChanged: if (visible) {
+-        forceActiveFocus()
+-        if (wifiService && !wifiService.busy) wifiService.refresh()
++    function submitPassword() {
++        if (!wifiService || wifiService.busy || !selectedNetwork || !passwordField.text) return
++        const network = selectedNetwork
++        const secret = passwordField.text
++        passwordField.clear()
++        selectedNetwork = ""
++        wifiService.connectToNetwork(network, secret)
++    }
++
++    onVisibleChanged: {
++        if (visible) {
++            forceActiveFocus()
++            if (wifiService && !wifiService.busy) wifiService.refresh()
++        } else {
++            passwordField.clear()
++            selectedNetwork = ""
++        }
+     }
+ 
+     Column {
+@@ -142,6 +161,56 @@
+                 }
+             }
+         }
++        Rectangle {
++            width: parent.width
++            height: 58
++            visible: popup.selectedNetwork !== ""
++            radius: 8
++            color: ThemeTokens.surfaceHover
++
++            Text {
++                anchors.left: parent.left; anchors.top: parent.top; anchors.margins: 8
++                width: parent.width - 16
++                elide: Text.ElideRight
++                text: popup.selectedNetwork
++                textFormat: Text.PlainText
++                color: ThemeTokens.textStrong
++                font.pixelSize: 12
++            }
++            TextInput {
++                id: passwordField
++                anchors.left: parent.left; anchors.right: joinButton.left
++                anchors.bottom: parent.bottom; anchors.margins: 8
++                clip: true; echoMode: TextInput.Password
++                maximumLength: 63
++                color: ThemeTokens.textStrong
++                selectByMouse: true; activeFocusOnTab: visible
++                Accessible.name: "Wi-Fi 密码"
++                onAccepted: popup.submitPassword()
++                Text {
++                    anchors.fill: parent
++                    visible: passwordField.text.length === 0
++                    text: "输入 Wi-Fi 密码"; color: ThemeTokens.mutedText
++                }
++            }
++            Item {
++                id: joinButton
++                anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 6
++                width: 50; height: 22
++                activeFocusOnTab: true
++                Accessible.role: Accessible.Button
++                Accessible.name: "加入 Wi-Fi"
++                Text { anchors.centerIn: parent; text: "加入"; color: ThemeTokens.accent }
++                TapHandler {
++                    acceptedButtons: Qt.LeftButton
++                    onTapped: function(eventPoint, button) {
++                        if (inputRouter.isPrimaryButton(button)) popup.submitPassword()
++                    }
++                }
++                Keys.onReturnPressed: popup.submitPassword()
++                Keys.onSpacePressed: popup.submitPassword()
++            }
++        }
+         Item {
+             id: settingsLink
+             width: parent.width; height: 30
+--- a/linux-desktop/qml/MacosDesktop/BatteryStatusPopup.qml
++++ b/linux-desktop/qml/MacosDesktop/BatteryStatusPopup.qml
+@@ -17,7 +17,7 @@
+     signal settingsRequested()
+     accessibleName: "电池详情"
+     width: 286
+-    height: 154
++    height: 154 + (profileState.available === true ? (profileState.supportedProfiles || []).length * 28 : 0)
+ 
+     function percentText() {
+         var value = Number(powerState.percent)
+@@ -57,6 +57,39 @@
+             text: popup.profileText
+             color: ThemeTokens.mutedText; font.pixelSize: 11; elide: Text.ElideRight
+         }
++        Repeater {
++            model: popup.profileState.available === true ? popup.profileState.supportedProfiles : []
++            delegate: Item {
++                id: modeChoice
++                required property string modelData
++                width: parent.width; height: 20
++                activeFocusOnTab: enabled
++                enabled: popup.profileState.canRequest === true && popup.profileState.busy !== true
++                function selectProfile() { if (enabled) desktopSettings.requestPowerProfile(modelData) }
++                Accessible.role: Accessible.Button
++                Accessible.name: modeLabel.text
++                Text {
++                    id: modeLabel
++                    anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
++                    text: ({"balanced":"平衡", "power-saver":"低电量模式", "performance":"高性能"}[modelData] || modelData)
++                    color: parent.enabled ? ThemeTokens.textStrong : ThemeTokens.mutedText
++                    font.pixelSize: 12
++                }
++                Text {
++                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
++                    text: modelData === popup.profileState.profile ? "✓" : ""
++                    color: ThemeTokens.accent
++                }
++                TapHandler {
++                    acceptedButtons: Qt.LeftButton
++                    onTapped: function(eventPoint, button) {
++                        if (inputRouter.isPrimaryButton(button)) modeChoice.selectProfile()
++                    }
++                }
++                Keys.onReturnPressed: selectProfile()
++                Keys.onSpacePressed: selectProfile()
++            }
++        }
+         Item {
+             width: parent.width; height: 32
+             activeFocusOnTab: true
+--- a/linux-desktop/src/linux_adapters/runtime_services.cpp
++++ b/linux-desktop/src/linux_adapters/runtime_services.cpp
+@@ -449,12 +449,19 @@
+     QVariantList batteries;
+     const QDir powerRoot(QStringLiteral("/sys/class/power_supply"));
+     for (const QString &entry : powerRoot.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+-        if (!entry.startsWith(QStringLiteral("BAT"), Qt::CaseInsensitive)) continue;
+         const QString base = powerRoot.filePath(entry);
+-        const QString capacityText = readSysfs(base + QStringLiteral("/capacity"));
++        if (readSysfs(base + QStringLiteral("/type")) != QStringLiteral("Battery")
++            || readSysfs(base + QStringLiteral("/scope")) == QStringLiteral("Device")
++            || readSysfs(base + QStringLiteral("/present")) == QStringLiteral("0"))
++            continue;
++        bool validCapacity = false;
++        const int capacity = readSysfs(base + QStringLiteral("/capacity")).toInt(&validCapacity);
++        const QString status = readSysfs(base + QStringLiteral("/status"));
++        if (!validCapacity || capacity < 0 || capacity > 100 || status.isEmpty())
++            continue;
+         batteries.append(QVariantMap{{QStringLiteral("name"), entry},
+-                                     {QStringLiteral("percent"), capacityText.toInt()},
+-                                     {QStringLiteral("state"), readSysfs(base + QStringLiteral("/status"))}});
++                                     {QStringLiteral("percent"), capacity},
++                                     {QStringLiteral("state"), status}});
+     }
+     if (batteries.isEmpty()) {
+         const CommandResult upower = runCommand(QStringLiteral("upower"), {QStringLiteral("-e")});
+--- a/linux-desktop/src/linux_adapters/desktop_settings_backend_support.cpp
++++ b/linux-desktop/src/linux_adapters/desktop_settings_backend_support.cpp
+@@ -451,8 +451,13 @@
+     BatteryReading result;
+     const QDir power(root);
+     for (const QString &name : power.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+-        if (!name.startsWith("BAT", Qt::CaseInsensitive)) continue;
+         const QString base = power.filePath(name);
++        const QString type = readText(base + "/type");
++        if ((type != QStringLiteral("Battery")
++             && !(type.isEmpty() && name.startsWith("BAT", Qt::CaseInsensitive)))
++            || readText(base + "/scope") == QStringLiteral("Device")
++            || readText(base + "/present") == QStringLiteral("0"))
++            continue;
+         result.device = name;
+         result.status = readText(base + "/status");
+         result.percent = int(readInteger(base + "/capacity"));

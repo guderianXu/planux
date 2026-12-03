@@ -123,6 +123,7 @@ static int enable_loopback(void)
 {
     int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
+    if (fd < 0) return -1;
     struct ifreq req = {.ifr_name = "lo"};
     int status = ioctl(fd, SIOCGIFFLAGS, &req);
     if (status == 0 && !(req.ifr_flags & IFF_UP)) {
@@ -146,6 +147,11 @@ static int listener_ready(void)
 
 pid_t start_default_proxy(void)
 {
+    if (enable_loopback() < 0) {
+        perror("Planux: enable loopback");
+        return -1;
+    }
+
     const char *directory = profile_directory();
     if (!directory) {
         fprintf(stderr, "Planux: could not mount private proxy settings\n");
@@ -159,7 +165,7 @@ pid_t start_default_proxy(void)
     if (access(binary, X_OK) < 0 ||
         power_read(settings, url, sizeof(url)) < 0 ||
         strlen(url) >= sizeof(url) - 1 ||
-        !valid_subscription(url) || enable_loopback() < 0 ||
+        !valid_subscription(url) ||
         write_configuration(url, upstream) < 0 || seed_provider(upstream) < 0) {
         fprintf(stderr, "Planux: local proxy settings unavailable or invalid\n");
         return -1;

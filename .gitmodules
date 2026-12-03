@@ -1,0 +1,8 @@
+[submodule "3rdparty/plaos"]
+	path = 3rdparty/plaos
+	url = https://github.com/guderianXu/plaos.git
+	shallow = true
+[submodule "3rdparty/clash-verge-rev"]
+	path = 3rdparty/clash-verge-rev
+	url = https://github.com/clash-verge-rev/clash-verge-rev.git
+	shallow = true

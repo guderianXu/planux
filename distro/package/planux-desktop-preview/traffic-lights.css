@@ -1,0 +1,43 @@
+/* Match Plaos's controls without requiring an SVG pixbuf loader. */
+headerbar box.left {
+    margin-left: 7px;
+}
+
+headerbar button.titlebutton {
+    min-width: 17px;
+    min-height: 22px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background-color: transparent;
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: 13px 13px;
+    box-shadow: none;
+}
+
+headerbar button.titlebutton.close {
+    background-image: radial-gradient(circle closest-side, #ff5f57 0%, #ff5f57 88%, transparent 100%);
+}
+
+headerbar button.titlebutton.minimize {
+    background-image: radial-gradient(circle closest-side, #febc2e 0%, #febc2e 88%, transparent 100%);
+}
+
+headerbar button.titlebutton.maximize {
+    background-image: radial-gradient(circle closest-side, #28c840 0%, #28c840 88%, transparent 100%);
+}
+
+headerbar button.titlebutton image {
+    opacity: 0;
+}
+
+headerbar button.titlebutton:hover image,
+headerbar button.titlebutton:focus image {
+    opacity: 1;
+    color: #232325;
+}
+
+headerbar button.titlebutton:active {
+    opacity: 0.8;
+}

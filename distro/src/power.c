@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +20,13 @@
 #define POWER_RESTORES "/sys/power/hibernate_restore_count"
 #define BATTERY_CHECK_SECONDS 300
 #define CRITICAL_PERCENT 8
+
+static int sleep_lease_fd = -1;
+
+void power_set_sleep_lease(int fd)
+{
+    sleep_lease_fd = fd;
+}
 
 enum timed_sleep_result {
     ALARM_UNAVAILABLE = -2,
@@ -209,6 +217,35 @@ static int close_with_result(int fd, int result)
     return result;
 }
 
+static int write_sleep_state(const char *state)
+{
+    if (sleep_lease_fd >= 0) {
+        struct pollfd lease = {.fd = sleep_lease_fd, .events = POLLIN};
+        // Any data or disconnect after the acknowledgment invalidates the lease.
+        int ready = poll(&lease, 1, 0);
+        if (ready != 0) {
+            if (ready > 0) errno = ECANCELED;
+            return -1;
+        }
+    }
+    time_t started = power_uptime();
+    int result = power_write(POWER_STATE, state);
+    if (result == 0) {
+        char irq[32] = "unavailable";
+        power_read("/sys/power/pm_wakeup_irq", irq, sizeof(irq));
+        int fd = open("/run/planux-last-wake.new",
+                      O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+        if (fd >= 0) {
+            int written = dprintf(fd, "%s after %lld seconds, IRQ %s\n",
+                                  state[0] == 'm' ? "memory sleep" : "disk sleep",
+                                  (long long)(power_uptime() - started), irq);
+            if (close(fd) == 0 && written >= 0)
+                rename("/run/planux-last-wake.new", "/run/planux-last-wake");
+        }
+    }
+    return result;
+}
+
 static int hibernate(const char *mode)
 {
     if (!power_can_hibernate()) {
@@ -216,7 +253,7 @@ static int hibernate(const char *mode)
         return -1;
     }
     if (power_write(POWER_DISK, mode) < 0) return -1;
-    return power_write(POWER_STATE, "disk\n");
+    return write_sleep_state("disk\n");
 }
 
 int power_suspend(void)
@@ -224,7 +261,7 @@ int power_suspend(void)
     int fd = lock_transition();
     if (fd < 0) return -1;
     int result = power_can_hibernate() ? hibernate("suspend\n") :
-                                         power_write(POWER_STATE, "mem\n");
+                                         write_sleep_state("mem\n");
     return close_with_result(fd, result);
 }
 
@@ -251,7 +288,7 @@ static int suspend_once(int save_first, int (*lid_closed)(void *), void *lid)
         return SUSPEND_FAILED;
     }
     int result = save_first ? hibernate("suspend\n") :
-                              power_write(POWER_STATE, "mem\n");
+                              write_sleep_state("mem\n");
     if (result < 0) {
         if (errno == EBUSY || errno == EAGAIN || errno == EINTR)
             return SUSPEND_INTERRUPTED;

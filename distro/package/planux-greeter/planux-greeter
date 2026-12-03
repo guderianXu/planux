@@ -1,0 +1,28 @@
+#!/bin/dash
+set -eu
+
+# The desktop account has not been activated yet. Only the broker can attach
+# the greeter's UI to this compositor, through a connected Wayland descriptor.
+export PATH=/usr/bin:/usr/sbin:/bin:/sbin
+export XDG_RUNTIME_DIR=/run/planux-greeter-compositor
+export LIBSEAT_BACKEND=builtin
+unset WAYLAND_DISPLAY WAYLAND_SOCKET
+umask 077
+mkdir -p "$XDG_RUNTIME_DIR"
+
+weston --backend=drm --renderer=pixman --shell=kiosk-shell.so \
+    --idle-time=0 --no-config --socket=wayland-0 &
+compositor=$!
+trap 'kill "$compositor" 2>/dev/null || :; wait "$compositor" || :' EXIT
+trap 'exit 1' HUP INT TERM
+
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$compositor" 2>/dev/null || break
+    if [ -S "$XDG_RUNTIME_DIR/wayland-0" ]; then
+        /usr/libexec/planux-greeter-broker
+        exit
+    fi
+    sleep 1
+done
+echo 'Planux: the graphical login compositor did not start' >&2
+exit 1

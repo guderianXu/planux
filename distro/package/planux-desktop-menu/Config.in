@@ -1,0 +1,5 @@
+config BR2_PACKAGE_PLANUX_DESKTOP_MENU
+	bool "Planux desktop controls"
+	depends on BR2_USE_MMU
+	help
+	  Local session controls for Wi-Fi, power profiles and system actions.

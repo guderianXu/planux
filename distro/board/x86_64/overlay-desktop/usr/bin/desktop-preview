@@ -1,9 +1,14 @@
 #!/bin/dash
 set -eu
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin
-export HOME=/data SHELL=/bin/sh
+# The desktop terminal invokes its shell with -l -i.
+export HOME=/data SHELL=/bin/dash
 export LANG=C.UTF-8
 export XDG_RUNTIME_DIR=/run/planux-preview
+export GSETTINGS_BACKEND=keyfile
+export PLANUX_NO_STATUS_NOTIFIER=1
+# WebKit's DMA-BUF renderer can leave a blank window on software DRM.
+export WEBKIT_DISABLE_DMABUF_RENDERER=1
 export WAYLAND_DISPLAY=wayland-0
 export LIBSEAT_BACKEND=builtin
 export SEATD_VTBOUND=${SEATD_VTBOUND:-0}

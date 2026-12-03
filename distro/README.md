@@ -49,18 +49,15 @@ window demonstrates the lock screen layout and simulated feedback.
 From PowerShell with WSL and WSLg:
 
 ```powershell
+git submodule update --init -- 3rdparty/plaos 3rdparty/clash-verge-rev
 wsl.exe --exec bash /mnt/e/code/planux/distro/build-desktop.sh
 wsl.exe --exec bash /mnt/e/code/planux/distro/run-desktop.sh
 ```
 
-The build uses the authorized GitHub source archive for commit
-`b1396634687e7aa69787d009e118af5c4059377a` of
-`guderianXu/macos-linux-desktop`. Keep it in WSL at
-`~/.cache/planux-dist/desktop-src/b1396634687e7aa69787d009e118af5c4059377a.tar.gz`,
-or pass its path as the first argument to the build script. The GitHub
-CLI command `gh api repos/guderianXu/macos-linux-desktop/tarball/b1396634687e7aa69787d009e118af5c4059377a`
-produces that archive when authenticated to the repository. Save its
-binary output without text encoding conversion.
+The desktop build snapshots the commit pinned by Planux's
+[`plaos` submodule](https://github.com/guderianXu/plaos)
+under `3rdparty/`. Use `--sway` on both commands to build and run the
+Sway development image.
 
 The preview VM uses a temporary root overlay and a separate disposable
 data disk. If the owner's private UI ZIP is available under
@@ -100,6 +97,91 @@ wsl.exe --exec bash /mnt/e/code/planux/distro/build-uefi.sh --private-assets
 The private image is written to
 `release/uefi-private-0.2/planux-uefi-private-x86_64.img`.
 Keep it with the other owner-only resources.
+
+### Sway laptop image
+
+Build the desktop and UEFI images with `--sway`. On first boot the
+graphical greeter asks for a password for `planux`. Use the same password
+to log in on subsequent boots and unlock the desktop. The menu bar
+shows kernel battery status and exposes Wi-Fi, power profiles, and session
+actions when the corresponding device or service is available.
+
+```bash
+bash distro/build-desktop.sh --sway
+bash distro/build-uefi.sh --sway
+```
+
+Sway confirms that every active output has presented a lock frame before
+the power daemon sleeps. The compositor keeps the session covered until
+the sleep request ends. `doctor` reports the active renderer and the last
+sleep transition. Physical lid wake and external-display behavior depend
+on the notebook and its firmware.
+The Sway QEMU launcher uses standard VGA for suspend testing. Virtio VGA
+is still available by setting `PLANUX_DESKTOP_VIDEO=virtio`.
+
+Set `PLANUX_UEFI_SWAP_MIB` when building the UEFI image to add a dedicated
+swap partition for disk hibernation. Choose enough space for the saved
+session. The hibernation variant has a separate output name and requires a
+USB drive that fits the expanded image.
+
+Set `PLANUX_UEFI_RENDERER=gpu` when building a Sway UEFI image to try
+Sway GLES2 and Qt OpenGL. Early Sway GPU failure falls back to Pixman.
+Qt can fall back to software independently inside the existing session.
+For Intel Crocus or Iris, set `PLANUX_DESKTOP_INTEL_IRIS=1` on both build
+commands to select the separate LLVM-enabled build.
+
+### Built-in desktop applications
+
+The desktop follows the [Planux and Plaos window and menu convention](../docs/desktop-conventions.md).
+
+Codex CLI is included in both the command-line and desktop images. Clash
+Verge Rev is included in the desktop images and the UEFI images built from
+them. Neither application needs to be installed after booting the system.
+The pinned versions are Codex CLI 0.173.0 and Clash Verge Rev 2.5.10.
+
+Open a terminal and run `codex`. The image includes OpenAI's standalone
+x86-64 musl distribution, including the sandbox and search tools. Once
+online, use `codex login --device-auth` to sign in from a browser on
+another device.
+
+Open **Clash Verge** from the application launcher, or run `clash-verge`
+from the desktop terminal. Import a subscription and enable **System
+Proxy** to use its local HTTP proxy. A new `codex` process uses that
+loopback proxy unless the terminal already has a proxy configured.
+Clash Verge runs its bundled Mihomo core as the desktop user. Planux's
+desktop integration provides HTTP and SOCKS proxying.
+
+The desktop build cross-compiles Clash Verge Rev from the pinned
+[`3rdparty/clash-verge-rev`](https://github.com/clash-verge-rev/clash-verge-rev)
+submodule. GTK and WebKitGTK come from Buildroot. The build uses the
+upstream release's verified static Mihomo binaries and GeoIP/GeoSite data.
+The build host needs Linux npm, `dpkg-deb`, and the Rust version listed
+in the submodule's `rust-toolchain.toml` with the
+`x86_64-unknown-linux-musl` target. Set `PLANUX_DESKTOP_TOOLS_PATH`
+when these tools live outside the default host paths. The build uses the
+Node and pnpm versions pinned in the submodule's `.tool-versions`.
+
+The build checks that the applications are actually present in the ext4
+image before publishing it. The UEFI builder also rejects older desktop
+images without these applications; rebuild the desktop image first.
+To repeat this check manually:
+
+```bash
+python3 distro/tools/check-builtin-apps.py distro/release/desktop-sway-0.2/rootfs.ext4
+python3 distro/tests/guest_apps.py --screenshot distro/release/desktop-sway-0.2/builtin-apps.png
+```
+
+The second command boots a disposable Sway VM, runs Codex and Mihomo,
+opens Clash Verge as the desktop user, and captures its window. It needs
+QEMU with KVM access on the build host.
+
+On the installed Sway system, Codex settings are stored in
+`/home/planux/.codex`, and Clash Verge data in
+`/home/planux/.local/share/io.github.clash-verge-rev.clash-verge-rev`.
+These persist on the UEFI system disk. The preview VM remains disposable.
+Account login and proxy subscriptions are configured by the user on first
+use. This integration runs Mihomo as the desktop user; system service/TUN
+mode requires additional integration and is not enabled by this image.
 
 ## Codex debug VM
 

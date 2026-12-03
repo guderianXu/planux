@@ -1,0 +1,7 @@
+config BR2_PACKAGE_PLANUX_CODEX
+	bool "Codex CLI"
+	depends on BR2_x86_64
+	select BR2_PACKAGE_CA_CERTIFICATES
+	select BR2_PACKAGE_DASH
+	help
+	  OpenAI Codex CLI and its bundled Linux sandbox tools.

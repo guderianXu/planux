@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "power.h"
 
 #include <errno.h>
@@ -6,14 +9,20 @@
 #include <limits.h>
 #include <linux/input.h>
 #include <poll.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
 #define MAX_INPUTS 64
 #define CHECK_SECONDS 10
 #define RETRY_SECONDS 60
+#define LOCK_TIMEOUT_MS 8000
+#define DESKTOP_LOCK_SOCKET "/run/planux-sway/sleep-lock.sock"
 #define BIT_WIDTH (sizeof(unsigned long) * CHAR_BIT)
 #define BIT_ARRAY(max) ((max) / BIT_WIDTH + 1)
 
@@ -24,6 +33,49 @@ struct input_device {
     int closed;
     time_t retry_at;
 };
+
+enum sleep_request { SUSPEND_SESSION, SUSPEND_LID, HIBERNATE_SESSION };
+
+static int trusted_compositor(int fd)
+{
+    const struct passwd *account = getpwnam("planux");
+    struct ucred peer;
+    socklen_t size = sizeof(peer);
+    if (!account || account->pw_uid == 0 ||
+        getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) < 0 ||
+        size != sizeof(peer) || peer.uid != account->pw_uid || peer.pid <= 0)
+        return 0;
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%ld/exe", (long)peer.pid);
+    struct stat running, installed;
+    return stat(path, &running) == 0 && stat("/usr/bin/sway", &installed) == 0 &&
+           installed.st_uid == 0 && !(installed.st_mode & 022) &&
+           running.st_dev == installed.st_dev && running.st_ino == installed.st_ino;
+}
+
+static int request_lock(void)
+{
+    struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = DESKTOP_LOCK_SOCKET};
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    int error;
+    if (connect(fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
+        error = errno;
+    } else if (!trusted_compositor(fd)) {
+        error = EACCES;
+    } else {
+        struct pollfd pending = {.fd = fd, .events = POLLIN};
+        int count = poll(&pending, 1, LOCK_TIMEOUT_MS);
+        char ack[2];
+        if (count > 0 && pending.revents == POLLIN && recv(fd, ack, sizeof(ack), 0) == 1 &&
+            ack[0] == 'L')
+            return fd;
+        error = count == 0 ? ETIMEDOUT : ECANCELED;
+    }
+    close(fd);
+    errno = error;
+    return -1;
+}
 
 static int has_bit(const unsigned long *bits, unsigned int bit)
 {
@@ -41,6 +93,29 @@ static int read_lid(void *device)
 static int still_closed(void *device)
 {
     return read_lid(device) == 1;
+}
+
+static int sleep_with_lock(int required, enum sleep_request request, int *lid)
+{
+    int lease = required ? request_lock() : -1;
+    if (required && lease < 0) {
+        perror("Planux: desktop lock not confirmed");
+        return -1;
+    }
+    if (lease >= 0)
+        fprintf(stderr, "Planux: all active displays presented the lock screen\n");
+    power_set_sleep_lease(lease);
+    int result;
+    switch (request) {
+        case SUSPEND_LID: result = power_suspend_later(still_closed, lid); break;
+        case HIBERNATE_SESSION: result = power_hibernate(); break;
+        default: result = power_suspend(); break;
+    }
+    int error = errno;
+    power_set_sleep_lease(-1);
+    if (lease >= 0) close(lease);
+    errno = error;
+    return result;
 }
 
 static int is_lid(int fd)
@@ -121,8 +196,20 @@ static void collect_input(struct pollfd *polls, struct input_device *inputs,
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2 && (strcmp(argv[1], "--suspend-session") == 0 ||
+                      strcmp(argv[1], "--hibernate-session") == 0)) {
+        enum sleep_request request = strcmp(argv[1], "--hibernate-session") == 0 ?
+                                     HIBERNATE_SESSION : SUSPEND_SESSION;
+        if (sleep_with_lock(1, request, NULL) < 0) {
+            perror("Planux: desktop sleep");
+            return 1;
+        }
+        return 0;
+    }
+    int desktop_lock = argc == 2 && strcmp(argv[1], "--lock-desktop") == 0;
+    if (argc != 1 && !desktop_lock) return 2;
     struct pollfd polls[MAX_INPUTS];
     struct input_device inputs[MAX_INPUTS] = {0};
     for (int i = 0; i < MAX_INPUTS; i++) polls[i].fd = -1;
@@ -160,7 +247,7 @@ int main(void)
         if ((critical || inactive) && power_can_hibernate()) {
             fprintf(stderr, "Planux: hibernating (%s)\n",
                     critical ? "critical battery" : "inactivity");
-            if (power_hibernate() < 0) {
+            if (sleep_with_lock(desktop_lock, HIBERNATE_SESSION, NULL) < 0) {
                 perror("Planux: hibernate");
                 retry_at = awake_time() + RETRY_SECONDS;
             } else if (battery.critical) {
@@ -172,7 +259,7 @@ int main(void)
         }
         if (lid >= 0) {
             fprintf(stderr, "Planux: lid closed, suspending\n");
-            int result = power_suspend_later(still_closed, &polls[lid].fd);
+            int result = sleep_with_lock(desktop_lock, SUSPEND_LID, &polls[lid].fd);
             if (result < 0)
                 perror("Planux: lid suspend");
             if (result > 0 && power_battery().critical) critical_handled = 1;

@@ -2,4 +2,8 @@ menu "Planux packages"
 source "$BR2_EXTERNAL_PLANUX_PATH/package/planux-base/Config.in"
 source "$BR2_EXTERNAL_PLANUX_PATH/package/planux-desktop-preview/Config.in"
 source "$BR2_EXTERNAL_PLANUX_PATH/package/planux-sway/Config.in"
+source "$BR2_EXTERNAL_PLANUX_PATH/package/planux-greeter/Config.in"
+source "$BR2_EXTERNAL_PLANUX_PATH/package/planux-desktop-menu/Config.in"
+source "$BR2_EXTERNAL_PLANUX_PATH/package/planux-codex/Config.in"
+source "$BR2_EXTERNAL_PLANUX_PATH/package/planux-clash-verge/Config.in"
 endmenu

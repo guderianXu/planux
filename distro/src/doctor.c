@@ -146,6 +146,8 @@ static void report_sleep(void)
     }
     printf("Disk restores recorded: %s\n",
            attribute("/sys/power", "hibernate_restore_count", value, sizeof(value)));
+    if (power_read("/run/planux-last-wake", value, sizeof(value)) == 0)
+        printf("Last sleep transition: %s\n", value);
 
     if (power_read("/sys/power/pm_wakeup_irq", value, sizeof(value)) < 0 ||
         !value[0] || value[strspn(value, "0123456789")] || strcmp(value, "0") == 0) {
@@ -171,6 +173,9 @@ int cmd_doctor(int argc, char **argv)
 
     struct utsname system;
     printf("Kernel: %s\n", uname(&system) == 0 ? system.release : "unavailable");
+    char renderer[384];
+    if (power_read("/run/planux-sway/renderer.status", renderer, sizeof(renderer)) == 0)
+        printf("Desktop renderer\n%s\n", renderer);
     report_cpu();
     report_network();
     report_sleep();

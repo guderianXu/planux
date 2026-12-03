@@ -1,0 +1,96 @@
+Use the existing top-bar popup component for the Planux terminal menu.
+Read the Qt visibility state when the standalone compositor API is absent.
+
+--- a/linux-desktop/qml/MacosDesktop/TopBar.qml
++++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+@@ -356,12 +356,21 @@
+     property int terminalSessionCount:0
+     readonly property bool terminalMenus:showBuiltinMenus&&activeApplicationName==="终端"
+     property var terminalMenuItems:[]
+-    function dismissTerminalMenu(){terminalMenu.dismiss()}
++    function dismissTerminalMenu() {
++        terminalMenu.dismiss()
++        planuxTerminalMenu.close()
++    }
++    function builtinWindowMenuState(window) {
++        if (!window) return ({})
++        if (shellFacade && typeof shellFacade.stateFor === "function")
++            return shellFacade.stateFor(window)
++        return { fullscreen: window.visibility === Window.FullScreen,
++                 maximized: window.visibility === Window.Maximized }
++    }
+     function openTerminalMenu(kind,position){
+         if(!terminalMenus)return
+         dismissWindowMenu();dismissMonitorMenu()
+-        var terminalState = typeof waylandShell !== "undefined" && terminalParentWindow
+-            ? waylandShell.stateFor(terminalParentWindow) : ({})
++        var terminalState = builtinWindowMenuState(terminalParentWindow)
+         var terminalFullscreen = terminalState.fullscreen === true
+         var terminalMaximized = terminalState.maximized === true
+         terminalMenuItems=kind==="Shell"?[
+@@ -375,11 +384,17 @@
+             {id:"minimize",label:"最小化"},
+             {id:"maximize",label:terminalMaximized?"还原":"最大化",enabled:!terminalFullscreen},
+             {id:"fullscreen",label:terminalFullscreen?"退出全屏":"进入全屏"},
+-            {id:"spaces",label:"切换空间"},{id:"next-tab",label:"下一个标签页",enabled:terminalSessionCount>1},{id:"previous-tab",label:"上一个标签页",enabled:terminalSessionCount>1}
++            {id:"spaces",label:"切换空间",enabled:shellFacade && typeof shellFacade.toggleOverview === "function"},{id:"next-tab",label:"下一个标签页",enabled:terminalSessionCount>1},{id:"previous-tab",label:"上一个标签页",enabled:terminalSessionCount>1}
+         ]:[{id:"quit",label:"退出终端"}]
+         var terminalActions = terminalMenuItems.slice(0)
+         if (kind === "窗口") bar.appendSpaceChooser(terminalActions)
+         terminalMenuItems = terminalActions
++        if (bar.planuxSession) {
++            planuxTerminalMenu.x = Math.max(4, Math.min(position, bar.width - planuxTerminalMenu.width - 4))
++            planuxTerminalMenu.setActions(terminalActions.map(row => Object.assign({}, row, { enabled: row.enabled !== false })), true)
++            planuxTerminalMenu.open()
++            return
++        }
+         var point=bar.mapToGlobal(Math.min(position,bar.width-terminalMenu.width-8),bar.height)
+         terminalMenu.openAt(point)
+     }
+@@ -407,11 +422,10 @@
+             : [{id:"close",label:"退出活动监视器"}]
+         if (kind === "窗口") {
+             var monitorActions = monitorMenuItems.slice(0)
+-            var monitorState = typeof waylandShell !== "undefined" && monitorParentWindow
+-                ? waylandShell.stateFor(monitorParentWindow) : ({})
++            var monitorState = builtinWindowMenuState(monitorParentWindow)
+             var monitorFullscreen = monitorState.fullscreen === true
+             monitorActions.push({id:"maximize",label:monitorState.maximized === true ? "还原" : "最大化",enabled:!monitorFullscreen},
+-                {id:"fullscreen",label:monitorFullscreen ? "退出全屏" : "进入全屏"},{id:"spaces",label:"切换空间"})
++                {id:"fullscreen",label:monitorFullscreen ? "退出全屏" : "进入全屏"},{id:"spaces",label:"切换空间",enabled:shellFacade && typeof shellFacade.toggleOverview === "function"})
+             bar.appendSpaceChooser(monitorActions)
+             monitorMenuItems = monitorActions
+         }
+@@ -440,7 +454,7 @@
+     // visibility still contributes to the panel's pointer region and auto-hide.
+     readonly property bool panelKeyboardMenuOpen: sessionMenu.visible || ordinaryMenu.visible
+         || nativeMenu.visible || monitorMenu.visible || applicationPopup.visible
+-    readonly property bool inputMenuOpen: panelKeyboardMenuOpen || terminalMenu.visible
++    readonly property bool inputMenuOpen: panelKeyboardMenuOpen || terminalMenu.visible || planuxTerminalMenu.visible
+     readonly property rect inputMenuRect: {
+         var candidate = null
+         if (sessionMenu.visible) candidate = sessionMenu
+@@ -1108,6 +1122,23 @@
+         }
+     }
+     BuiltinAppMenu {
++        id: planuxTerminalMenu
++        parent: bar.parent
++        y: bar.height
++        onVisibleChanged: bar.terminalMenuOpenChanged(visible)
++        onCancelled: {
++            close()
++            if (bar.terminalParentWindow) {
++                bar.terminalParentWindow.requestActivate()
++                bar.terminalParentWindow.focusSession()
++            }
++        }
++        onInvoked: function(action) {
++            close()
++            if (!bar.handleSpaceAction(action)) bar.terminalMenuAction(action)
++        }
++    }
++    BuiltinAppMenu {
+         id: ordinaryMenu
+         parent: bar.parent
+         panelMode: !!bar.panelWindow

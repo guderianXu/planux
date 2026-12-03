@@ -1,0 +1,27 @@
+Planux has no systemd service manager. An absent systemctl and absent
+systemd runtime mean the service is not installed, so the normal user-mode
+sidecar can start. Keep other probe errors and residual-service checks.
+
+--- a/source/src-tauri/src/core/service.rs
++++ b/source/src-tauri/src/core/service.rs
+@@ -335,10 +335,18 @@
+ #[cfg(target_os = "linux")]
+ pub(crate) fn trusted_service_evidence() -> Result<bool> {
+     let unit = format!("{}.service", clash_verge_service_ipc::SERVICE_SLUG);
+-    let output = StdCommand::new("systemctl")
++    let output = match StdCommand::new("systemctl")
+         .args(["show", "--property=LoadState", "--value", &unit])
+         .output()
+-        .context("failed to inspect systemd service registration")?;
++    {
++        Ok(output) => output,
++        Err(error) if error.kind() == std::io::ErrorKind::NotFound
++            && !Path::new("/run/systemd/system").exists() =>
++        {
++            return Ok(false);
++        }
++        Err(error) => return Err(error).context("failed to inspect systemd service registration"),
++    };
+     if !output.status.success() {
+         bail!(
+             "systemd service registration probe failed with status {}",

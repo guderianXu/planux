@@ -1,0 +1,234 @@
+#define _GNU_SOURCE
+#include "greeter-policy.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <pwd.h>
+#include <security/pam_appl.h>
+#include <shadow.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static const char account[] = "planux";
+static const char greeter_user[] = "planux-greeter";
+static const char marker[] = "/etc/planux-lock-enabled";
+static const char runtime[] = "/run/planux-greeter-ui";
+
+static int conversation(int count, const struct pam_message **messages,
+                        struct pam_response **responses, void *context)
+{
+    if (count < 1 || count > PAM_MAX_NUM_MSG)
+        return PAM_CONV_ERR;
+    struct pam_response *reply = calloc((size_t)count, sizeof(*reply));
+    if (!reply)
+        return PAM_BUF_ERR;
+
+    for (int i = 0; i < count; ++i) {
+        switch (messages[i]->msg_style) {
+        case PAM_PROMPT_ECHO_OFF:
+            // A root passwd transaction asks for the chosen password twice.
+            reply[i].resp = strdup(context);
+            if (!reply[i].resp)
+                goto fail;
+            break;
+        case PAM_ERROR_MSG:
+        case PAM_TEXT_INFO:
+            break;
+        default:
+            goto fail;
+        }
+    }
+    *responses = reply;
+    return PAM_SUCCESS;
+
+fail:
+    for (int i = 0; i < count; ++i) {
+        if (reply[i].resp)
+            explicit_bzero(reply[i].resp, strlen(reply[i].resp));
+        free(reply[i].resp);
+    }
+    free(reply);
+    return PAM_CONV_ERR;
+}
+
+static enum greeter_mode current_mode(void)
+{
+    struct stat info;
+    int setup_blocked = lstat(marker, &info) == 0 || errno != ENOENT;
+    const struct spwd *entry = getspnam(account);
+    return greeter_mode(entry ? entry->sp_pwdp : NULL, setup_blocked);
+}
+
+static int pam_check(char *password, enum greeter_mode mode)
+{
+    const struct pam_conv conv = {conversation, password};
+    pam_handle_t *pam = NULL;
+    const char *service = mode == GREETER_SETUP ? "passwd" : "planux-lock";
+    int result = pam_start(service, account, &conv, &pam);
+    if (result != PAM_SUCCESS)
+        return 0;
+    if (mode == GREETER_SETUP) {
+        result = pam_chauthtok(pam, 0);
+    } else {
+        result = pam_authenticate(pam, PAM_DISALLOW_NULL_AUTHTOK);
+        if (result == PAM_SUCCESS)
+            result = pam_acct_mgmt(pam, PAM_DISALLOW_NULL_AUTHTOK);
+    }
+    pam_end(pam, result);
+    return result == PAM_SUCCESS;
+}
+
+static int enable_lock(void)
+{
+    int fd = open(marker, O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_WRONLY, 0644);
+    if (fd < 0)
+        return -1;
+    return close(fd);
+}
+
+static int serve(int fd, enum greeter_mode mode)
+{
+    for (;;) {
+        char password[GREETER_SECRET_MAX + 1];
+        ssize_t size = recv(fd, password, GREETER_SECRET_MAX, MSG_TRUNC);
+        if (size <= 0) {
+            explicit_bzero(password, sizeof(password));
+            return 1;
+        }
+
+        int accepted = greeter_secret_valid(password, (size_t)size, mode) &&
+                       current_mode() == mode;
+        if (accepted) {
+            password[size] = '\0';
+            accepted = pam_check(password, mode) &&
+                       (mode != GREETER_SETUP || pam_check(password, GREETER_LOGIN));
+        }
+        explicit_bzero(password, sizeof(password));
+        if (accepted) {
+            if (enable_lock() < 0) {
+                perror("Planux: enable session lock");
+                return 1;
+            }
+            char response = 1;
+            // A closed authentication channel must not trigger the session.
+            return send(fd, &response, sizeof(response), MSG_NOSIGNAL) == sizeof(response) ? 0 : 1;
+        }
+
+        struct timespec delay = {.tv_sec = 1};
+        nanosleep(&delay, NULL);
+        char response = 0;
+        if (send(fd, &response, sizeof(response), MSG_NOSIGNAL) != sizeof(response))
+            return 1;
+    }
+}
+
+static int prepare_runtime(uid_t uid, gid_t gid)
+{
+    if (mkdir(runtime, 0700) < 0 && errno != EEXIST)
+        return -1;
+    int fd = open(runtime, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    int result = fchmod(fd, 0700);
+    if (result == 0)
+        result = fchown(fd, uid, gid);
+    int error = errno;
+    close(fd);
+    errno = error;
+    return result;
+}
+
+static int connect_wayland(void)
+{
+    const struct sockaddr_un address = {
+        .sun_family = AF_UNIX,
+        .sun_path = "/run/planux-greeter-compositor/wayland-0"
+    };
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return -1;
+    if (connect(fd, (const struct sockaddr *)&address, sizeof(address)) < 0) {
+        int error = errno;
+        close(fd);
+        errno = error;
+        return -1;
+    }
+    return fd;
+}
+
+static void run_ui(int auth, int wayland, uid_t uid, gid_t gid, enum greeter_mode mode)
+{
+    // Move across temporary descriptors so neither source is overwritten.
+    int auth_copy = fcntl(auth, F_DUPFD_CLOEXEC, 10);
+    int wayland_copy = fcntl(wayland, F_DUPFD_CLOEXEC, 10);
+    if (auth_copy < 0 || wayland_copy < 0 || dup2(auth_copy, GREETER_AUTH_FD) < 0 ||
+        dup2(wayland_copy, GREETER_WAYLAND_FD) < 0 ||
+        initgroups(greeter_user, gid) < 0 || setresgid(gid, gid, gid) < 0 ||
+        setresuid(uid, uid, uid) < 0 || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0)
+        _exit(1);
+
+    char socket_number[16];
+    snprintf(socket_number, sizeof(socket_number), "%d", GREETER_WAYLAND_FD);
+    if (chdir(runtime) < 0 || setenv("XDG_RUNTIME_DIR", runtime, 1) < 0 ||
+        setenv("HOME", runtime, 1) < 0 || setenv("WAYLAND_SOCKET", socket_number, 1) < 0 ||
+        setenv("QT_QPA_PLATFORM", "wayland", 1) < 0 ||
+        setenv("QT_QUICK_BACKEND", "software", 1) < 0 ||
+        unsetenv("QT_WAYLAND_SHELL_INTEGRATION") < 0)
+        _exit(1);
+    execl("/usr/libexec/planux-greeter-ui", "planux-greeter-ui",
+          mode == GREETER_SETUP ? "--setup" : "--login", (char *)NULL);
+    _exit(1);
+}
+
+int main(void)
+{
+    if (getuid() != 0 || geteuid() != 0)
+        return 1;
+    enum greeter_mode mode = current_mode();
+    if (mode == GREETER_DISABLED) {
+        fprintf(stderr, "Planux: desktop account unavailable for graphical login\n");
+        return 1;
+    }
+
+    const struct passwd *user = getpwnam(greeter_user);
+    if (!user || user->pw_uid == 0 || user->pw_gid == 0)
+        return 1;
+    uid_t uid = user->pw_uid;
+    gid_t gid = user->pw_gid;
+    if (prepare_runtime(uid, gid) < 0) {
+        perror("Planux: prepare graphical login runtime");
+        return 1;
+    }
+    int wayland = connect_wayland();
+    int auth[2];
+    if (wayland < 0 || socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, auth) < 0) {
+        perror("Planux: connect graphical login");
+        return 1;
+    }
+    pid_t child = fork();
+    if (child < 0) {
+        perror("Planux: start graphical login");
+        return 1;
+    }
+    if (child == 0) {
+        close(auth[0]);
+        run_ui(auth[1], wayland, uid, gid, mode);
+    }
+    close(wayland);
+    close(auth[1]);
+    int result = serve(auth[0], mode);
+    close(auth[0]);
+    // No unprivileged process can delay transfer to the next compositor.
+    kill(child, SIGKILL);
+    while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
+    return result;
+}

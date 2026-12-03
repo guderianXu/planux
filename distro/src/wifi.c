@@ -234,6 +234,24 @@ static int read_password(char password[65])
     return result;
 }
 
+static int read_password_stdin(char password[65])
+{
+    size_t count = 0;
+    unsigned char byte;
+    ssize_t length;
+    do {
+        length = read(STDIN_FILENO, &byte, 1);
+        if (length < 0 && errno == EINTR) continue;
+        if (length != 1 || byte == '\0') return -1;
+        if (byte == '\n') {
+            password[count] = '\0';
+            return (int)count;
+        }
+        if (count == 63) return -1;
+        password[count++] = (char)byte;
+    } while (1);
+}
+
 static void hex(char *out, const void *value, size_t len)
 {
     static const char digits[] = "0123456789abcdef";
@@ -271,7 +289,7 @@ static int connected(struct control *control, int network)
 }
 
 static int connect_wifi(struct control *control, char *device,
-                        const char *ssid, const char *security)
+                        const char *ssid, const char *security, int password_stdin)
 {
     size_t ssid_size = strlen(ssid);
     if (!ssid_size || ssid_size > 32) return command_failed("SSID must be 1 to 32 bytes");
@@ -280,7 +298,7 @@ static int connect_wifi(struct control *control, char *device,
     char credential[129] = {0};
     if (!open_network) {
         char password[65] = {0};
-        int count = read_password(password);
+        int count = password_stdin ? read_password_stdin(password) : read_password(password);
         unsigned char psk[32];
         int ok = count >= (sae ? 1 : 8) && count <= 63;
         if (ok && sae) hex(credential, password, (size_t)count);
@@ -345,7 +363,7 @@ done:
 
 static int usage(void)
 {
-    return command_failed("usage: wifi [-i interface] devices|scan|status|disconnect|connect SSID [--wpa3|--open]");
+    return command_failed("usage: wifi [-i interface] devices|scan|status|disconnect|connect SSID [--wpa3|--open] [--password-stdin]");
 }
 
 int main(int argc, char **argv)
@@ -360,7 +378,10 @@ int main(int argc, char **argv)
     if (argc <= first) return usage();
     const char *cmd = argv[first];
     int connecting = strcmp(cmd, "connect") == 0;
-    if (connecting ? (argc < first + 2 || argc > first + 3) : argc != first + 1)
+    int password_stdin = connecting && argc >= first + 3 &&
+                         strcmp(argv[argc - 1], "--password-stdin") == 0;
+    const int argument_end = argc - password_stdin;
+    if (connecting ? (argument_end < first + 2 || argument_end > first + 3) : argc != first + 1)
         return usage();
     if (strcmp(cmd, "devices") == 0) {
         if (list_devices(NULL, 1) <= 0) return command_failed("no wireless interfaces found");
@@ -369,8 +390,9 @@ int main(int argc, char **argv)
     if (!connecting && strcmp(cmd, "scan") && strcmp(cmd, "status") &&
         strcmp(cmd, "disconnect"))
         return usage();
-    const char *security = connecting && argc == first + 3 ? argv[first + 2] : "";
-    if (*security && strcmp(security, "--wpa3") && strcmp(security, "--open"))
+    const char *security = connecting && argument_end == first + 3 ? argv[first + 2] : "";
+    if ((*security && strcmp(security, "--wpa3") && strcmp(security, "--open")) ||
+        (password_stdin && strcmp(security, "--open") == 0))
         return usage();
     if (first == 1) {
         int count = list_devices(device, 0);
@@ -405,7 +427,7 @@ int main(int argc, char **argv)
         return command_failed("cannot start WPA supplicant");
     }
     if (connecting) {
-        result = connect_wifi(&control, device, argv[first + 1], security);
+        result = connect_wifi(&control, device, argv[first + 1], security, password_stdin);
     } else if (!strcmp(cmd, "scan")) {
         if (scan(&control, device) < 0) result = command_failed("scan failed or timed out");
     } else if (!strcmp(cmd, "status")) {

@@ -1,0 +1,9 @@
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+# Dash supplies the appropriate prompt for the current user itself.
+for profile in /etc/profile.d/*.sh; do
+    if [ -r "$profile" ]; then
+        . "$profile"
+    fi
+done
+unset profile

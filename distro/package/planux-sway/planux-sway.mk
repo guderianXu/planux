@@ -25,9 +25,15 @@ define PLANUX_SWAY_USERS
 	planux -1 planux -1 * /home/planux /bin/dash - Planux desktop user
 endef
 
+define PLANUX_SWAY_COPY_SLEEP_LEASE
+	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-sway/sleep-lock.c \
+		$(@D)/sway/sleep-lock.c
+endef
+PLANUX_SWAY_POST_PATCH_HOOKS += PLANUX_SWAY_COPY_SLEEP_LEASE
+
 define PLANUX_SWAY_BUILD_LAUNCHER
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) \
-		$(BR2_EXTERNAL_PLANUX_PATH)/package/planux-sway/start-sway.c -o $(@D)/planux-start-sway -lpam -lpam_misc
+		$(BR2_EXTERNAL_PLANUX_PATH)/package/planux-sway/start-sway.c -o $(@D)/planux-start-sway
 endef
 PLANUX_SWAY_POST_BUILD_HOOKS += PLANUX_SWAY_BUILD_LAUNCHER
 
@@ -37,6 +43,10 @@ define PLANUX_SWAY_INSTALL_SESSION
 	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-sway/sway.config \
 		$(TARGET_DIR)/etc/planux-sway.conf
 	$(INSTALL) -D -m 0755 $(@D)/planux-start-sway $(TARGET_DIR)/usr/libexec/planux-start-sway
+	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-sway/planux-run-sway \
+		$(TARGET_DIR)/usr/libexec/planux-run-sway
+	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-sway/planux-run-desktop-shell \
+		$(TARGET_DIR)/usr/libexec/planux-run-desktop-shell
 	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-sway/lock-setup \
 		$(TARGET_DIR)/usr/sbin/lock-setup
 	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-sway/passwd.pam \

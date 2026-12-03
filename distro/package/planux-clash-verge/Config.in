@@ -1,0 +1,11 @@
+config BR2_PACKAGE_PLANUX_CLASH_VERGE
+	bool "Clash Verge Rev"
+	depends on BR2_x86_64
+	depends on BR2_PACKAGE_LIBGTK3
+	depends on BR2_PACKAGE_WEBKITGTK
+	depends on BR2_PACKAGE_BUSYBOX_SHOW_OTHERS
+	select BR2_PACKAGE_GSETTINGS_DESKTOP_SCHEMAS
+	select BR2_PACKAGE_PROCPS_NG # Mihomo process conflict check uses ps -axo
+	help
+	  Clash Verge Rev with its Mihomo core for desktop HTTP and SOCKS
+	  proxying.
