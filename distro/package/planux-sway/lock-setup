@@ -1,0 +1,23 @@
+#!/bin/dash
+set -eu
+
+if [ ! -w /etc ] || [ ! -r /etc/shadow ]; then
+    echo 'Run lock-setup from the Planux administrator console.' >&2
+    exit 1
+fi
+passwd planux
+while IFS=: read -r user hash rest; do
+    if [ "$user" = planux ]; then
+        case "$hash" in
+            \$*)
+                umask 022
+                : > /etc/planux-lock-enabled
+                echo 'Planux lock is ready. Press Super+L in the desktop.'
+                exit 0
+                ;;
+        esac
+        break
+    fi
+done < /etc/shadow
+echo 'Planux: the desktop account has no usable password.' >&2
+exit 1

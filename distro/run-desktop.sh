@@ -3,6 +3,14 @@ set -euo pipefail
 
 source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 release_dir="${source_dir}/release/desktop-0.2"
+boot_options=
+if [[ $# -eq 1 && $1 == --sway ]]; then
+  release_dir="${source_dir}/release/desktop-sway-0.2"
+  boot_options=' planux.sway=1'
+elif (( $# != 0 )); then
+  echo 'Usage: run-desktop.sh [--sway]' >&2
+  exit 2
+fi
 
 [[ -f ${release_dir}/bzImage && -f ${release_dir}/rootfs.ext4 ]] || {
   echo 'Build the desktop image first with distro/build-desktop.sh.' >&2
@@ -14,10 +22,13 @@ flock -n 9 || { echo 'The desktop image is in use.' >&2; exit 1; }
 runtime_dir=$(mktemp -d "${TMPDIR:-/tmp}/planux-desktop.XXXXXX")
 root="${runtime_dir}/root.qcow2"
 data="${runtime_dir}/data.ext4"
-trap 'rm -f -- "${root}" "${data}"; rmdir -- "${runtime_dir}"' EXIT
+seed="${runtime_dir}/data-seed"
+trap 'rm -rf -- "${runtime_dir}"' EXIT
 qemu-img create -q -f qcow2 -F raw -b "${release_dir}/rootfs.ext4" "${root}"
+mkdir "${seed}"
+python3 "${source_dir}/tools/extract-desktop-assets.py" --if-present "${seed}/.planux-ui-assets"
 truncate -s 256M "${data}"
-mkfs.ext4 -q -F "${data}"
+mkfs.ext4 -q -F -d "${seed}" "${data}"
 
 qmp=()
 if [[ -n ${PLANUX_DESKTOP_QMP_SOCKET:-} ]]; then
@@ -26,7 +37,7 @@ fi
 qemu-system-x86_64 \
   -enable-kvm -machine pc -cpu host -m 2048 -smp 4 \
   -kernel "${release_dir}/bzImage" \
-  -append 'root=/dev/vda rw console=ttyS0,115200' \
+  -append "root=/dev/vda rw console=ttyS0,115200${boot_options}" \
   -drive "file=${root},if=virtio,format=qcow2" \
   -drive "file=${data},if=virtio,format=raw" \
   -vga none -device virtio-vga,xres=1280,yres=800 \

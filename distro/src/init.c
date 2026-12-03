@@ -111,13 +111,13 @@ static int setup_codex_guest(void)
     return 1;
 }
 
-static int native_boot_requested(void)
+static int has_boot_argument(const char *argument)
 {
     char cmdline[4096], *save;
     if (power_read("/proc/cmdline", cmdline, sizeof(cmdline)) < 0) return 0;
     for (char *arg = strtok_r(cmdline, " ", &save); arg;
          arg = strtok_r(NULL, " ", &save))
-        if (strcmp(arg, "planux.native=1") == 0) return 1;
+        if (strcmp(arg, argument) == 0) return 1;
     return 0;
 }
 
@@ -218,7 +218,8 @@ int main(void)
     power_enable_swap();
     load_wireless_drivers();
     make_directory("/data");
-    int native_boot = native_boot_requested();
+    int native_boot = has_boot_argument("planux.native=1");
+    int protected_desktop = native_boot && has_boot_argument("planux.sway=1");
     if (!native_boot && mount("/dev/vdb", "/data", "ext4", 0, NULL) < 0)
         fprintf(stderr, "init: /data unavailable: %s\n", strerror(errno));
     int codex_guest = setup_codex_guest();
@@ -227,18 +228,31 @@ int main(void)
     puts(native_boot ? "Planux 0.2 - UEFI desktop preview" :
          "Planux 0.2 - C commands (type help)");
 
-    pid_t power_pid = fork();
+    // This image must acknowledge the lock before any automatic sleep.
+    // Keep the desktop power policy disabled until that handshake is supported.
+    pid_t power_pid = protected_desktop ? -1 : fork();
     if (power_pid == 0) {
         execl("/sbin/planux-powerd", "planux-powerd", (char *)NULL);
         perror("init: planux-powerd");
         _exit(127);
     }
-    if (power_pid < 0) perror("init: fork planux-powerd");
+    if (!protected_desktop && power_pid < 0) perror("init: fork planux-powerd");
     pid_t desktop_pid = start_desktop_preview(native_boot);
-    if (native_boot && desktop_pid < 0) show_native_console();
+    if (native_boot && !protected_desktop && desktop_pid < 0) show_native_console();
 
     pid_t shell_pid = -1;
     while (!shutdown_mode) {
+        if (protected_desktop) {
+            if (desktop_pid < 0) {
+                sleep(1);
+                desktop_pid = start_desktop_preview(native_boot);
+                continue;
+            }
+            pid_t finished = waitpid(-1, NULL, 0);
+            if (finished == desktop_pid) desktop_pid = -1;
+            if (finished == proxy_pid) proxy_pid = -1;
+            continue;
+        }
         shell_pid = fork();
         if (shell_pid < 0) {
             perror("init: fork");

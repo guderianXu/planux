@@ -1,0 +1,23 @@
+config BR2_PACKAGE_PLANUX_SWAY
+	bool "Planux Sway compositor"
+	depends on !BR2_STATIC_LIBS
+	depends on BR2_ENABLE_LOCALE
+	depends on BR2_USE_WCHAR
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on BR2_PACKAGE_HAS_UDEV
+	depends on BR2_PACKAGE_HAS_LIBEGL
+	depends on BR2_PACKAGE_HAS_LIBGLES
+	depends on BR2_PACKAGE_HAS_LIBGBM
+	select BR2_PACKAGE_BASU
+	select BR2_PACKAGE_CAIRO
+	select BR2_PACKAGE_CAIRO_PNG
+	select BR2_PACKAGE_JSON_C
+	select BR2_PACKAGE_LINUX_PAM
+	select BR2_PACKAGE_PANGO
+	select BR2_PACKAGE_PCRE2
+	select BR2_PACKAGE_SEATD_DAEMON
+	select BR2_PACKAGE_SHADOW
+	select BR2_PACKAGE_WLROOTS
+	select BR2_PACKAGE_XKEYBOARD_CONFIG
+	help
+	  Build Sway for the Planux desktop with basu and seatd.

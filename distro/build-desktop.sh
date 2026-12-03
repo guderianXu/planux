@@ -7,16 +7,20 @@ cache_dir=${PLANUX_CACHE_DIR:-"${HOME}/.cache/planux-dist"}
 buildroot_version=2026.08.1
 buildroot_hash=34fb7bea8a213ffde39cc02e61703391560f26e0850f03138c722d0b09880f2b
 qt_version=6.12.0
-desktop_ref=bf64970b00e1919790deafa38da29d62873bbb22
-desktop_hash=9d013420c68340a71be7266b21556ebea10921ec74730ab62907b4298e6929b0
+desktop_ref=b1396634687e7aa69787d009e118af5c4059377a
+desktop_hash=35b6f67b5eebdec5ee83577e6d715a55699653c7ae37efc089d7c2eeb304835d
 buildroot_archive="${cache_dir}/downloads/buildroot-${buildroot_version}.tar.xz"
 buildroot_dir="${cache_dir}/buildroot-${buildroot_version}"
 output_dir="${cache_dir}/output-desktop"
 release_dir="${source_dir}/release/desktop-0.2"
+if [[ ${1:-} == --sway ]]; then
+  release_dir="${source_dir}/release/desktop-sway-0.2"
+  shift
+fi
 desktop_archive=${1:-"${cache_dir}/desktop-src/${desktop_ref}.tar.gz"}
 
 if (( $# > 1 )); then
-  echo 'Usage: build-desktop.sh [pinned-desktop-source-archive]' >&2
+  echo 'Usage: build-desktop.sh [--sway] [pinned-desktop-source-archive]' >&2
   exit 2
 fi
 if [[ ! -f ${desktop_archive} ]]; then
@@ -60,14 +64,14 @@ br=(make -C "${buildroot_dir}" O="${output_dir}" BR2_EXTERNAL="${source_dir}"
     QT6_VERSION_MAJOR="${qt_version%.*}" QT6_VERSION="${qt_version}")
 "${br[@]}" BR2_DEFCONFIG="${desktop_defconfig}" defconfig
 for option in BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAGE_QT6WAYLAND \
-    BR2_PACKAGE_WESTON_DRM BR2_PACKAGE_DASH BR2_PACKAGE_QT6BASE_VULKAN; do
+    BR2_PACKAGE_WESTON_DRM BR2_PACKAGE_PLANUX_SWAY BR2_PACKAGE_DASH BR2_PACKAGE_QT6BASE_VULKAN; do
   grep -Fxq "${option}=y" "${output_dir}/.config" || {
     printf 'Desktop build configuration has not enabled %s.\n' "${option}" >&2
     exit 1
   }
 done
 
-"${br[@]}" planux-base-dirclean planux-desktop-preview-dirclean
+"${br[@]}" planux-base-dirclean planux-desktop-preview-dirclean seatd-dirclean
 "${br[@]}" -j"${PLANUX_DESKTOP_JOBS:-$(nproc)}"
 
 mkdir -p "${release_dir}"

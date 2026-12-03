@@ -1,0 +1,9 @@
+#!/bin/dash
+set -eu
+
+# The password is set interactively by the administrator before enabling the shortcut.
+if [ ! -f /etc/planux-lock-enabled ]; then
+    echo 'Planux: configure a desktop account password before locking.' >&2
+    exit 1
+fi
+exec /usr/bin/macos-desktop-lock-preview --session-lock

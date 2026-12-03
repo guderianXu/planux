@@ -1,0 +1,13 @@
+Install the standalone lock screen preview with the desktop image.
+
+--- a/linux-desktop/lock-preview/CMakeLists.txt
++++ b/linux-desktop/lock-preview/CMakeLists.txt
+@@ -2,6 +2,8 @@
+ target_link_libraries(macos-desktop-lock-preview PRIVATE Qt6::Quick Qt6::QuickControls2)
+ qt_add_resources(macos-desktop-lock-preview lock_preview_qml
+     PREFIX "/lock-preview" FILES LockPreview.qml)
++install(TARGETS macos-desktop-lock-preview RUNTIME DESTINATION bin)
++
+ 
+ if(BUILD_TESTING)
+     add_executable(test_lock_preview tests/test_lock_preview.cpp)

@@ -10,6 +10,10 @@ export SEATD_VTBOUND=${SEATD_VTBOUND:-0}
 
 umask 077
 mkdir -p "${XDG_RUNTIME_DIR}" /dev/pts
+asset_dir=/data/.planux-ui-assets
+if [ -r "${asset_dir}/manifest.json" ]; then
+    export MACOS_UI_ASSETS_ROOT="${asset_dir}"
+fi
 if [ ! -c /dev/pts/ptmx ]; then
     mount -t devpts -o mode=0620,ptmxmode=0666 devpts /dev/pts
 fi
@@ -22,6 +26,11 @@ if [ ! -S /run/udev/control ]; then
     udevadm trigger --type=devices --action=add
     udevadm settle --timeout=10
 fi
+
+read -r cmdline < /proc/cmdline
+case " $cmdline " in
+    *" planux.sway=1 "*) exec /usr/bin/planux-sway-session ;;
+esac
 
 weston --backend=drm --renderer=pixman --idle-time=0 \
     --socket="${WAYLAND_DISPLAY}" --config=/etc/planux-preview.ini &

@@ -1,0 +1,197 @@
+Reuse the lock screen on authentication-backed Wayland session lock surfaces.
+
+--- a/linux-desktop/lock-preview/main.cpp
++++ b/linux-desktop/lock-preview/main.cpp
+@@ -2,18 +2,28 @@
+ #include <QFileInfo>
+ #include <QGuiApplication>
+ #include <QQuickStyle>
++#include <QQuickItem>
+ #include <QQuickView>
+ 
++#include <cstring>
++#include <map>
++#include <memory>
+ #include <pwd.h>
+ #include <unistd.h>
+ 
+ /** Run the visual preview as an ordinary window on the main thread.
+  * Accepts an optional local wallpaper path and preview account label.
+  * Returns a nonzero status if the image path or QML scene cannot be opened.
+- * The preview does not connect to the compositor lock protocol or an authenticator.
++ * Session lock mode loads the Planux Wayland shell integration.
+  */
+ int main(int argc, char **argv)
+ {
++    bool sessionLock = false;
++    for (int i = 1; i < argc; ++i)
++        sessionLock = sessionLock || std::strcmp(argv[i], "--session-lock") == 0;
++    if (sessionLock)
++        qputenv("QT_WAYLAND_SHELL_INTEGRATION", "planux-session-lock");
++
+     QGuiApplication app(argc, argv);
+     QGuiApplication::setApplicationName(QStringLiteral("macos-desktop-lock-preview"));
+     QQuickStyle::setStyle(QStringLiteral("Basic"));
+@@ -25,7 +35,9 @@
+         QObject::tr("Use a readable local wallpaper image"), QStringLiteral("file"));
+     const QCommandLineOption account(QStringLiteral("account"),
+         QObject::tr("Set the preview account label"), QStringLiteral("name"));
+-    options.addOptions({wallpaper, account});
++    const QCommandLineOption lock(QStringLiteral("session-lock"),
++        QObject::tr("Lock the Wayland session"));
++    options.addOptions({wallpaper, account, lock});
+     options.process(app);
+ 
+     QVariantMap properties;
+@@ -37,7 +49,7 @@
+         }
+         properties.insert(QStringLiteral("wallpaperSource"), QUrl::fromLocalFile(image.absoluteFilePath()));
+     }
+-    QString accountName = options.value(account).trimmed();
++    QString accountName = sessionLock ? QString() : options.value(account).trimmed();
+     if (accountName.isEmpty()) {
+         const uid_t uid = getuid();
+         const struct passwd *entry = getpwuid(uid);
+@@ -45,6 +57,44 @@
+                             : QString::number(uid);
+     }
+     properties.insert(QStringLiteral("accountName"), accountName);
++
++    if (sessionLock) {
++        if (app.platformName() != QStringLiteral("wayland") || getuid() == 0) {
++            qWarning("session lock needs an unprivileged Wayland desktop user");
++            return 1;
++        }
++        app.setQuitOnLastWindowClosed(false);
++        properties.insert(QStringLiteral("secureMode"), true);
++        std::map<QScreen *, std::unique_ptr<QQuickView>> views;
++        const auto showLock = [&](QScreen *screen) {
++            auto view = std::make_unique<QQuickView>();
++            view->setScreen(screen);
++            view->setFlags(Qt::Window | Qt::FramelessWindowHint);
++            view->setResizeMode(QQuickView::SizeRootObjectToView);
++            view->setInitialProperties(properties);
++            view->setSource(QUrl(QStringLiteral("qrc:/lock-preview/LockPreview.qml")));
++            if (view->status() != QQuickView::Ready)
++                return false;
++            view->show();
++            const auto controller = app.property("planuxSessionLock");
++            if (!controller.value<QObject *>())
++                return false;
++            view->rootObject()->setProperty("lockController", controller);
++            views.emplace(screen, std::move(view));
++            return true;
++        };
++        for (QScreen *screen : app.screens()) {
++            if (!showLock(screen)) {
++                qWarning("could not initialize the Planux session lock surface");
++                return 1;
++            }
++        }
++        QObject::connect(&app, &QGuiApplication::screenAdded, &app,
++                         [&](QScreen *screen) { showLock(screen); });
++        QObject::connect(&app, &QGuiApplication::screenRemoved, &app,
++                         [&](QScreen *screen) { views.erase(screen); });
++        return app.exec();
++    }
+ 
+     QQuickView view;
+     view.setTitle(QObject::tr("锁屏界面预览（演示）"));
+--- a/linux-desktop/lock-preview/LockPreview.qml
++++ b/linux-desktop/lock-preview/LockPreview.qml
+@@ -6,13 +6,13 @@
+ 
+     property url wallpaperSource
+     property string accountName
++    property bool secureMode: false
++    property var lockController: null
+     property bool reduceMotion: false
+     property date displayedTime: new Date()
+     property bool showingPassword: false
+     property bool failed: false
+ 
+-    // Preview uses an empty, read-only field and a synthetic failure. The
+-    // protected client must own actual input and authenticator lifetime.
+     function revealPassword() {
+         showingPassword = true
+         failed = false
+@@ -20,14 +20,21 @@
+     }
+ 
+     function dismissPassword() {
++        field.clear()
+         showingPassword = false
+         failed = false
+         root.forceActiveFocus()
+     }
+ 
+-    function demonstrateFailure() {
++    function submitPassword() {
+         if (!showingPassword)
+             return
++        if (secureMode) {
++            const password = field.text
++            field.clear()
++            if (lockController && lockController.submit(password))
++                return
++        }
+         failed = true
+         field.forceActiveFocus()
+         if (!reduceMotion)
+@@ -110,6 +117,7 @@
+     }
+ 
+     Rectangle {
++        visible: !root.secureMode
+         anchors.top: parent.top
+         anchors.right: parent.right
+         anchors.margins: 14
+@@ -201,13 +209,15 @@
+                     anchors.rightMargin: 37
+                     verticalAlignment: TextInput.AlignVCenter
+                     echoMode: TextInput.Password
+-                    readOnly: true
++                    readOnly: !root.secureMode
++                    maximumLength: 512
+                     activeFocusOnTab: true
+-                    Accessible.name: qsTr("示例密码框")
+-                    Keys.onReturnPressed: root.demonstrateFailure()
+-                    Keys.onEnterPressed: root.demonstrateFailure()
++                    Accessible.name: qsTr("输入密码")
++                    Keys.onReturnPressed: root.submitPassword()
++                    Keys.onEnterPressed: root.submitPassword()
+                     Text {
+                         anchors.verticalCenter: parent.verticalCenter
++                        visible: !field.text.length
+                         text: qsTr("输入密码")
+                         color: "#d4e8e2"
+                         font.pixelSize: 13
+@@ -220,7 +230,7 @@
+                     width: 32
+                     height: 28
+                     text: "→"
+-                    Accessible.name: qsTr("模拟验证失败")
++                    Accessible.name: qsTr("解锁")
+                     font.pixelSize: 17
+                     palette.buttonText: "#ecfff5"
+                     background: Rectangle {
+@@ -228,7 +238,7 @@
+                         radius: 6
+                         border.color: parent.activeFocus ? "#e3ffe8" : "transparent"
+                     }
+-                    onClicked: root.demonstrateFailure()
++                    onClicked: root.submitPassword()
+                 }
+                 transform: Translate { id: displacement }
+                 SequentialAnimation {
+--- a/linux-desktop/lock-preview/CMakeLists.txt
++++ b/linux-desktop/lock-preview/CMakeLists.txt
+@@ -4,6 +4,8 @@
+     PREFIX "/lock-preview" FILES LockPreview.qml)
+ install(TARGETS macos-desktop-lock-preview RUNTIME DESTINATION bin)
+ 
++
++include(session-lock.cmake)
+ 
+ if(BUILD_TESTING)
+     add_executable(test_lock_preview tests/test_lock_preview.cpp)

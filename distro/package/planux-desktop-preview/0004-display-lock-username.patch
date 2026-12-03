@@ -1,0 +1,103 @@
+Show the local account name without an initial badge on the lock preview.
+
+--- a/linux-desktop/lock-preview/main.cpp
++++ b/linux-desktop/lock-preview/main.cpp
+@@ -3,6 +3,9 @@
+ #include <QGuiApplication>
+ #include <QQuickStyle>
+ #include <QQuickView>
++
++#include <pwd.h>
++#include <unistd.h>
+ 
+ /** Run the visual preview as an ordinary window on the main thread.
+  * Accepts an optional local wallpaper path and preview account label.
+@@ -34,8 +37,14 @@
+         }
+         properties.insert(QStringLiteral("wallpaperSource"), QUrl::fromLocalFile(image.absoluteFilePath()));
+     }
+-    if (options.isSet(account) && !options.value(account).trimmed().isEmpty())
+-        properties.insert(QStringLiteral("accountName"), options.value(account).trimmed());
++    QString accountName = options.value(account).trimmed();
++    if (accountName.isEmpty()) {
++        const uid_t uid = getuid();
++        const struct passwd *entry = getpwuid(uid);
++        accountName = entry ? QString::fromLocal8Bit(entry->pw_name)
++                            : QString::number(uid);
++    }
++    properties.insert(QStringLiteral("accountName"), accountName);
+ 
+     QQuickView view;
+     view.setTitle(QObject::tr("锁屏界面预览（演示）"));
+--- a/linux-desktop/lock-preview/LockPreview.qml
++++ b/linux-desktop/lock-preview/LockPreview.qml
+@@ -5,12 +5,11 @@
+     id: root
+ 
+     property url wallpaperSource
+-    property string accountName: qsTr("本机用户")
++    property string accountName
+     property bool reduceMotion: false
+     property date displayedTime: new Date()
+     property bool showingPassword: false
+     property bool failed: false
+-    readonly property int avatarSize: Math.round(Math.max(44, Math.min(62, height * 0.10)))
+ 
+     // Preview uses an empty, read-only field and a synthetic failure. The
+     // protected client must own actual input and authenticator lifetime.
+@@ -162,41 +161,23 @@
+             id: account
+             objectName: "lockAccount"
+             anchors.horizontalCenter: parent.horizontalCenter
+-            width: Math.min(root.width - 32, Math.max(110, accountContents.implicitWidth + 20))
+-            height: accountContents.implicitHeight + 8
++            width: Math.min(root.width - 32, Math.max(110, accountLabel.implicitWidth + 20))
++            height: accountLabel.implicitHeight + 8
+             text: root.accountName
+             Accessible.name: qsTr("为 %1 显示密码框").arg(root.accountName)
+             onClicked: root.revealPassword()
+-            contentItem: Column {
+-                id: accountContents
+-                spacing: 6
+-                Rectangle {
+-                    anchors.horizontalCenter: parent.horizontalCenter
+-                    width: root.avatarSize
+-                    height: width
+-                    radius: width / 3
+-                    color: account.down ? "#214943" : "#35635d"
+-                    border.color: account.activeFocus ? "#e3ffe8" : "#91bdaf"
+-                    border.width: account.activeFocus ? 2 : 1
+-                    Text {
+-                        anchors.centerIn: parent
+-                        text: root.accountName.trim().charAt(0).toUpperCase()
+-                        font.pixelSize: Math.round(parent.width * 0.35)
+-                        font.weight: Font.DemiBold
+-                        color: "#ecfff6"
+-                    }
+-                }
+-                Text {
+-                    anchors.horizontalCenter: parent.horizontalCenter
+-                    width: Math.min(implicitWidth, account.width)
+-                    elide: Text.ElideRight
+-                    text: root.accountName
+-                    font.pixelSize: 14
+-                    font.weight: Font.DemiBold
+-                    color: "#f2fcf8"
+-                    style: Text.Outline
+-                    styleColor: "#6021383d"
+-                }
++            contentItem: Text {
++                id: accountLabel
++                text: account.text
++                elide: Text.ElideRight
++                horizontalAlignment: Text.AlignHCenter
++                verticalAlignment: Text.AlignVCenter
++                font.pixelSize: 16
++                font.weight: Font.DemiBold
++                font.underline: account.activeFocus
++                color: "#f2fcf8"
++                style: Text.Outline
++                styleColor: "#6021383d"
+             }
+         }
+         Item {

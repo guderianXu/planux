@@ -9,6 +9,27 @@ desktop_build="${cache_dir}/output-desktop"
 host_dir="${desktop_build}/host"
 buildroot_dir="${cache_dir}/buildroot-2026.08.1"
 release_dir="${source_dir}/release/uefi-0.2"
+image=planux-uefi-x86_64.img
+private_assets=0
+sway=0
+for option in "$@"; do
+  case "$option" in
+    --private-assets) private_assets=1 ;;
+    --sway) sway=1 ;;
+    *) echo 'Usage: build-uefi.sh [--private-assets] [--sway]' >&2; exit 2 ;;
+  esac
+done
+if (( private_assets )); then
+  release_dir="${source_dir}/release/uefi-private-0.2"
+  image=planux-uefi-private-x86_64.img
+fi
+boot_options=
+if (( sway )); then
+  desktop_dir="${source_dir}/release/desktop-sway-0.2"
+  release_dir="${release_dir%-0.2}-sway-0.2"
+  image="${image%-x86_64.img}-sway-x86_64.img"
+  boot_options=' planux.sway=1'
+fi
 work_dir="${cache_dir}/output-uefi"
 kernel_version=6.18.63
 kernel_hash=81764a545072d160748beff4d9de2e7d95aa9f16e8261110288f067a2cc61d71
@@ -37,7 +58,7 @@ KCONFIG_CONFIG="${kernel_out}/.config" "${kernel_src}/scripts/kconfig/merge_conf
   -m -O "${kernel_out}" "${source_dir}/board/x86_64/linux.config" \
   "${source_dir}/board/x86_64/linux-uefi.fragment"
 "${kernel_src}/scripts/config" --file "${kernel_out}/.config" --set-str CMDLINE \
-  "root=PARTUUID=${root_partuuid} rootfstype=ext4 rootwait=25 rw console=ttyS0,115200 console=tty0 planux.native=1"
+  "root=PARTUUID=${root_partuuid} rootfstype=ext4 rootwait=25 rw console=ttyS0,115200 console=tty0 planux.native=1${boot_options}"
 km=(make -C "${kernel_src}" O="${kernel_out}" ARCH=x86_64 CROSS_COMPILE="${cross}"
     HOSTCFLAGS="-I${host_dir}/include" "HOSTLDFLAGS=-L${host_dir}/lib -Wl,-rpath,${host_dir}/lib")
 PATH="${host_dir}/bin:${host_dir}/sbin:${PATH}" "${km[@]}" olddefconfig
@@ -53,6 +74,9 @@ PATH="${host_dir}/bin:${host_dir}/sbin:${PATH}" "${km[@]}" \
 
 stage=$(mktemp -d "${work_dir}/image.XXXXXX")
 trap 'rm -rf -- "${stage}"' EXIT
+if (( private_assets )); then
+  python3 "${source_dir}/tools/extract-desktop-assets.py" "${stage}/overlay/data/.planux-ui-assets"
+fi
 PATH="${host_dir}/bin:${host_dir}/sbin:${PATH}" "${km[@]}" \
   INSTALL_MOD_PATH="${stage}/overlay" INSTALL_MOD_STRIP=1 modules_install
 kernel_release=$(cat "${kernel_out}/include/config/kernel.release")
@@ -101,7 +125,6 @@ mkfs.fat -F 32 -n PLANUXEFI "${stage}/esp.img"
 mmd -i "${stage}/esp.img" ::/EFI ::/EFI/BOOT
 mcopy -i "${stage}/esp.img" "${kernel_out}/arch/x86/boot/bzImage" ::/EFI/BOOT/BOOTX64.EFI
 
-image=planux-uefi-x86_64.img
 truncate -s 3138M "${stage}/${image}"
 sgdisk --clear --disk-guid=23419c7e-fa50-4815-be35-137100ae6ae2 \
   --new=1:2048:+64M --typecode=1:ef00 --change-name=1:Planux-EFI \

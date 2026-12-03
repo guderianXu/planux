@@ -42,6 +42,10 @@ The development session starts Weston on the QEMU virtio GPU and opens the
 Shell with `--preview` using Qt Quick software rendering. The serial
 console remains available for diagnostics and `poweroff`.
 
+Open **Lock Screen Preview** from the desktop's application list, or run
+`lock-preview` from the guest console while the desktop is active. The
+window demonstrates the lock screen layout and simulated feedback.
+
 From PowerShell with WSL and WSLg:
 
 ```powershell
@@ -50,16 +54,20 @@ wsl.exe --exec bash /mnt/e/code/planux/distro/run-desktop.sh
 ```
 
 The build uses the authorized GitHub source archive for commit
-`bf64970b00e1919790deafa38da29d62873bbb22` of
+`b1396634687e7aa69787d009e118af5c4059377a` of
 `guderianXu/macos-linux-desktop`. Keep it in WSL at
-`~/.cache/planux-dist/desktop-src/bf64970b00e1919790deafa38da29d62873bbb22.tar.gz`,
+`~/.cache/planux-dist/desktop-src/b1396634687e7aa69787d009e118af5c4059377a.tar.gz`,
 or pass its path as the first argument to the build script. The GitHub
-CLI command `gh api repos/guderianXu/macos-linux-desktop/tarball/bf64970b00e1919790deafa38da29d62873bbb22`
+CLI command `gh api repos/guderianXu/macos-linux-desktop/tarball/b1396634687e7aa69787d009e118af5c4059377a`
 produces that archive when authenticated to the repository. Save its
 binary output without text encoding conversion.
 
 The preview VM uses a temporary root overlay and a separate disposable
-data disk. The desktop uses the project's included Linux resources.
+data disk. If the owner's private UI ZIP is available under
+`desktop-source/releases/private-ui-assets-27.0.1-26A434/`, the launcher
+checks its SHA-256 and seeds the data disk before starting the VM.
+The desktop loads those files through `MACOS_UI_ASSETS_ROOT`.
+Without the bundle, the desktop uses the project's Linux resources.
 
 ## Boot the desktop preview on x86-64 UEFI hardware
 
@@ -82,6 +90,16 @@ The image boots the desktop preview with Weston and uses the USB root
 filesystem for persistent `/data`. Closing the preview or losing the
 graphics session returns to the local Planux root console. This is a
 development image with a root preview session.
+
+For a local UEFI image containing the same private resources, run:
+
+```powershell
+wsl.exe --exec bash /mnt/e/code/planux/distro/build-uefi.sh --private-assets
+```
+
+The private image is written to
+`release/uefi-private-0.2/planux-uefi-private-x86_64.img`.
+Keep it with the other owner-only resources.
 
 ## Codex debug VM
 

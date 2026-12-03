@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add the native kernel modules, graphics firmware and init to an ext4 copy."""
+"""Add the native modules, firmware, init, and optional private desktop data."""
 
 import json
 from pathlib import Path
@@ -8,21 +8,25 @@ import sys
 import tempfile
 
 
+def quote(path):
+    return json.dumps(str(path), ensure_ascii=False)
+
+
 def install_tree(commands, source, target):
     if not source.is_dir():
         raise FileNotFoundError(source)
-    commands.append(f"mkdir {json.dumps(target)}")
+    commands.append(f"mkdir {quote(target)}")
     for path in sorted(source.iterdir()):
         destination = f"{target}/{path.name}"
         if path.is_symlink():
             link = path.readlink().as_posix()
             if link.startswith("/"):
                 raise ValueError(f"Unexpected absolute link in overlay: {path}")
-            commands.append(f"symlink {json.dumps(destination)} {json.dumps(link)}")
+            commands.append(f"symlink {quote(destination)} {quote(link)}")
         elif path.is_dir():
             install_tree(commands, path, destination)
         elif path.is_file():
-            commands.append(f"write {json.dumps(str(path))} {json.dumps(destination)}")
+            commands.append(f"write {quote(path)} {quote(destination)}")
         else:
             raise ValueError(f"Unexpected file type in overlay: {path}")
 
@@ -36,7 +40,7 @@ def update(image, overlay, kernel_release):
         target = f"/{executable}"
         commands.extend([
             f"rm {target}",
-            f"write {json.dumps(str(source))} {target}",
+            f"write {quote(source)} {target}",
             f"set_inode_field {target} mode 0100755",
             f"set_inode_field {target} uid 0",
             f"set_inode_field {target} gid 0",
@@ -47,9 +51,11 @@ def update(image, overlay, kernel_release):
         if path.is_dir():
             install_tree(commands, path, destination)
         elif path.is_file():
-            commands.append(f"write {json.dumps(str(path))} {json.dumps(destination)}")
+            commands.append(f"write {quote(path)} {quote(destination)}")
         else:
             raise ValueError(f"Unexpected firmware file: {path}")
+    if (overlay / "data").is_dir():
+        install_tree(commands, overlay / "data", "/data")
     with tempfile.NamedTemporaryFile(mode="w") as script:
         script.write("\n".join(commands) + "\n")
         script.flush()
