@@ -55,6 +55,15 @@ def main():
         required["/opt/planux-dev/share/cmake-4.4/Modules/CMake.cmake"] = False
         required.update({
             "/usr/bin/desktop-preview": True,
+            "/usr/bin/placode": True,
+            "/usr/lib/placode/placode": True,
+            "/usr/lib/placode/resources/app/out/cli.js": False,
+            "/usr/lib/placode/resources/app/out/main.js": False,
+            "/usr/lib/placode/resources/app/product.json": False,
+            "/usr/lib/placode/resources/app/extensions/vscode-icons/icons.json": False,
+            "/usr/lib/placode/resources/app/extensions/vscode-language-pack-zh-hans/translations/main.i18n.json": False,
+            "/usr/share/applications/placode.desktop": False,
+            "/usr/share/pixmaps/placode.png": False,
             "/usr/bin/planux-codex": True,
             "/usr/libexec/planux-codex": True,
             "/usr/libexec/planux-qt-run": True,
@@ -209,7 +218,7 @@ def main():
         if not args.codex_only:
             elf_paths.extend(["/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/libexec/planux-codex"])
             elf_paths.extend(["/opt/planux-gcc/bin/gcc", "/opt/planux-gcc/bin/g++"])
-            elf_paths.extend(["/usr/lib/firefox/firefox", "/usr/bin/clash-verge", "/usr/bin/jq"])
+            elf_paths.extend(["/usr/lib/placode/placode", "/usr/lib/firefox/firefox", "/usr/bin/clash-verge", "/usr/bin/jq"])
         for path in elf_paths:
             binary = Path(directory) / Path(path).name
             subprocess.run(
@@ -225,7 +234,7 @@ def main():
         raise SystemExit("Built-in applications check failed:\n" + "\n".join(failures))
     applications = ["Codex CLI", "btop"]
     if not args.codex_only:
-        applications.extend(["Planux Codex", "Firefox ESR", "Clash Verge", "Mihomo", "nvitop"])
+        applications.extend(["Placode", "Planux Codex", "Firefox ESR", "Clash Verge", "Mihomo", "nvitop"])
     print("Built-in applications present: " + ", ".join(applications))
 
 

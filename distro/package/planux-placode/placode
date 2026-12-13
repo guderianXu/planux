@@ -1,0 +1,4 @@
+#!/bin/dash
+# Use the editor's CLI for relative paths, --wait and extension management.
+export ELECTRON_RUN_AS_NODE=1
+exec /usr/lib/placode/placode /usr/lib/placode/resources/app/out/cli.js "$@"

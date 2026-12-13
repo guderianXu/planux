@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Placode
+GenericName=Code Editor
+GenericName[zh_CN]=代码编辑器
+Exec=/usr/bin/placode %F
+TryExec=/usr/bin/placode
+Icon=placode
+Terminal=false
+StartupWMClass=placode
+Categories=Development;IDE;
+MimeType=text/plain;application/x-code-workspace;
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Name[zh_CN]=新建窗口
+Exec=/usr/bin/placode --new-window

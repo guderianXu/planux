@@ -131,6 +131,8 @@ echo changed >> "$source_dir/package/planux-codex/planux-codex.mk"
 check_clean planux-codex-dirclean
 echo changed >> "$source_dir/package/planux-codex-desktop/Main.qml"
 check_clean planux-codex-desktop-dirclean
+echo changed >> "$source_dir/package/planux-placode/placode.desktop"
+check_clean planux-placode-dirclean
 echo changed >> "$source_dir/window-style/generate.py"
 check_clean planux-clash-verge-dirclean planux-desktop-preview-dirclean planux-firefox-dirclean planux-greeter-dirclean qt6wayland-dirclean host-qt6wayland-dirclean
 echo changed >> "$source_dir/patches-desktop/qt6wayland/test.patch"

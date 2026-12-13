@@ -152,7 +152,7 @@ flock -n 7 || { echo 'The desktop release is being updated by another build.' >&
 cp --sparse=always "${desktop_dir}/rootfs.ext4" "${stage}/rootfs.ext4"
 flock -u 7
 root_start_mib=65
-root_size_mib=7168
+root_size_mib=7936
 swap_start_mib=$((root_start_mib + root_size_mib))
 truncate -s "${root_size_mib}M" "${stage}/rootfs.ext4"
 resize2fs "${stage}/rootfs.ext4" "${root_size_mib}M"
