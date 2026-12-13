@@ -113,6 +113,9 @@ check_clean
 echo changed >> "$source_dir/tools/desktop-development.mk"
 check_clean cmake-dirclean qt6base-dirclean qt6declarative-dirclean qt6shadertools-dirclean qt6svg-dirclean qt6wayland-dirclean
 check_clean
+echo BR2_PACKAGE_HOST_QT6BASE_TEST=y >> "$output_dir/.config"
+check_clean host-qt6base-dirclean host-qt6declarative-dirclean
+check_clean
 # FFmpeg's VA-API configure switch follows libva, even with identical FFMPEG options.
 sed -i '/^BR2_PACKAGE_LIBVA=/d' "$output_dir/.config"
 echo BR2_PACKAGE_LIBVA=y >> "$output_dir/.config"

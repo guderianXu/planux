@@ -33,6 +33,10 @@ refresh_desktop() {
   refresh_base
   style=$(input_digest "$source_dir/window-style")
   qt=$(grep -E '^BR2_PACKAGE_QT6(BASE|WAYLAND)' "$output_dir/.config")
+  # Enabling Qt Test also requires a matching host Test library and qmltestrunner.
+  features=$(awk '/^BR2_PACKAGE_HOST_QT6BASE/ {print}' "$output_dir/.config")
+  refresh_package host-qt6base "$features"
+  refresh_package host-qt6declarative "$features"
   development=$(input_digest "$source_dir/tools/desktop-development.mk")
   refresh_package cmake "$development"
   for package in qt6declarative qt6shadertools qt6svg; do
