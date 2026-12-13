@@ -94,7 +94,7 @@ cp -R "$src"/{package,patches-desktop,window-style,tools,qt-common} "$source_dir
 cp "$src"/src/{Makefile,LICENSE,*.c,*.h} "$source_dir/src/"
 cp "$src/configs/planux_desktop.fragment" "$output_dir/.config"
 # Kconfig resolves these implicit dependencies in the desktop profile.
-printf '%s\n' BR2_PACKAGE_WLROOTS=y BR2_PACKAGE_VULKAN_LOADER=y \
+printf '%s\n' BR2_PACKAGE_WLROOTS=y BR2_PACKAGE_VULKAN_LOADER=y BR2_PACKAGE_LIBOPENSSL=y \
     BR2_PACKAGE_MESA3D_VULKAN_DRIVER=y BR2_PACKAGE_NCURSES=y \
     BR2_PACKAGE_NCURSES_WCHAR=y \
     BR2_PACKAGE_PYTHON3_CURSES=y BR2_PACKAGE_PYTHON3_ZLIB=y >> "$output_dir/.config"
