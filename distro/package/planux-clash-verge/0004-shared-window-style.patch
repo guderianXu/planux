@@ -1,0 +1,222 @@
+Subject: [PATCH] Apply shared window styling to the Linux webview
+
+--- a/source/src-tauri/src/utils/resolve/window.rs
++++ b/source/src-tauri/src/utils/resolve/window.rs
+@@ -68,7 +68,9 @@
+         _ => !matches!(detect_system_theme().ok(), Some(SystemTheme::Light)),
+     };
+ 
+-    let background_color = if prefers_dark_background {
++    let background_color = if cfg!(target_os = "linux") {
++        Color(0, 0, 0, 0)
++    } else if prefers_dark_background {
+         DARK_BACKGROUND_COLOR
+     } else {
+         LIGHT_BACKGROUND_COLOR
+@@ -84,6 +86,7 @@
+     .title("Clash Verge")
+     .center()
+     .decorations(DEFAULT_DECORATIONS)
++    .transparent(cfg!(target_os = "linux"))
+     .fullscreen(false)
+     .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
+     .min_inner_size(MINIMAL_WIDTH, MINIMAL_HEIGHT)
+--- a/source/src/pages/_layout.tsx
++++ b/source/src/pages/_layout.tsx
+@@ -1,7 +1,7 @@
+ import { Paper, ThemeProvider } from '@mui/material'
+ import dayjs from 'dayjs'
+ import relativeTime from 'dayjs/plugin/relativeTime'
+-import { useCallback, useEffect, useMemo, useRef } from 'react'
++import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+ import { useTranslation } from 'react-i18next'
+ import { Outlet, useNavigate } from 'react-router'
+ 
+@@ -16,7 +16,7 @@
+ } from '@/components/layout/window-controller'
+ import { useI18n } from '@/hooks/use-i18n'
+ import { useVerge } from '@/hooks/use-verge'
+-import { useWindowDecorations } from '@/hooks/use-window'
++import { useWindowControls, useWindowDecorations } from '@/hooks/use-window'
+ import { useEventBus } from '@/services/bus'
+ import { handleNoticeMessage } from '@/services/notice-handlers'
+ import { useThemeMode } from '@/services/states'
+@@ -48,6 +48,30 @@
+   const themeReady = useMemo(() => Boolean(theme), [theme])
+   const windowControlsRef = useRef<any>(null)
+   const { decorated } = useWindowDecorations()
++  const { maximized, currentWindow } = useWindowControls()
++  const [inactive, setInactive] = useState(() => !document.hasFocus())
++  const [fullscreen, setFullscreen] = useState(false)
++  const customFrame = OS === 'linux' && decorated === false
++  useEffect(() => {
++    if (!customFrame) return
++    let alive = true
++    const refresh = () => {
++      void currentWindow.isFullscreen().then(value => {
++        if (alive) setFullscreen(value)
++      })
++    }
++    const focus = () => setInactive(!document.hasFocus())
++    refresh()
++    window.addEventListener('resize', refresh)
++    window.addEventListener('focus', focus)
++    window.addEventListener('blur', focus)
++    return () => {
++      alive = false
++      window.removeEventListener('resize', refresh)
++      window.removeEventListener('focus', focus)
++      window.removeEventListener('blur', focus)
++    }
++  }, [customFrame, currentWindow])
+ 
+   const customTitlebar = useMemo(
+     () =>
+@@ -128,10 +152,10 @@
+         square
+         elevation={0}
+         className={`${OS} layout${navCollapsed ? ' layout--nav-collapsed' : ''}`}
+-        style={{
+-          borderTopLeftRadius: '0px',
+-          borderTopRightRadius: '0px',
+-        }}
++        data-planux-frame={customFrame ? (maximized || fullscreen ? 'flush' : 'floating') : undefined}
++        data-inactive={inactive}
++        data-planux-dark={isDark}
++        style={customFrame ? undefined : { borderTopLeftRadius: 0, borderTopRightRadius: 0 }}
+         onContextMenu={(e) => {
+           if (
+             OS === 'windows' &&
+@@ -147,14 +171,14 @@
+           ({ palette }) => ({ bgcolor: palette.background.paper }),
+           OS === 'linux'
+             ? {
+-                borderRadius: '8px',
++                borderRadius: 0,
+                 width: '100vw',
+                 height: '100vh',
+               }
+             : {},
+         ]}
+       >
+-        {decorated === false && <WindowResizeHandles />}
++        {customFrame && !fullscreen && <WindowResizeHandles />}
+ 
+         {/* Custom titlebar - rendered only when decorated is false, memoized for performance */}
+         {customTitlebar}
+--- a/source/src/providers/window/window-provider.tsx
++++ b/source/src/providers/window/window-provider.tsx
+@@ -41,6 +41,9 @@
+       300,
+     )
+ 
++    void currentWindow.isMaximized().then(value => {
++      if (!isUnmounted) setMaximized(value)
++    })
+     const unlistenPromise = currentWindow.onResized(checkMaximized)
+ 
+     return () => {
+--- a/source/src/assets/styles/layout.scss
++++ b/source/src/assets/styles/layout.scss
+@@ -229,9 +229,74 @@
+   }
+ }
+ 
++.linux.layout[data-planux-frame] {
++  --frame-alpha: var(--planux-borderAlpha);
++  --frame-color: 0 0 0;
++  --frame-title: var(--planux-textLight);
++  --frame-header: var(--planux-headerLight);
++
++  &[data-planux-dark='true'] {
++    --frame-color: 255 255 255;
++    --frame-title: var(--planux-textDark);
++    --frame-header: var(--planux-headerDark);
++  }
++  --shadow-alpha: var(--planux-shadowAlpha);
++  box-sizing: border-box;
++
++  &[data-inactive='true'] {
++    --frame-alpha: var(--planux-inactiveBorderAlpha);
++    --shadow-alpha: var(--planux-inactiveShadowAlpha);
++
++    .planux-window-controls:not(:hover):not(:focus-within) {
++      opacity: var(--planux-inactiveControls);
++    }
++  }
++
++  &[data-planux-frame='floating'] {
++    position: fixed;
++    inset: var(--planux-shadowExtent);
++    width: auto;
++    height: auto;
++    border-radius: var(--planux-radius);
++    border: var(--planux-border) solid rgb(var(--frame-color) / var(--frame-alpha));
++    box-shadow: 0 var(--planux-shadowOffset)
++      calc(var(--planux-shadowExtent) - var(--planux-shadowOffset)) rgb(0 0 0 / var(--shadow-alpha));
++
++    .window-resize-handles {
++      inset: calc(var(--planux-shadowExtent) - var(--resize-edge-size) / 2);
++    }
++  }
++
++  @media (prefers-reduced-motion: no-preference) {
++    &[data-planux-frame='floating'] {
++      transition: border-color var(--planux-focusDuration) ease-out, box-shadow var(--planux-focusDuration) ease-out;
++    }
++    .planux-window-controls {
++      transition: opacity var(--planux-focusDuration) ease-out;
++    }
++    .planux-window-controls button svg {
++      transition: opacity var(--planux-pressDuration) ease-out;
++    }
++  }
++
++  &[data-planux-frame='flush'] {
++    border-radius: 0;
++    box-shadow: none;
++    border: 0;
++  }
++}
++
+ .linux.layout .the_titlebar {
+   justify-content: flex-start;
+-  padding-left: 12px;
++  align-items: center;
++  height: var(--planux-titleHeight);
++  flex-shrink: 0;
++  padding: 0;
++  padding-left: calc(var(--planux-buttonInset) - (var(--planux-buttonHit) - var(--planux-buttonDiameter)) / 2);
++  font-size: var(--planux-titleSize);
++  font-weight: var(--planux-titleWeight);
++  background-color: var(--frame-header);
++  color: var(--frame-title);
+ 
+   &-drag-region {
+     order: 1;
+@@ -241,11 +306,11 @@
+ .planux-window-controls {
+   display: flex;
+   align-items: center;
+-  gap: 1px;
++  gap: calc(var(--planux-buttonPitch) - var(--planux-buttonHit));
+ 
+   button.MuiIconButton-root {
+-    width: 22px;
+-    height: 22px;
++    width: var(--planux-buttonHit);
++    height: var(--planux-buttonHit);
+     padding: 0;
+     font-size: 10px;
+     cursor: default;
+@@ -254,8 +319,8 @@
+     &::before {
+       content: '';
+       position: absolute;
+-      width: 13px;
+-      height: 13px;
++      width: var(--planux-buttonDiameter);
++      height: var(--planux-buttonDiameter);
+       border-radius: 50%;
+       background: var(--planux-window-button);
+       box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);

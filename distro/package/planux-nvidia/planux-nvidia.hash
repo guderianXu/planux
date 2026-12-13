@@ -1,0 +1,3 @@
+# Locally calculated from NVIDIA's Vulkan developer beta after makeself --check.
+sha256  e8130eca2760b6530f87c9488c7a51d917049833ed2bc79e1c47baa5cb20902f  NVIDIA-Linux-x86_64-621.73.03.run
+sha256  c692fb14ad4f499c6aee1b9e144e6905148c420e6225b17cb2937366c1e507ad  payload/LICENSE

@@ -1,0 +1,101 @@
+#!/bin/bash
+# Run against the shipping Plaos patches in a disposable home. No system image.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+pkg=$root/distro/package/planux-desktop-preview
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+mkdir -p linux-desktop
+cp -R "$root/3rdparty/plaos/linux-desktop/"{src,compositor,qml} linux-desktop/
+for patch in "$pkg"/[0-9][0-9][0-9][0-9]-*.patch; do
+    while read -r file; do
+        if [[ ! -f $file ]]; then
+            mkdir -p "$(dirname "$file")"
+            cp "$root/3rdparty/plaos/$file" "$file"
+        fi
+    done < <(sed -n 's|^--- a/||p' "$patch")
+    patch --batch --fuzz=0 -s -p1 < "$patch"
+done
+cp "$pkg"/desktop_workspace.{cpp,h} linux-desktop/src/finder/
+qml=linux-desktop/qml/MacosDesktop
+
+cp "$pkg"/apps/*.{cpp,h} linux-desktop/src/
+cp "$pkg"/apps/*.qml "$qml/"
+# Ubuntu 24.04 ships Qt 6.4. Only the per-corner decoration properties require 6.7.
+if ! pkg-config --atleast-version=6.7 Qt6Quick; then
+    sed -i -E '/(top|bottom)(Left|Right)Radius:/d' "$qml/WindowFrame.qml"
+fi
+mkdir -p "$qml/WindowControls"
+cp linux-desktop/qml/shared/{WindowControls,WindowShadow}.qml "$qml/WindowControls"
+python3 "$root/distro/window-style/generate.py" qml > "$qml/WindowControls/WindowStyle.qml"
+cat > "$qml/WindowControls/qmldir" <<'EOF'
+module MacosDesktop.WindowControls
+singleton WindowStyle 1.0 WindowStyle.qml
+WindowControls 1.0 WindowControls.qml
+WindowShadow 1.0 WindowShadow.qml
+EOF
+echo "module MacosDesktop" > "$qml/qmldir"
+echo "singleton ThemeTokens 1.0 ThemeTokens.qml" >> "$qml/qmldir"
+echo "singleton SettingsLayout 1.0 SettingsLayout.qml" >> "$qml/qmldir"
+for type in AppWindow WindowFrame FocusRing ImageViewerWindow TextEditorWindow EditorHost PlanuxFileDialog FinderTools BuiltinMenuCommands \
+    SettingsSidebar SettingsServiceState SettingsNativeIcon SettingsSymbol TypographyTokens SearchField ShortcutGuide SettingsCatalogPane \
+    TerminalWindow TerminalButton ActivityMonitorMenuWindow; do
+    echo "$type 1.0 $type.qml" >> "$qml/qmldir"
+done
+if grep -iE 'icloud|siri|apple pay|applecare|airdrop|touch id|game center|apple intelligence|apple 账户|True Tone|触控 ID|游戏中心|隔空投送' \
+        "$qml"/{SettingsSidebar,SettingsWindow,SettingsCatalogPane,GeneralSettingsPane,MenuBarSettingsPane,BuiltinMenuCommands,SettingsPane,DisplaySettingsPane,WallpaperSettingsPane,DesktopSurface}.qml \
+        linux-desktop/data/fixtures/{settings,control-center}.json; then
+    echo "Unexpected unsupported Apple service" >&2
+    exit 1
+fi
+grep -q 'appleWallpaperGallery' "$qml/WallpaperSettingsPane.qml"
+grep -q 'appleGallery.cachedVideo' "$qml/DesktopSurface.qml"
+grep -q 'setContextProperty(QStringLiteral("appleWallpaperGallery")' linux-desktop/src/main.cpp
+if grep -qE 'id: notice|notice.bottom|进程能耗评分不可用|不估算逐进程流量|Linux PSI avg10' "$qml/ActivityMonitorWindow.qml"; then
+    echo "Activity Monitor should show measurements without a permanent notice" >&2
+    exit 1
+fi
+cat > CMakeLists.txt <<'EOF'
+cmake_minimum_required(VERSION 3.21)
+project(planux_apps LANGUAGES CXX C)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_CXX_STANDARD 17)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Quick Network Test DBus Concurrent)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-unix-2.0 x11 xtst)
+set(src linux-desktop/src)
+add_executable(apps-test ${src}/finder/finder_model.cpp ${src}/finder/finder_transfers.cpp
+    ${src}/finder/desktop_workspace.cpp ${src}/finder/text_document.cpp
+    ${src}/finder/text_editor_preferences.cpp ${src}/finder/text_editor_metrics.cpp
+    ${src}/file_job.cpp ${src}/planux_apps.cpp ${src}/planux_apps.h ${src}/desktop_input_router.cpp plaos-apps.cpp
+    ${src}/terminal/terminal_session.cpp ${src}/terminal/terminal_surface.cpp
+    linux-desktop/compositor/screenshot_selection_overlay.cpp linux-desktop/compositor/screenshot_file_writer.cpp
+    linux-desktop/compositor/screenshot_selection_geometry.cpp)
+find_path(ARCHIVE_INCLUDE archive.h HINTS ENV ARCHIVE_INCLUDE REQUIRED)
+find_library(ARCHIVE_LIB NAMES archive libarchive.so.13 REQUIRED)
+if(DEFINED ENV{VTERM_SOURCE})
+    file(GLOB vt "$ENV{VTERM_SOURCE}/src/*.c")
+    add_library(vterm STATIC ${vt})
+    target_include_directories(vterm PUBLIC "$ENV{VTERM_SOURCE}/include")
+else()
+    pkg_check_modules(VTERM REQUIRED IMPORTED_TARGET vterm>=0.3)
+    add_library(vterm ALIAS PkgConfig::VTERM)
+endif()
+target_include_directories(apps-test PRIVATE ${src} linux-desktop/compositor ${ARCHIVE_INCLUDE})
+target_link_libraries(apps-test PRIVATE Qt6::Quick Qt6::Test Qt6::DBus Qt6::Network PkgConfig::GIO ${ARCHIVE_LIB} vterm Qt6::Concurrent)
+EOF
+cp "$root/distro/tests/plaos-apps.cpp" .
+cmake -S . -B build -G Ninja
+cmake --build build -j 6
+export HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$work/home/.local/share"
+export XDG_RUNTIME_DIR="$work" QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software
+mkdir -p "$HOME"
+unset MACOS_FINDER_ROOT
+
+python3 - <<'FIXTURE'
+from zipfile import ZipFile
+with ZipFile("home/escape.zip", "w") as z:
+    z.writestr("../outside", b"unsafe")
+FIXTURE
+timeout 90 xvfb-run -a -s '-screen 0 1440x900x24' build/apps-test

@@ -1,0 +1,248 @@
+Recover transient KMS submission failures and re-probe the complete group on wake.
+
+--- a/linux-desktop/native-session/platform_integration.h
++++ b/linux-desktop/native-session/platform_integration.h
+@@ -80,6 +80,13 @@
+     QPointer<QWindow> m_displayWindow;
+     bool m_waitingDisplays = false;
+     bool m_reloading = false;
++    bool m_resumeQueued = false;
++    bool m_wakePending = false;
++    QTimer *m_probeTimer = nullptr;
++    PlanuxDisplay::ProbeRetry m_probeRetry;
++    PlanuxDisplay::FlipRecovery m_flipRecovery;
++    void queueResume();
++    bool recoverFlip(bool transient);
+     void publishInitializedDevices();
+     void ensureCallbackContext();
+     void connectDeviceSignals();
+--- a/linux-desktop/native-session/platform_integration.cpp
++++ b/linux-desktop/native-session/platform_integration.cpp
+@@ -132,7 +132,12 @@
+                 return !m_failed && m_logind->allDevicesAvailable()
+                     && m_output->paintLock(dots, message, verify);
+             },
+-            [this] { failSession(QStringLiteral("cannot verify native lock output")); }
++            [this] { failSession(QStringLiteral("cannot verify native lock output")); },
++            [this] {
++                m_input->resetLockInput();
++                m_wakePending = true;
++                queueResume();
++            }
+         }));
+         m_input->setNativeLock(m_lock.data());
+         watchDisplays();
+@@ -199,17 +204,14 @@
+             handleDevicePause(request);
+         });
+     QObject::connect(m_logind.data(), &LogindBridge::deviceResumed, context.data(),
+-        [this, context](uint, uint) {
+-            QTimer::singleShot(0, context.data(), [this] { tryResumeDevices(); });
+-        });
++        [this](uint, uint) { queueResume(); });
++    QObject::connect(m_logind.data(), &LogindBridge::seatReactivated, context.data(),
++        [this] { queueResume(); });
+     QObject::connect(m_logind.data(), &LogindBridge::deviceGone, context.data(),
+         [this](uint, uint) { failSession(QStringLiteral("leased device disappeared")); });
+     QObject::connect(m_output.data(), &DrmOutput::deferredFlipFailed, context.data(),
+-        [this](const QString &reason) {
+-            if (m_lock && !m_reloading && !m_failed && !m_output->paused() &&
+-                !m_output->scanoutSealed() && PlanuxDisplay::fingerprint() != m_displayState &&
+-                reloadDisplays(false)) return;
+-            failSession(reason);
++        [this](const QString &reason, bool transient) {
++            if (!recoverFlip(transient)) failSession(reason);
+         });
+     QObject::connect(m_output.data(), &DrmOutput::outputFailed, context.data(),
+         [this](const QString &reason) { failSession(reason); });
+@@ -219,6 +221,8 @@
+ {
+     const QPointer<QObject> context(m_callbackContext.data());
+     if (!context || !m_logind->isCurrentPause(request)) return;
++    if (m_probeTimer) m_probeTimer->stop();
++    m_probeRetry.reset();
+     if (m_lock) m_lock->seatLost();
+     const bool cooperative = request.kind == QStringLiteral("pause");
+     const bool force = request.kind == QStringLiteral("force");
+@@ -351,7 +355,7 @@
+ void MacosLinuxIntegration::tryResumeDevices()
+ {
+     const QPointer<QObject> context(m_callbackContext.data());
+-    if (!context || m_initializing || !m_logind || m_reloading) return;
++    if (!context || m_initializing || !m_logind || m_reloading || m_failed) return;
+     const QPointer<LogindBridge> owner(m_logind.data());
+     const quint64 epoch = owner->deviceEpoch();
+     const bool sealed = m_output && m_output->scanoutSealed();
+@@ -380,11 +384,10 @@
+         m_output->forcePause();
+     }
+     QString error;
+-    if (!sealed && m_lock && m_output && m_output->paused() &&
+-        (m_waitingDisplays || PlanuxDisplay::fingerprint() != m_displayState)) {
+-        if (!reloadDisplays(true) || m_waitingDisplays) return;
+-        // New leases advance deviceEpoch. Re-enter with the new epoch.
+-        QTimer::singleShot(0, context.data(), [this] { tryResumeDevices(); });
++    // Identical EDID does not guarantee that the old CRTCs or encoders
++    // survived suspend. Rebuild once, then resume input on the new epoch.
++    if (!sealed && m_lock && m_output && (m_wakePending || m_output->paused())) {
++        if (!m_probeTimer->isActive()) reloadDisplays(true);
+         return;
+     }
+     if (m_output && m_output->paused()) {
+@@ -399,7 +402,14 @@
+     }
+     if (m_input && m_input->paused()) {
+         const bool resumed = m_input->resume(m_logind.data(), m_logind->seat(), m_output->geometry().size(), &error);
+-        if (!current()) return;
++        if (!current()) {
++            // libinput can discover a new device synchronously during resume.
++            if (context && owner && owner->allDevicesAvailable() && !m_output->scanoutSealed()) {
++                if (resumed) queueResume();
++                else failSession(error);
++            }
++            return;
++        }
+         if (!resumed) { failSession(error); return; }
+     }
+     if (!current()) return;
+@@ -617,9 +627,7 @@
+     // Unplug may beat udev and invalidate an in-flight modeset. Pause and
+     // advance the allocator generation before the failed submission unwinds.
+     // Never acknowledge it as a presented frame.
+-    if (m_lock && !m_reloading && !m_failed && !m_output->paused() &&
+-        !m_output->scanoutSealed() && PlanuxDisplay::fingerprint() != m_displayState)
+-        reloadDisplays(false);
++    recoverFlip(m_output->transientFlipFailure());
+     return false;
+ }
+ bool MacosLinuxIntegration::waitVulkanFramebuffer(QString *error) { return m_output && m_output->waitExternalFramebuffer(error); }
+--- a/linux-desktop/native-session/drm_output.h
++++ b/linux-desktop/native-session/drm_output.h
+@@ -108,6 +108,7 @@
+     uint deviceMinor() const { return m_device.minor; }
+     int deviceFd() const { return m_device.fd; }
+     uint32_t crtcId() const { return uint32_t(m_crtc); }
++    bool transientFlipFailure() const { return m_transientFlipFailure; }
+     bool queueExternalFramebuffer(uint32_t fb, uint64_t token, QString *error = nullptr);
+     bool waitExternalFramebuffer(QString *error = nullptr);
+     /** Replace the external framebuffer with an erased dumb buffer on the
+@@ -138,7 +139,7 @@
+     void cursorCountersChanged();
+     void externalFramePresented(quint64 token, const MacosVulkanPresentationTiming &timing);
+     void outputFailed(const QString &reason);
+-    void deferredFlipFailed(const QString &reason);
++    void deferredFlipFailed(const QString &reason, bool transient);
+ 
+ private slots:
+     void drainEvents();
+@@ -173,6 +174,7 @@
+     QSet<uint32_t> m_pool;
+     DrmOutput *m_pacer = nullptr;
+     bool m_pacerDone = false;
++    bool m_transientFlipFailure = false;
+     bool queueHead(DrmOutput *, uint32_t, QString *);
+     bool queueIndependent(uint32_t, quint64, QString *);
+     bool completeHead(DrmOutput *);
+--- a/linux-desktop/native-session/drm_output.cpp
++++ b/linux-desktop/native-session/drm_output.cpp
+@@ -652,6 +652,7 @@
+ 
+ bool DrmOutput::queueExternalFramebuffer(uint32_t fb, uint64_t token, QString *error)
+ {
++    m_transientFlipFailure = false;
+     if (!canQueueFrame() || fb == 0)
+         return error ? (*error = QStringLiteral("external output is paused or already pending"), false) : false;
+     if (!m_peers.isEmpty() && m_pool.size() >= 4) {
+@@ -787,6 +788,7 @@
+         if (!cookie || drmModePageFlip(fd, head->m_crtc, fb,
+                                        DRM_MODE_PAGE_FLIP_EVENT, reinterpret_cast<void *>(cookie))) {
+             const int savedErrno = errno;
++            m_transientFlipFailure = cookie && (savedErrno == EBUSY || savedErrno == EAGAIN || savedErrno == EINTR);
+             retirePendingFlip();
+             if (error) *error = QStringLiteral("DRM page flip failed: %1")
+                                    .arg(QString::fromLocal8Bit(strerror(savedErrno)));
+@@ -812,6 +814,7 @@
+ 
+ bool DrmOutput::queueHead(DrmOutput *head, uint32_t source, QString *error)
+ {
++    m_transientFlipFailure = false;
+     const int fd = head->m_eventFd >= 0 ? head->m_eventFd : head->deviceFd();
+     const uint32_t fb = head == this ? source : head->m_imports.value(source).fb;
+     if (!fb || !head->hasCurrentDevice()) {
+@@ -834,8 +837,10 @@
+     const quintptr cookie = flipCookies.allocate();
+     if (!cookie || drmModePageFlip(fd, head->m_crtc, fb, DRM_MODE_PAGE_FLIP_EVENT,
+                                    reinterpret_cast<void *>(cookie))) {
++        const int savedErrno = errno;
++        m_transientFlipFailure = cookie && (savedErrno == EBUSY || savedErrno == EAGAIN || savedErrno == EINTR);
+         if (error) *error = QStringLiteral("DRM flip failed on %1: %2").arg(head->m_route.name,
+-            QString::fromLocal8Bit(strerror(errno)));
++            QString::fromLocal8Bit(strerror(savedErrno)));
+         return false;
+     }
+     head->m_submitted = source;
+@@ -889,8 +894,8 @@
+             // A dock may disappear while this head waits for its old flip.
+             // Leave drmHandleEvent before re-probing or destroying any routes.
+             const auto generation = m_flipGeneration;
+-            QTimer::singleShot(0, this, [this, generation, error] {
+-                if (generation == m_flipGeneration) emit deferredFlipFailed(error);
++            QTimer::singleShot(0, this, [this, generation, error, transient = m_transientFlipFailure] {
++                if (generation == m_flipGeneration) emit deferredFlipFailed(error, transient);
+             });
+             return false;
+         }
+--- a/linux-desktop/native-session/logind_bridge.h
++++ b/linux-desktop/native-session/logind_bridge.h
+@@ -71,6 +71,7 @@
+     void pauseRequested(const LogindPauseRequest &request);
+     void deviceResumed(uint major, uint minor);
+     void deviceGone(uint major, uint minor);
++    void seatReactivated();
+ 
+ private slots:
+     void onPauseDevice(uint major, uint minor, const QString &kind);
+@@ -100,6 +101,8 @@
+     bool m_enabled = false;
+     bool openSeatDevice(Lease &lease, QString *error);
+     void closeSeatDevice(Lease &lease);
++    quint64 m_seatActivation = 0;
++    void reopenSeatDevices(quint64 activation, int attempt);
+     void enableSeat();
+     void disableSeat();
+ #endif
+--- a/linux-desktop/native-session/logind_bridge.cpp
++++ b/linux-desktop/native-session/logind_bridge.cpp
+@@ -136,6 +136,9 @@
+ 
+ bool LogindBridge::allDevicesAvailable() const
+ {
++#ifdef PLANUX_SEATD
++    if (!m_enabled) return false;
++#endif
+     if (!m_controlled)
+         return false;
+     for (auto it = m_leases.cbegin(); it != m_leases.cend(); ++it) {
+--- a/linux-desktop/native-session/input_backend.cpp
++++ b/linux-desktop/native-session/input_backend.cpp
+@@ -242,6 +242,20 @@
+     // Do not partially resume libinput while another seat device is paused.
+     if (!m_bridge || !m_bridge->allDevicesAvailable())
+         return error ? (*error = QStringLiteral("input devices are not all resumed"), false) : false;
++#ifdef PLANUX_SEATD
++    // Retire old input authorities before libinput reopens the seat. A dock
++    // can vanish while asleep or reappear with different event numbers.
++    for (auto it = m_devices.begin(); it != m_devices.end();) {
++        auto &ticket = it->authority;
++        if (!m_bridge->isInputDevice(ticket.major, ticket.minor)) {
++            if (!m_bridge->releaseDevice(&ticket, error)) return false;
++            it = m_devices.erase(it);
++        } else {
++            ++it;
++        }
++    }
++    if (!enumerateSeatDevices(seat, error)) return false;
++#endif
+     for (auto &device : m_devices)
+         if (!m_bridge->refreshDevice(&device.authority, error)) return false;
+     m_screenSize = screenSize;

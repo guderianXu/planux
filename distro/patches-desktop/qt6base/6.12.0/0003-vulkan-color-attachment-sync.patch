@@ -1,0 +1,36 @@
+Subject: [PATCH] Vulkan: synchronize retained loads and texture render pass reuse
+
+activateTextureRenderTarget registers color textures with the pass tracker.
+Use the layout established by its image barrier even when the attachment
+will be cleared. Starting again from UNDEFINED would insert a second,
+implicit transition outside the barrier's color-write destination scope.
+Keep the existing behavior for untracked renderbuffers.
+
+A pass using PreserveColorContents loads the previous color before drawing.
+Include that read in the tracked color attachment access mask. This also
+covers destination reads for blending. No queue or device idle is needed.
+
+--- a/src/gui/rhi/qrhivulkan.cpp
++++ b/src/gui/rhi/qrhivulkan.cpp
+@@ -2101,8 +2101,10 @@
+         attDesc.storeOp = (it->resolveTexture() && !preserveColor) ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+         attDesc.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+         attDesc.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+-        // this has to interact correctly with activateTextureRenderTarget(), hence leaving in COLOR_ATT
+-        attDesc.initialLayout = preserveColor ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
++        // The pass tracker already transitions textures, including CLEAR targets.
++        // Only an untracked renderbuffer needs the implicit discard transition.
++        attDesc.initialLayout = (texD || preserveColor) ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
++                                                       : VK_IMAGE_LAYOUT_UNDEFINED;
+         attDesc.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+         rpD->attDescs.append(attDesc);
+ 
+@@ -5284,7 +5286,7 @@
+     case QRhiPassResourceTracker::TexSample:
+         return VK_ACCESS_SHADER_READ_BIT;
+     case QRhiPassResourceTracker::TexColorOutput:
+-        return VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
++        return VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+     case QRhiPassResourceTracker::TexDepthOutput:
+         return VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+     case QRhiPassResourceTracker::TexDepthResolveOutput:

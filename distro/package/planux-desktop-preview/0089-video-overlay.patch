@@ -1,0 +1,785 @@
+Promote an opaque client on an unchanged secondary desktop to a KMS overlay.
+
+--- /dev/null
++++ b/linux-desktop/native-session/overlay_plane.h
+@@ -0,0 +1,127 @@
++#pragma once
++#include <QRect>
++#include <algorithm>
++#include <array>
++#include <cstring>
++#include <memory>
++#include <vector>
++#include <xf86drm.h>
++#include <xf86drmMode.h>
++#include <drm_fourcc.h>
++
++// One plane per CRTC. The primary is retained while only the client changes.
++// The GUI thread owns these property IDs for a single DRM file generation.
++namespace VideoPlane {
++struct Property { uint32_t id = 0; uint64_t value = 0; };
++enum Key { Type, Z, Alpha, Rotation, FB, Crtc, X, Y, W, H, SrcX, SrcY, SrcW, SrcH, Count };
++struct Plane {
++    uint32_t id = 0;
++    bool rgb = false;
++    std::array<Property, Count> properties{};
++    const Property &operator[](Key key) const { return properties[key]; }
++};
++struct Binding {
++    Plane overlay;
++    uint32_t primary = 0, primaryFB = 0;
++    QRect rect;
++    explicit operator bool() const { return overlay.id != 0; }
++};
++
++inline Binding choose(const std::vector<Plane> &planes, uint32_t crtc, uint32_t front)
++{
++    const Plane *base = nullptr;
++    uint64_t cursor = UINT64_MAX;
++    for (const auto &p : planes) {
++        if (!p[Type].id || !p[Crtc].id || !p[FB].id) return {};
++        if (p[Type].value == DRM_PLANE_TYPE_PRIMARY && p[Crtc].value == crtc) {
++            if (!p[Z].id || p[FB].value != front || !front) return {};
++            base = &p;
++        }
++        if (p[Type].value == DRM_PLANE_TYPE_CURSOR) {
++            if (!p[Z].id) return {};
++            cursor = std::min(cursor, p[Z].value);
++        }
++    }
++    if (!base || cursor == UINT64_MAX) return {};
++    for (const auto &p : planes) {
++        if (p[Type].value != DRM_PLANE_TYPE_OVERLAY || !p.rgb || p[Crtc].value || p[FB].value
++            || !p[Z].id || p[Z].value <= (*base)[Z].value || p[Z].value >= cursor
++            || (p[Alpha].id && p[Alpha].value != 0xffff)
++            || (p[Rotation].id && p[Rotation].value != DRM_MODE_ROTATE_0)) continue;
++        if (std::all_of(p.properties.begin()+FB, p.properties.end(), [](auto prop) { return prop.id; }))
++            return {p, base->id, (*base)[FB].id, {}};
++    }
++    return {};
++}
++
++inline Binding discover(int fd, int pipe, uint32_t crtc, uint32_t front)
++{
++    if (pipe < 0 || pipe >= 32 || drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1)) return {};
++    std::unique_ptr<drmModePlaneRes, decltype(&drmModeFreePlaneResources)> list(
++        drmModeGetPlaneResources(fd), drmModeFreePlaneResources);
++    if (!list) return {};
++    constexpr const char *names[Count] = {"type","zpos","alpha","rotation","FB_ID","CRTC_ID",
++        "CRTC_X","CRTC_Y","CRTC_W","CRTC_H","SRC_X","SRC_Y","SRC_W","SRC_H"};
++    std::vector<Plane> planes;
++    for (uint32_t i = 0; i < list->count_planes; ++i) {
++        std::unique_ptr<drmModePlane, decltype(&drmModeFreePlane)> raw(
++            drmModeGetPlane(fd, list->planes[i]), drmModeFreePlane);
++        if (!raw) return {};
++        if (!(raw->possible_crtcs & (1u << pipe))) continue;
++        Plane p;
++        p.id = raw->plane_id;
++        for (uint32_t j = 0; j < raw->count_formats; ++j)
++            p.rgb |= raw->formats[j] == DRM_FORMAT_XRGB8888;
++        std::unique_ptr<drmModeObjectProperties, decltype(&drmModeFreeObjectProperties)> props(
++            drmModeObjectGetProperties(fd, p.id, DRM_MODE_OBJECT_PLANE), drmModeFreeObjectProperties);
++        if (!props) return {};
++        for (uint32_t j = 0; j < props->count_props; ++j) {
++            std::unique_ptr<drmModePropertyRes, decltype(&drmModeFreeProperty)> prop(
++                drmModeGetProperty(fd, props->props[j]), drmModeFreeProperty);
++            if (!prop) return {};
++            for (int k = 0; k < Count; ++k)
++                if (!std::strcmp(prop->name, names[k]))
++                    p.properties[k] = {prop->prop_id, props->prop_values[j]};
++        }
++        planes.push_back(p);
++    }
++    return choose(planes, crtc, front);
++}
++
++// Source coordinates are 16.16. A return to composition must replace the
++// primary FB and clear the overlay together, never expose stale video.
++template<class Add>
++bool populate(const Binding &b, uint32_t crtc, uint32_t video, uint32_t primary, Add add)
++{
++    const auto &p = b.overlay;
++    if (!b || (video && primary)) return false;
++    if (!video)
++        return add(p.id, p[FB].id, 0) && add(p.id, p[Crtc].id, 0)
++            && (!primary || add(b.primary, b.primaryFB, primary));
++    const auto &r = b.rect;
++    if (!crtc || r.isEmpty() || r.x() < 0 || r.y() < 0 || r.width() > 65535 || r.height() > 65535)
++        return false;
++    const uint64_t values[] = {video, crtc, uint64_t(r.x()), uint64_t(r.y()),
++        uint64_t(r.width()), uint64_t(r.height()), 0, 0, uint64_t(r.width()) << 16, uint64_t(r.height()) << 16};
++    for (int k = FB; k < Count; ++k)
++        if (!add(p.id, p.properties[k].id, values[k-FB])) return false;
++    return true;
++}
++
++inline bool commit(int fd, const Binding &b, uint32_t crtc, uint32_t video,
++                   uint32_t primary, quintptr cookie, bool test)
++{
++    std::unique_ptr<drmModeAtomicReq, decltype(&drmModeAtomicFree)> req(drmModeAtomicAlloc(), drmModeAtomicFree);
++    if (!req) return false;
++    auto add = [&](uint32_t id, uint32_t prop, uint64_t value) {
++        return drmModeAtomicAddProperty(req.get(), id, prop, value) >= 0;
++    };
++    // On a retained plane the CRTC, destination and source are unchanged.
++    if (video && !test) {
++        if (!add(b.overlay.id, b.overlay[FB].id, video)) return false;
++    } else if (!populate(b, crtc, video, primary, add)) return false;
++    if (test && drmModeAtomicCommit(fd, req.get(), DRM_MODE_ATOMIC_TEST_ONLY, nullptr)) return false;
++    const uint32_t flags = cookie ? DRM_MODE_ATOMIC_NONBLOCK | DRM_MODE_PAGE_FLIP_EVENT : 0;
++    return !drmModeAtomicCommit(fd, req.get(), flags, reinterpret_cast<void *>(cookie));
++}
++} // namespace VideoPlane
+--- a/linux-desktop/native-session/drm_output.h
++++ b/linux-desktop/native-session/drm_output.h
+@@ -2,6 +2,7 @@
+ 
+ #include "logind_bridge.h"
+ #include "display_layout.h"
++#include "overlay_plane.h"
+ #include <QJsonArray>
+ #include <QSet>
+ #include "../rendering/vulkan_output_contract.h"
+@@ -125,6 +126,7 @@
+     DrmOutput *outputAt(int index) { return index == 0 ? this : m_peers.value(index - 1, nullptr); }
+     QSize modeSize() const { return QSize(m_mode.hdisplay, m_mode.vdisplay); }
+     bool supportsLocalModifier(uint32_t format, uint64_t modifier) const;
++    bool queueVideoOverlay(int index, uint32_t primary, uint32_t video, QRect local, quint64 token);
+     bool queueLocalFramebuffer(int index, uint32_t fb, quint64 token, QString *error);
+     void setLocalRendering(bool local) { m_localRendering = local; }
+     bool supportsFormatModifier(uint32_t format, uint64_t modifier) const;
+@@ -178,6 +180,9 @@
+     int m_vrrOriginal = -1;
+     bool m_vrrAvailable = false, m_vrrApplied = false;
+     // References use the renderer's FB id even when the local KMS id differs.
++    VideoPlane::Binding m_overlay;
++    bool m_removeOverlay = false;
++    bool clearOverlay();
+     uint32_t m_scanning = 0, m_submitted = 0, m_mailbox = 0;
+     quint64 m_headFrames = 0, m_superseded = 0;
+     QSet<uint32_t> m_pool;
+--- a/linux-desktop/native-session/drm_output.cpp
++++ b/linux-desktop/native-session/drm_output.cpp
+@@ -646,6 +646,10 @@
+         || generation != m_device.openFileGeneration)
+         return false;
+     m_disabledScanoutObserved = true;
++    for (auto *head : group()) {
++        head->m_overlay = {};
++        head->m_removeOverlay = false;
++    }
+     m_cursorActive = false;
+     // A blocking atomic disable waited on prior commits. Retire their
+     // cookies rather than waiting again on obsolete presentation events.
+@@ -703,6 +707,12 @@
+     }
+     if (!completed) {
+         m_quiescing = false;
++        return false;
++    }
++
++    if (!clearOverlay()) {
++        m_quiescing = false;
++        if (error) *error = QStringLiteral("Could not retire the DRM video plane");
+         return false;
+     }
+ 
+@@ -815,6 +825,47 @@
+     return true;
+ }
+ 
++bool DrmOutput::clearOverlay()
++{
++    if (!m_overlay) return true;
++    if (m_scanoutSealed || !hasCurrentDevice()
++        || !VideoPlane::commit(m_device.fd, m_overlay, m_crtc, 0, 0, 0, false)) return false;
++    m_overlay = {};
++    m_removeOverlay = false;
++    return true;
++}
++
++bool DrmOutput::queueVideoOverlay(int index, uint32_t primary, uint32_t video, QRect local, quint64 token)
++{
++    auto *head = outputAt(index);
++    if (!m_localRendering || index <= 0 || !head || !primary || !video || !token
++        || QThread::currentThread() != thread() || m_changing || m_planuxLocked || m_scanoutSealed
++        || m_paused || m_quiescing || !head->m_modeSet || head->m_paused || head->m_submitted
++        || head->m_scanning != primary || !onRenderCard(head) || !head->hasCurrentDevice()
++        || !head->m_cursorSupported || head->m_cursorFailed || head->m_eventFd < 0
++        || local.isEmpty() || !QRect(QPoint(), head->modeSize()).contains(local)) return false;
++    const int fd = head->m_eventFd;
++    auto plane = head->m_overlay;
++    const bool initial = !plane;
++    if (initial) {
++        plane = VideoPlane::discover(fd, head->m_route.pipe.index, head->m_crtc, primary);
++        if (!plane) return false;
++        for (auto *other : m_peers)
++            if (other != head && onRenderCard(other) && other->m_overlay.overlay.id == plane.overlay.id)
++                return false;
++        plane.rect = local;
++    }
++    if (plane.rect != local) return false;
++    const auto cookie = flipCookies.allocate();
++    if (!cookie || !VideoPlane::commit(fd, plane, head->m_crtc, video, 0, cookie, initial)) return false;
++    head->m_overlay = plane;
++    head->m_submitted = primary; // the primary pool image must stay pinned
++    m_pendingHeads.insert(cookie, fd);
++    liveFlips.insert(cookie, {this, fd, -1, true, token, m_flipGeneration, head, true});
++    ++m_queuedFrames;
++    return true;
++}
++
+ bool DrmOutput::queueLocalFramebuffer(int index, uint32_t fb, quint64 token, QString *error)
+ {
+     m_transientFlipFailure = false;
+@@ -830,14 +881,18 @@
+     // already selected (0,0), including on a GPU other than the render GPU.
+     const auto cookie = flipCookies.allocate();
+     const int fd = head->m_eventFd;
+-    if (!cookie || drmModePageFlip(fd, head->m_crtc, fb, DRM_MODE_PAGE_FLIP_EVENT,
+-                                   reinterpret_cast<void *>(cookie))) {
++    const bool accepted = cookie && (head->m_overlay
++        ? VideoPlane::commit(fd, head->m_overlay, head->m_crtc, 0, fb, cookie, false)
++        : !drmModePageFlip(fd, head->m_crtc, fb, DRM_MODE_PAGE_FLIP_EVENT,
++                           reinterpret_cast<void *>(cookie)));
++    if (!accepted) {
+         const int reason = errno;
+         m_transientFlipFailure = cookie && (reason == EBUSY || reason == EAGAIN || reason == EINTR);
+         if (error) *error = QStringLiteral("page flip on %1 failed: %2").arg(
+             head->m_route.name, QString::fromLocal8Bit(strerror(reason)));
+         return false;
+     }
++    head->m_removeOverlay = bool(head->m_overlay);
+     head->m_submitted = fb;
+     m_pendingHeads.insert(cookie, fd);
+     liveFlips.insert(cookie, {this, fd, -1, true, token, m_flipGeneration, head, true});
+@@ -976,6 +1031,7 @@
+         || !output->m_pendingHeads.remove(cookie)) return;
+     liveFlips.remove(cookie);
+     if (completed.local) {
++        if (std::exchange(completed.head->m_removeOverlay, false)) completed.head->m_overlay = {};
+         completed.head->m_scanning = std::exchange(completed.head->m_submitted, 0u);
+         ++completed.head->m_headFrames;
+     } else if (completed.head) {
+@@ -1118,7 +1174,7 @@
+     const bool completed = m_device.fd < 0 || completePendingFlip(error);
+     if (!guard) return false;
+     if (m_flipGeneration != generation) return m_paused;
+-    if (!completed || m_scanoutSealed != wasSealed) {
++    if (!completed || m_scanoutSealed != wasSealed || (!m_scanoutSealed && !clearOverlay())) {
+         m_quiescing = false;
+         if (m_notifier)
+             m_notifier->setEnabled(true);
+@@ -1180,6 +1236,9 @@
+ 
+ void DrmOutput::destroyBuffers(bool deviceUsable)
+ {
++    if (deviceUsable && !m_scanoutSealed) clearOverlay();
++    m_overlay = {};
++    m_removeOverlay = false;
+     invalidateFlipEvents();
+     destroyNotifier();
+     for (auto *peer : m_peers) {
+--- a/linux-desktop/rendering/vulkan_output_contract.h
++++ b/linux-desktop/rendering/vulkan_output_contract.h
+@@ -121,6 +121,9 @@
+     // Optional ABI5 tail. Reuse the acquired identity, leaving its VkImage
+     // untouched. Rejection permits normal rendering on that same target.
+     bool (*present_direct)(void *, uint64_t token, uint64_t generation, const MacosDirectBuffer *) = nullptr;
++    // Optional ABI5 extension. Same lease rule, but preserve the current
++    // primary. Destination is local to this output, at the buffer's size.
++    bool (*present_overlay)(void *, uint64_t, uint64_t, const MacosDirectBuffer *, int32_t x, int32_t y) = nullptr;
+ };
+ #else
+ typedef struct MacosVulkanOutputV1 MacosVulkanOutputV1;
+--- a/linux-desktop/native-session/vulkan_output_platform.cpp
++++ b/linux-desktop/native-session/vulkan_output_platform.cpp
+@@ -287,7 +287,7 @@
+ 
+     template<class Import, class Flip>
+     bool submitDirect(uint64_t token, uint64_t generation, const MacosDirectBuffer &buffer,
+-                      Import import, Flip flip)
++                      Import import, Flip flip, QRect overlay = {})
+     {
+         if (!token || uint32_t(token >> 56) != m_slot || m_pendingToken || m_kmsQueuedToken || !m_configured
+             || m_paused || m_detaching || m_deviceRevoked || m_scanoutFrozen
+@@ -296,18 +296,26 @@
+         if (!slot || !slot->acquired || slot->pending || slot->front
+             || slot->publicFrame.generation != generation
+             || buffer.fourcc != DRM_FORMAT_XRGB8888 || buffer.modifier == DRM_FORMAT_MOD_INVALID
+-            || buffer.width != slot->publicFrame.extent.width || buffer.height != slot->publicFrame.extent.height
+             || !buffer.width || !buffer.height || buffer.stride < uint64_t(buffer.width) * 4) return false;
++        const auto extent = slot->publicFrame.extent;
++        if (!overlay.isNull()) {
++            if (m_slot <= 1 || !m_previousFront || !m_previousFront->front || !m_previousFront->fb
++                || overlay.x() < 0 || overlay.y() < 0 || overlay.isEmpty()
++                || buffer.width != uint32_t(overlay.width()) || buffer.height != uint32_t(overlay.height())
++                || uint64_t(overlay.x()) + buffer.width > extent.width
++                || uint64_t(overlay.y()) + buffer.height > extent.height) return false;
++        } else if (buffer.width != extent.width || buffer.height != extent.height) return false;
+         if (!m_direct.submit(token, buffer, import, flip, [this](uint32_t fb) {
+                 m_deviceOperations.removeFramebuffer(m_scanoutFd, fb);
+             })) return false;
+         slot->acquired = false;
++        m_overlayToken = overlay.isNull() ? 0 : token;
+         m_pendingToken = m_kmsQueuedToken = token;
+         return true;
+     }
+ 
+     bool presentDirect(VulkanOutputAllocator &root, uint64_t token, uint64_t generation,
+-                       const MacosDirectBuffer *buffer)
++                       const MacosDirectBuffer *buffer, QRect overlay = {})
+     {
+         auto *group = m_integration ? m_integration->scanoutGroup() : nullptr;
+         auto *output = m_slot ? m_localHead : group;
+@@ -318,11 +326,12 @@
+             || !group->onRenderCard(output) || !output->hasCurrentDevice()
+             || group->hardwareCursorFailed() || output->hardwareCursorFailed()
+             || (!group->hardwareCursorActive() && !group->hardwareCursorNeedsShape())
+-            || buffer->width != uint32_t(output->modeSize().width())
+-            || buffer->height != uint32_t(output->modeSize().height())) return false;
++            || (overlay.isNull() && (buffer->width != uint32_t(output->modeSize().width())
++                || buffer->height != uint32_t(output->modeSize().height())))) return false;
+         // The pool's modifier is already verified. Other client layouts must
+         // also be supported by the primary plane on this device generation.
+-        if (slot->publicFrame.drm_modifier != buffer->modifier && m_directModifier != buffer->modifier) {
++        if (overlay.isNull() && slot->publicFrame.drm_modifier != buffer->modifier
++            && m_directModifier != buffer->modifier) {
+             if (!output->supportsLocalModifier(buffer->fourcc, buffer->modifier)) return false;
+             m_directModifier = buffer->modifier;
+         }
+@@ -344,12 +353,14 @@
+                 handles, strides, offsets, modifiers, &fb, DRM_MODE_FB_MODIFIERS);
+             drmCloseBufferHandle(fd, handles[0]); // the FB now owns the GEM reference
+             return result == 0 ? fb : 0;
+-        }, [group, index=int(m_slot) - 1](uint32_t fb, uint64_t id) {
++        }, [this, group, overlay, index=int(m_slot) - 1](uint32_t fb, uint64_t id) {
++            if (!overlay.isNull())
++                return group->queueVideoOverlay(index, m_previousFront->fb, fb, overlay, id);
+             // Unsupported client layouts are ordinary fallback, not a GPU
+             // failure. Do not enter the normal present recovery path here.
+             return index >= 0 ? group->queueLocalFramebuffer(index, fb, id, nullptr)
+                               : group->queueExternalFramebuffer(fb, id);
+-        });
++        }, overlay);
+     }
+ 
+     void cancel(uint64_t token)
+@@ -409,12 +420,16 @@
+         m_direct.presented(token, [this](uint32_t fb) { m_deviceOperations.removeFramebuffer(m_scanoutFd, fb); });
+         m_pendingToken = 0;
+         m_kmsQueuedToken = 0;
+-        for (auto &frame : m_frames) {
+-            if (&frame != completed && frame.front) frame.front = false;
+-        }
+-        if (m_previousFront && m_previousFront != completed && !m_previousFront->pending)
+-            m_previousFront->front = false;
+-        m_previousFront = direct ? nullptr : completed;
++        // Overlay-only flips borrow an identity, never the acquired VkImage.
++        // Keep its peer (the composited desktop) excluded from acquire().
++        if (std::exchange(m_overlayToken, 0) != token) {
++            for (auto &frame : m_frames) {
++                if (&frame != completed && frame.front) frame.front = false;
++            }
++            if (m_previousFront && m_previousFront != completed && !m_previousFront->pending)
++                m_previousFront->front = false;
++            m_previousFront = direct ? nullptr : completed;
++        }
+         ++m_externalPresentedFrames;
+         const uint64_t generation = completed->publicFrame.generation;
+         const std::weak_ptr<const char> lifetime(m_lifetime);
+@@ -875,6 +890,7 @@
+         drainOwnership();
+         deviceUsable = deviceUsable && !m_deviceRevoked;
+         m_directModifier = DRM_FORMAT_MOD_INVALID;
++        m_overlayToken = 0;
+         m_direct.reset([this, deviceUsable](uint32_t fb) {
+             if (deviceUsable && m_scanoutFd >= 0) m_deviceOperations.removeFramebuffer(m_scanoutFd, fb);
+         });
+@@ -912,6 +928,7 @@
+     DrmOutput *m_localHead = nullptr;
+     std::vector<std::unique_ptr<VulkanOutputAllocator>> m_others;
+     DirectFrames m_direct;
++    uint64_t m_overlayToken = 0;
+     uint64_t m_directModifier = DRM_FORMAT_MOD_INVALID;
+     uint64_t m_kmsQueuedToken = 0;
+     bool m_scanoutFrozen = false;
+@@ -938,6 +955,14 @@
+       }}
+ {
+     m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, MacosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const MacosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { auto *a = f ? getAllocator(p)->owner(f->token) : nullptr; return a && a->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, MacosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
++    m_contract.present_overlay = [](void *p, uint64_t token, uint64_t generation, const MacosDirectBuffer *b,
++                                    int32_t x, int32_t y) {
++        auto *root = getAllocator(p);
++        auto *a = root->owner(token);
++        if (!a || !b || x < 0 || y < 0 || !b->width || !b->height
++            || uint64_t(x) + b->width > INT32_MAX || uint64_t(y) + b->height > INT32_MAX) return false;
++        return a->presentDirect(*root, token, generation, b, QRect(x, y, int(b->width), int(b->height)));
++    };
+     m_contract.present_direct = [](void *p, uint64_t token, uint64_t generation, const MacosDirectBuffer *b) {
+         auto *root = getAllocator(p);
+         auto *a = root->owner(token);
+--- a/linux-desktop/compositor/direct_scanout.h
++++ b/linux-desktop/compositor/direct_scanout.h
+@@ -17,6 +17,7 @@
+ class Marker final : public QSGNode {
+ public:
+     QPointer<QObject> source;
++    QRect overlayRect;
+ };
+ struct Probe {
+     QSize size;
+@@ -24,6 +25,9 @@
+     QHash<QQuickWindow *, QRect> scenes;
+     QList<QPointer<QQuickItem>> refresh;
+     bool enabled = true;
++    bool allowOverlay = false, skipForeign = false;
++    QRect overlayRect;
++    quintptr replaced = 0;
+     QQuickItem *item = nullptr;
+     Marker *marker = nullptr;
+     MacosDirectBuffer buffer{};
+@@ -32,6 +36,63 @@
+ };
+ inline thread_local Probe *current = nullptr;
+ 
++// Observe the scene on the secondary worker between completed composites.
++// Reusing the primary is legal only for an exact paint-node substitution.
++// Any other mutation, including movement, opacity or ordering, needs a draw.
++class OverlayHistory final : public QSGAbstractRenderer {
++    bool dirty = true, checked = false;
++    quintptr removed = 0;
++    const QSGNode *added = nullptr;
++    QColor clear;
++    static bool dynamicContent(QSGNode *node) {
++        for (auto *c = node->firstChild(); c; c = c->nextSibling()) {
++            if (c->type() == QSGNode::OpacityNodeType && c->isSubtreeBlocked()) continue;
++            if (c->type() == QSGNode::RootNodeType || c->type() == QSGNode::RenderNodeType
++                || c->flags().testFlag(QSGNode::UsePreprocess) || dynamicContent(c)) return true;
++        }
++        return false;
++    }
++    void nodeChanged(QSGNode *node, QSGNode::DirtyState state) override {
++        if (dirty) return;
++        if (current && current->allowOverlay) {
++            if (!removed && state == QSGNode::DirtyNodeRemoved) {
++                removed = quintptr(node);
++                return;
++            }
++            if (!added && node == current->marker && state == QSGNode::DirtyNodeAdded) {
++                added = node;
++                return;
++            }
++        }
++        dirty = true;
++    }
++public:
++    ~OverlayHistory() override { setRootNode(nullptr); }
++    void renderScene() override {}
++    void composited(QQuickWindow *window) {
++        auto *renderer = QQuickWindowPrivate::get(window)->renderer;
++        auto *root = renderer ? renderer->rootNode() : nullptr;
++        if (rootNode() != root) setRootNode(root);
++        clear = window->color();
++        dirty = !root;
++        checked = false;
++        removed = 0;
++        added = nullptr;
++    }
++    bool unchanged(QQuickWindow *window, const Probe &probe) {
++        auto *renderer = QQuickWindowPrivate::get(window)->renderer;
++        if (dirty || !renderer || !rootNode() || renderer->rootNode() != rootNode()
++            || window->color() != clear || !removed || removed != probe.replaced
++            || !added || added != probe.marker) return false;
++        // The only tree change since the last check was the client leaf.
++        if (!checked && dynamicContent(rootNode())) return false;
++        checked = true;
++        removed = 0;
++        added = nullptr;
++        return true;
++    }
++};
++
+ enum class Result { Empty, Candidate, Obstructed };
+ inline Result topmost(QSGNode *node, const QSGNode *marker, const QSGNode *clip,
+                       const QRect &viewport, Occlusion::Detail::Path path = {})
+@@ -39,6 +100,12 @@
+     if (node == marker)
+         return path.simple && path.offset == viewport.topLeft() ? Result::Candidate : Result::Obstructed;
+     if (node->type() == QSGNode::TransformNodeType) path.translate(node);
++    if (path.simple && node->type() == QSGNode::ClipNodeType && node != clip) {
++        auto *mask = static_cast<QSGClipNode *>(node);
++        if (mask->isRectangular() && mask->clipRect().isValid()
++            && !mask->clipRect().translated(path.offset).intersects(viewport))
++            return Result::Empty;
++    }
+     // Only skip known, bounded primitives. Never infer the extent of a
+     // custom shader, popup subtree or an effect from its parent's rectangle.
+     if (path.simple && !node->firstChild() && !node->flags().testFlag(QSGNode::UsePreprocess)) {
+--- a/linux-desktop/compositor/qml/CompositorWindowItem.qml
++++ b/linux-desktop/compositor/qml/CompositorWindowItem.qml
+@@ -296,6 +296,8 @@
+         anchors.right: parent.right
+         height: root.titleBarHeight
+         active: height > 0
++        // Bound the replica title bar so it cannot overpaint a video plane.
++        clip: root.replica
+         z: 1
+         sourceComponent: SystemTitleBar {
+             windowObject: root.windowObject
+--- a/linux-desktop/compositor/compositor_surface_item.cpp
++++ b/linux-desktop/compositor/compositor_surface_item.cpp
+@@ -403,6 +403,8 @@
+     const auto ref = view()->currentBuffer();
+     const auto *marker = dynamic_cast<DirectScanout::Marker *>(old);
+     const bool restoring = marker && marker->source == surface();
++    const auto previousNode = quintptr(old);
++    const QRect previousOverlay = restoring ? marker->overlayRect : QRect();
+     if (marker) {
+         delete old;
+         old = nullptr;
+@@ -439,8 +441,9 @@
+     auto *primary = probe ? surface()->primaryView() : nullptr;
+     auto *owner = primary ? qobject_cast<CompositorSurfaceItem *>(primary->renderObject()) : nullptr;
+     auto *xdg = owner ? qobject_cast<QWaylandXdgSurface *>(owner->shellSurface()) : nullptr;
+-    const bool fullscreen = probe && !m_panelSurface && !view()->isBufferLocked()
+-        && isVisible() && opacity() == 1 && xdg && xdg->toplevel() && xdg->toplevel()->fullscreen();
++    const bool client = probe && !m_panelSurface && !view()->isBufferLocked()
++        && isVisible() && opacity() == 1 && xdg && xdg->toplevel();
++    const bool fullscreen = client && xdg->toplevel()->fullscreen();
+     auto projection = [](CompositorSurfaceItem *item) -> QRect {
+         if (!item || !item->window() || item->view()->isBufferLocked()) return {};
+         auto *d = QQuickItemPrivate::get(item);
+@@ -451,11 +454,11 @@
+         const QRectF rect = map.mapRect(item->boundingRect());
+         return rect == QRectF(rect.toRect()) ? rect.toRect() : QRect();
+     };
+-    if (fullscreen && !probe->scenes.isEmpty()) {
++    if (client && (fullscreen || probe->skipForeign) && !probe->scenes.isEmpty()) {
+         const QRect rect = projection(this);
+         if (rect.isValid() && !rect.intersects(probe->viewport)) {
+             // Keep input, child popups and Wayland view advancement. Do not
+-            // take Vulkan ownership of a different monitor's fullscreen quad.
++            // take Vulkan ownership of a different monitor's client quad.
+             delete old;
+             m_gpuNode = false;
+             if (m_gpuProvider && (m_gpuProvider->current || m_gpuProvider->buffer.hasContent()))
+@@ -464,28 +467,36 @@
+             return nullptr;
+         }
+     }
+-    auto exclusive = [&] {
++    auto exclusive = [&](const QRect &target) {
+         const auto views = surface()->views();
+         if (probe->scenes.isEmpty()) return view() == primary && views.size() == 1;
+         auto remaining = probe->scenes;
+         for (auto *other : views) {
+             auto *item = qobject_cast<CompositorSurfaceItem *>(other->renderObject());
+-            if (!item || projection(item) != probe->viewport) return false;
++            if (!item || projection(item) != target) return false;
+             const auto area = remaining.take(item->window());
+-            if (area.isEmpty() || (other == view() ? area != probe->viewport : area.intersects(probe->viewport)))
++            if (area.isEmpty() || (other == view() ? area != probe->viewport : area.intersects(target)))
+                 return false;
+         }
+         return true;
+     };
+-    if (fullscreen && probe->enabled && !probe->item
+-        && ref.size() == probe->size && size() == QSizeF(probe->size)
+-        && surface()->bufferScale() == 1 && surface()->destinationSize() == probe->size
+-        && surface()->sourceGeometry() == QRectF(QPointF(), probe->size)
+-        && surface()->contentOrientation() == Qt::PrimaryOrientation && exclusive()) {
++    const bool direct = fullscreen && probe->enabled;
++    const QRect target = direct ? probe->viewport :
++        (client && !fullscreen && probe->allowOverlay ? projection(this) : QRect());
++    const auto *quad = dynamic_cast<Occlusion::SurfaceNode *>(old);
++    const bool overlay = !direct && target.isValid() && target != probe->viewport
++        && probe->viewport.contains(target) && m_gpuProvider && m_gpuProvider->buffer != ref
++        && (previousOverlay == target || (quad && quad->directTexture
++            && quad->bounds == QRect(QPoint(), target.size())));
++    if ((direct || overlay) && !probe->item
++        && ref.size() == target.size() && size() == QSizeF(target.size())
++        && surface()->bufferScale() == 1 && surface()->destinationSize() == target.size()
++        && surface()->sourceGeometry() == QRectF(QPointF(), target.size())
++        && surface()->contentOrientation() == Qt::PrimaryOrientation && exclusive(target)) {
+         auto *state = QWaylandSurfacePrivate::get(surface());
+-        const auto full = QRegion(QRect(QPoint(), probe->size));
++        const auto full = QRegion(QRect(QPoint(), target.size()));
+         if (state->bufferRef == ref
+-            && (!old || DirectScanout::unobstructed(window(), old, probe->viewport))
++            && (!old || DirectScanout::unobstructed(window(), old, target))
+             && GpuDmabufServer::directBuffer(ref, window(), full == state->opaqueRegion, &probe->buffer)) {
+             // An idle replica may never sync while this client animates.
+             // Its next commit already contains ref. Drop only older fronts.
+@@ -500,6 +511,10 @@
+             probe->item = this;
+             probe->marker = new DirectScanout::Marker;
+             probe->marker->source = surface();
++            if (overlay) {
++                probe->replaced = previousNode;
++                probe->overlayRect = probe->marker->overlayRect = target;
++            }
+             return probe->marker;
+         }
+     }
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.h
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.h
+@@ -168,13 +168,13 @@
+     quint64 m_fullRedraws = 0, m_partialRedraws = 0, m_partialMoves = 0, m_savedPixels = 0;
+     struct DirectState {
+         QList<QPointer<QQuickItem>> refresh;
+-        qint64 retryNs = 0;
++        qint64 retryNs = 0, overlayRetryNs = 0;
+     };
+     QHash<int, DirectState> m_scanout;
+     bool syncWithScanout(const std::shared_ptr<FrameReply> &reply, bool eligible,
+                          const std::function<void()> &prepareComposite);
+-    void outputSubmitted(const FrameReply &reply, qint64 start, bool direct);
+-    bool m_directEnabled = false;
++    void outputSubmitted(const FrameReply &reply, qint64 start, bool direct, bool overlay = false);
++    bool m_directEnabled = false, m_overlayEnabled = false;
+     quint64 m_directQueued = 0, m_directPresented = 0, m_directBlocked = 0, m_directRejected = 0;
+     quint64 m_directToken = 0;
+     bool m_occlusionEnabled = false, m_partialOcclusion = false;
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -683,6 +683,7 @@
+     m_window->setGeometry(0, 0, m_size.width(), m_size.height());
+     m_window->setColor(Qt::transparent);
+     m_damageEnabled = m_nativeOutput && qEnvironmentVariable("PLANUX_VULKAN_DAMAGE") != QStringLiteral("0");
++    m_overlayEnabled = m_nativeOutput && qEnvironmentVariable("PLANUX_OVERLAY_PLANE") != QStringLiteral("0");
+     m_directEnabled = m_nativeOutput && qEnvironmentVariable("PLANUX_DIRECT_SCANOUT") != QStringLiteral("0");
+     m_occlusionEnabled = m_nativeOutput && qEnvironmentVariable("PLANUX_VULKAN_OCCLUSION") != QStringLiteral("0");
+     m_partialOcclusion = m_occlusionEnabled && qEnvironmentVariable("PLANUX_VULKAN_PARTIAL_OCCLUSION") != QStringLiteral("0");
+@@ -870,6 +871,7 @@
+             *error = QStringLiteral("Could not initialize Qt Quick for %1").arg(head.name);
+             return false;
+         }
++        instance->enableOverlay(m_overlayEnabled && m_gpuClients && m_outputs.canScanOut(index));
+         scene = std::move(instance);
+         auto *window = scene->view();
+         if (m_gpuClients)
+@@ -1127,12 +1129,17 @@
+     probe.size = probe.viewport.size();
+     const bool unmapped = reply->job ? reply->job->lut.isEmpty() && reply->job->views.isEmpty()
+                                       : reply->outputLut.isEmpty() && reply->views.isEmpty();
+-    probe.enabled = m_directEnabled && m_gpuClients && eligible && unmapped
+-        && (index < 0 ? m_nativeReady : m_outputs.heads[index].presented && m_outputs.canScanOut(index))
+-        && monotonicNs() >= state.retryNs && !m_captureCallback && captureAccessAllowed()
+-        && m_outputContract && m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
++    const bool canPresent = m_gpuClients && eligible && unmapped && !m_captureCallback
++        && captureAccessAllowed() && m_outputContract
++        && (index < 0 ? m_nativeReady : m_outputs.heads[index].presented && m_outputs.canScanOut(index));
++    probe.enabled = canPresent && m_directEnabled && monotonicNs() >= state.retryNs
++        && m_outputContract->struct_size >= offsetof(MacosVulkanOutputV1, present_overlay)
+         && m_outputContract->present_direct;
+-    if (index >= 0 && m_directEnabled && m_gpuClients) {
++    probe.allowOverlay = canPresent && scene && m_overlayEnabled && !m_outputs.heads[index].directActive
++        && monotonicNs() >= state.overlayRetryNs && m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
++        && m_outputContract->present_overlay;
++    probe.skipForeign = m_overlayEnabled && index >= 0;
++    if (index >= 0 && (m_directEnabled || m_overlayEnabled) && m_gpuClients) {
+         probe.scenes.insert(m_window, m_outputs.heads[0].logical);
+         for (int i = 1; i < int(m_scenes.size()); ++i)
+             if (m_scenes[i]) probe.scenes.insert(m_scenes[i]->view(), m_outputs.heads[i].logical);
+@@ -1150,9 +1157,12 @@
+         auto work = [&] {
+             QScopedValueRollback<DirectScanout::Probe *> scope(DirectScanout::current, candidate);
+             control->sync();
+-            if (candidate && candidate->marker)
+-                candidate->top = DirectScanout::unobstructed(window, candidate->marker, candidate->viewport);
+-            else prepareComposite();
++            if (candidate && candidate->marker) {
++                const bool video = !candidate->overlayRect.isEmpty();
++                candidate->top = DirectScanout::unobstructed(window, candidate->marker,
++                    video ? candidate->overlayRect : candidate->viewport)
++                    && (!video || (scene && scene->unchangedForOverlay(*candidate)));
++            } else prepareComposite();
+         };
+         if (scene) scene->syncOnWorker(work);
+         else onRenderThread(work);
+@@ -1163,9 +1173,20 @@
+ 
+     const auto &frame = reply->job ? reply->job->frame : m_acquiredFrame;
+     const auto start = monotonicNs();
+-    if (!probe.top || !m_outputContract->present_direct(m_outputContract->platform,
+-                                                       frame.token, frame.generation, &probe.buffer)) {
+-        if (probe.top) {
++    const bool video = !probe.overlayRect.isEmpty();
++    const auto local = probe.overlayRect.topLeft() - probe.viewport.topLeft();
++    const bool accepted = probe.top && (video
++        ? m_outputContract->present_overlay(m_outputContract->platform, frame.token, frame.generation,
++                                            &probe.buffer, local.x(), local.y())
++        : m_outputContract->present_direct(m_outputContract->platform, frame.token, frame.generation, &probe.buffer));
++    if (!accepted) {
++        if (video) {
++            auto &head = m_outputs.heads[index];
++            if (probe.top) {
++                ++head.overlayRejected;
++                state.overlayRetryNs = monotonicNs() + 1'000'000'000;
++            } else ++head.overlayBlocked;
++        } else if (probe.top) {
+             ++m_directRejected;
+             if (index >= 0) ++m_outputs.heads[index].directRejected;
+             state.retryNs = monotonicNs() + 1'000'000'000;
+@@ -1177,10 +1198,10 @@
+ 
+     probe.buffer.lease = nullptr;
+     state.refresh.append(probe.item);
+-    ++m_directQueued;
++    if (!video) ++m_directQueued;
+     ++m_submittedFrames;
+     if (index >= 0) {
+-        outputSubmitted(*reply, start, true);
++        outputSubmitted(*reply, start, !video, video);
+     } else {
+         m_directToken = m_pendingNativeToken = frame.token;
+         m_pendingNativeGeneration = frame.generation;
+@@ -1496,7 +1517,7 @@
+     return true;
+ }
+ 
+-void CompositorVulkanRenderer::outputSubmitted(const FrameReply &reply, qint64 start, bool direct)
++void CompositorVulkanRenderer::outputSubmitted(const FrameReply &reply, qint64 start, bool direct, bool overlay)
+ {
+     auto &head = m_outputs.heads[reply.head];
+     head.renderingToken = 0;
+@@ -1505,6 +1526,8 @@
+     head.submitNs = start;
+     head.inputNs = reply.inputNs;
+     head.latch = reply.latchedAt;
++    head.overlayPending = overlay;
++    if (overlay) ++head.overlayQueued;
+     head.directPending = direct;
+     if (direct) ++head.directQueued;
+     ++head.submitted;
+@@ -1601,10 +1624,14 @@
+             {"directActive",h.directActive}, {"directPending",h.directPending},
+             {"directQueued",qint64(h.directQueued)}, {"directPresented",qint64(h.directPresented)},
+             {"directRejected",qint64(h.directRejected)},
++            {"overlayActive",h.overlayActive}, {"overlayPending",h.overlayPending},
++            {"overlayQueued",qint64(h.overlayQueued)}, {"overlayPresented",qint64(h.overlayPresented)},
++            {"overlayBlocked",qint64(h.overlayBlocked)}, {"overlayRejected",qint64(h.overlayRejected)},
+             {"queueIndex",int(h.queueIndex)}, {"rendering",bool(h.renderingToken)},
+             {"deadlineEnabled",m_deadlinePacing && !h.vrr}, {"vrrEnabled",h.vrr},
+             {"intervalNs",qint64(h.deadline.intervalNs())}, {"workNs",qint64(h.deadline.budgetNs())}});
+     }
++    object["overlay_plane_enabled"] = m_overlayEnabled;
+     object["render_outputs"] = heads;
+     object["quick_scene_count"] = int(bool(m_window)) + int(std::count_if(
+         m_scenes.begin(), m_scenes.end(), [](const auto &s) { return bool(s); }));
+@@ -1767,12 +1794,13 @@
+     m_telemetryPublisher.setHeartbeatEnabled(false);
+     m_stopped = true;
+     m_directToken = 0;
+-    for (auto &state : m_scanout) state.retryNs = 0;
++    for (auto &state : m_scanout) state.retryNs = state.overlayRetryNs = 0;
+     retireScenes();
+     m_captureCanvas = {};
+     for (auto &h : m_outputs.heads) {
+         h.renderingToken = h.token = h.generation = 0;
+         h.directPending = h.directActive = false;
++        h.overlayPending = h.overlayActive = false;
+         h.latch = 0;
+         h.blocked = false;
+         h.deadline.reset();

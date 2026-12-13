@@ -42,8 +42,23 @@ ln -s "${test_dir}/work/input" "${test_dir}/work/one/link"
 if /usr/bin/grep -q $'\033' "${test_dir}/work/plain-ls"; then
   echo 'ls emitted color into redirected output' >&2; exit 1
 fi
+# Exercise automatic color selection on a terminal as well as redirected output.
+env -u NO_COLOR TERM=xterm python3 - "${bin}" <<'PY'
+import os
+import subprocess
+import sys
+
+master, slave = os.openpty()
+subprocess.run(["./ls", "sh"], cwd=sys.argv[1], stdout=slave, check=True)
+os.close(slave)
+if os.read(master, 1024).rstrip() != b"\x1b[1;36msh\x1b[0m":
+    raise SystemExit("ls did not color the shell symlink on a terminal")
+os.close(master)
+PY
 
 export PATH="${bin}"
+"${bin}/sh" -c 'planux-bench idle 1' > "${test_dir}/work/idle"
+"${bin}/planux-bench" compare "${test_dir}/work/idle" "${test_dir}/work/idle" | /usr/bin/grep -q '^system_cpu_pct '
 "${bin}/sh" -c 'doctor' > "${test_dir}/work/doctor"
 for field in 'Kernel:' 'CPU core types:' 'CPU idle driver:' 'CPU frequency policies:' \
     'Network interfaces:' 'Sleep states:' 'Resume swap:' 'Last wake IRQ:'; do

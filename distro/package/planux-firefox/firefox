@@ -1,0 +1,3 @@
+#!/bin/dash
+export LD_LIBRARY_PATH="/usr/lib/firefox${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec /usr/lib/firefox/firefox "$@"

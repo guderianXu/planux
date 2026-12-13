@@ -1,0 +1,800 @@
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.h
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.h
+@@ -2,7 +2,8 @@
+ 
+ #include "capture_gate.h"
+ #include "output_schedule.h"
+-namespace DisplayGpu { struct Device; struct Outputs; }
++#include <vector>
++namespace DisplayGpu { struct Device; struct Outputs; class QuickScene; }
+ #include "output_color_profile.h"
+ #include "../src/telemetry_publisher.h"
+ #include "../src/async_transient_json_writer.h"
+@@ -56,6 +57,8 @@
+     QString telemetryJson() const { return m_telemetryJson; }
+     void start();
+     void stop();
++    using SceneFactory = std::function<bool(QQuickWindow *, const QRect &, QString *)>;
++    void setSceneFactory(SceneFactory create) { m_sceneFactory = std::move(create); }
+     void shutdown();
+     void setOutput(QWaylandQuickOutput *output);
+     bool initializeClientBuffers(QWaylandQuickCompositor *, QString *error);
+@@ -150,6 +153,11 @@
+     QImage m_captureCanvas;
+     std::unique_ptr<DisplayGpu::Device> m_outputDevice;
+     std::unique_ptr<DisplayGpu::Outputs> m_parallel;
++    SceneFactory m_sceneFactory;
++    std::vector<std::unique_ptr<DisplayGpu::QuickScene>> m_scenes;
++    bool renderSecondary(int index, QString *error);
++    void syncSecondary(const std::shared_ptr<FrameReply> &frame);
++    void retireScenes();
+     void drainOutputs();
+     bool submitOutput(const std::shared_ptr<FrameReply> &reply, bool discard);
+     bool m_deadlinePacing = false;
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -33,6 +33,7 @@
+ #include <QJsonArray>
+ #include "output_view.h"
+ #include "output_workers.h"
++#include "output_scene.h"
+ #include <QtQuick/private/qquickitem_p.h>
+ #include <QtQuick/private/qquickwindow_p.h>
+ #include <QWaylandQuickItem>
+@@ -440,9 +441,10 @@
+     }
+     if (perHead) {
+         m_parallel = std::make_unique<DisplayGpu::Outputs>();
++        m_scenes.resize(m_outputs.heads.size());
+         for (unsigned i = 0; i < m_outputs.heads.size(); ++i) {
+             auto &head = m_outputs.heads[i];
+-            head.queueIndex = DisplayGpu::queueFor(i, m_outputDevice->count);
++            head.queueIndex = DisplayGpu::queueFor(i, m_outputDevice->count, m_outputs.heads.size());
+             auto worker = std::make_unique<DisplayGpu::Worker>();
+             if (!worker->start(head.name, m_vulkan, *native, head.queueIndex) ||
+                 !m_outputContract->bind_output_queue(m_outputContract->platform, i, worker->queue())) {
+@@ -744,17 +746,23 @@
+                 this, &CompositorVulkanRenderer::pollCaptureTrigger);
+         m_captureTriggerTimer->start();
+     }
+-    connect(m_renderControl, &QQuickRenderControl::renderRequested,
+-            this, &CompositorVulkanRenderer::markDirty);
+-    connect(m_renderControl, &QQuickRenderControl::sceneChanged, this, [this] {
++    // Per-window animation and render requests only invalidate that scene.
++    // Global changes (profile, capture, lock) still go through markDirty().
++    const auto primaryChanged = [this] {
++        if (m_outputs.empty()) return markDirty();
++        m_outputs.heads.front().dirty = true;
++        requestFrame();
++    };
++    connect(m_renderControl, &QQuickRenderControl::renderRequested, this, primaryChanged);
++    connect(m_renderControl, &QQuickRenderControl::sceneChanged, this, [this,primaryChanged] {
+         // Only restrict damage when the dirty list proves that all changes
+         // are content-only. Moves, removals and effects can expose old pixels.
+         auto *item = QQuickWindowPrivate::get(m_window)->dirtyItemList;
+-        if (m_outputs.empty() || !item) return markDirty();
++        if (m_outputs.empty() || !item) return primaryChanged();
+         while (item) {
+             auto *data = QQuickItemPrivate::get(item);
+             if (data->dirtyAttributes != QQuickItemPrivate::Content ||
+-                !qobject_cast<QWaylandQuickItem *>(item)) return markDirty();
++                !qobject_cast<QWaylandQuickItem *>(item)) return primaryChanged();
+             m_outputs.invalidate(item->mapRectToScene(item->boundingRect()).toAlignedRect());
+             item = data->nextDirtyItem;
+         }
+@@ -840,10 +848,132 @@
+     return QObject::eventFilter(object,event);
+ }
+ 
++void CompositorVulkanRenderer::retireScenes()
++{
++    // GUI owns windows and QML. The worker must still be running while its
++    // scene graph, borrowed client views and control are being invalidated.
++    for (auto &scene : m_scenes) {
++        if (!scene) continue;
++        auto *key = scene->view();
++        scene.reset();
++        if (m_gpuClients) m_gpuClients->removeScene(key);
++    }
++}
++
++bool CompositorVulkanRenderer::renderSecondary(int index, QString *error)
++{
++    auto &head = m_outputs.heads[index];
++    auto &scene = m_scenes[index];
++    if (!scene) {
++        auto instance = std::make_unique<DisplayGpu::QuickScene>(*m_parallel->workers[index]);
++        if (!instance->initialize(m_vulkan, m_size) || !m_sceneFactory) {
++            *error = QStringLiteral("Could not initialize Qt Quick for %1").arg(head.name);
++            return false;
++        }
++        scene = std::move(instance);
++        auto *window = scene->view();
++        if (m_gpuClients)
++            m_gpuClients->addScene(window, scene->device(), scene->renderContext(), head.queueIndex);
++        if (!m_sceneFactory(window, head.logical, error)) return false;
++        if (m_captureSecurityRevoked) {
++            window->contentItem()->setVisible(false);
++            window->setColor(Qt::black);
++        }
++        const auto changed = [this, index, guard=QPointer<DisplayGpu::QuickScene>(scene.get())] {
++            if (!guard || m_stopped || index >= int(m_scenes.size()) || m_scenes[index].get() != guard) return;
++            auto &h = m_outputs.heads[index];
++            h.dirty = true;
++            requestFrame();
++        };
++        connect(scene->renderControl(), &QQuickRenderControl::renderRequested, this, changed);
++        connect(scene->renderControl(), &QQuickRenderControl::sceneChanged, this, [this,index,changed,
++                 guard=QPointer<DisplayGpu::QuickScene>(scene.get())] {
++            if (!guard || m_stopped || index >= int(m_scenes.size()) || m_scenes[index].get() != guard) return;
++            auto *item = QQuickWindowPrivate::get(guard->view())->dirtyItemList;
++            if (!item) return changed();
++            while (item) {
++                auto *data = QQuickItemPrivate::get(item);
++                if (data->dirtyAttributes != QQuickItemPrivate::Content ||
++                    !qobject_cast<QWaylandQuickItem *>(item) ||
++                    item->mapRectToScene(item->boundingRect()).toAlignedRect().intersects(m_outputs.heads[index].logical))
++                    return changed();
++                item = data->nextDirtyItem;
++            }
++        });
++    }
++    m_outputs.begin(index);
++    auto reply = std::make_shared<FrameReply>();
++    reply->head = index;
++    reply->generation = m_frameGeneration;
++    reply->job = std::make_shared<DisplayGpu::Job>();
++    auto &job = *reply->job;
++    char detail[256]{};
++    bool acquired;
++    {
++        std::lock_guard lock(DisplayGpu::queueLock(head.queueIndex));
++        acquired = m_outputContract->acquire_output(m_outputContract->platform, index, &job.frame,
++                                                    detail, sizeof(detail));
++    }
++    if (!acquired) {
++        const auto reason = QString::fromUtf8(detail).toLower();
++        if (reason.contains("no free") || reason.contains("pacing") || reason.contains("backpressure")) {
++            head.dirty = head.blocked = true;
++            return true;
++        }
++        *error = errorFrom("display scene acquisition failed", detail);
++        return false;
++    }
++    head.renderingToken = job.frame.token;
++    reply->dispatched = true;
++    reply->workStart = monotonicNs();
++    reply->logical = head.logical;
++    reply->portal = captureAccessAllowed() && m_captureCallback && !head.captured;
++    if (!m_captureSecurityRevoked) job.lut = m_colorProfile.lut;
++    job.upright = head.upright();
++    if (head.rotation) job.views.append(QVariantMap{
++        {"source",QRect(QPoint(),job.upright)}, {"target",QRect(QPoint(),head.pixels)}, {"rotation",head.rotation}});
++    emit outputFrameStarted(head.name);
++    scene->prepare(reply->job, [this,reply,receiver=scene.get()] {
++        QMetaObject::invokeMethod(receiver, [this,reply] { syncSecondary(reply); }, Qt::QueuedConnection);
++    });
++    return true;
++}
++
++void CompositorVulkanRenderer::syncSecondary(const std::shared_ptr<FrameReply> &reply)
++{
++    if (m_shutdown || m_stopped || reply->head >= int(m_scenes.size())) return;
++    auto &head = m_outputs.heads[reply->head];
++    auto *scene = m_scenes[reply->head].get();
++    if (!scene || head.renderingToken != reply->job->frame.token) return;
++    if (!reply->job->error.isEmpty()) { fail(reply->job->error); return; }
++    if (reply->generation != m_frameGeneration) {
++        scene->cancel();
++        m_outputContract->cancel_frame(m_outputContract->platform, head.renderingToken);
++        head.renderingToken = 0;
++        head.dirty = true;
++        requestFrame();
++        return;
++    }
++    reply->latchedAt = WaylandFrameLatch::now();
++    const bool eligible = !m_captureSecurityRevoked && !reply->portal;
++    scene->synchronize([this, reply, eligible](QQuickWindow *window) {
++        if (m_occlusionEnabled)
++            reply->occlusion = Occlusion::apply(window, eligible, reply->logical,
++                m_partialOcclusion && reply->logical.size() == reply->job->upright);
++    });
++    scene->render(reply->job, reply->logical, reply->portal, [this,reply,scene](QImage image) {
++        reply->portalImage = std::move(image);
++        QMetaObject::invokeMethod(scene, [this,reply] { completeFrame(reply); }, Qt::QueuedConnection);
++    });
++}
++
+ bool CompositorVulkanRenderer::renderOneFrame(QString *errorString)
+ {
+-    if (!m_active || m_paused || m_stopped || m_shutdown || m_fatal || m_rendering) return true;
+-    m_recordingHead = m_outputs.next(monotonicNs(), m_deadlinePacing);
++    if (!m_active || m_paused || m_stopped || m_shutdown || m_fatal) return true;
++    const int next = m_outputs.next(monotonicNs(), m_deadlinePacing, nullptr, m_rendering);
++    if (next > 0) return renderSecondary(next, errorString);
++    if (m_rendering) return true;
++    m_recordingHead = next;
+     if (m_outputs.empty()) {
+         if (!m_dirty || (m_nativeOutput && m_pendingNativeToken)) return true;
+     } else {
+@@ -1419,6 +1549,8 @@
+             {"intervalNs",qint64(h.deadline.intervalNs())}, {"workNs",qint64(h.deadline.budgetNs())}});
+     }
+     object["render_outputs"] = heads;
++    object["quick_scene_count"] = int(bool(m_window)) + int(std::count_if(
++        m_scenes.begin(), m_scenes.end(), [](const auto &s) { return bool(s); }));
+     object["graphics_queue_count"] = m_outputDevice ? int(m_outputDevice->count) : 0;
+     object["output_render_threads"] = m_parallel ? int(m_parallel->workers.size()) : 0;
+     object[QStringLiteral("actual_frame_available_callbacks")] = m_actualFrameCallbackCount;
+@@ -1477,9 +1609,9 @@
+ {
+     if (!m_active || m_paused || m_stopped || m_shutdown || m_fatal) return;
+     if (!m_outputs.empty()) {
+-        if (m_rendering || !m_frameTimer) return;
++        if (!m_frameTimer) return;
+         qint64 delay = 0;
+-        if (m_outputs.next(monotonicNs(), m_deadlinePacing, &delay) < 0) return;
++        if (m_outputs.next(monotonicNs(), m_deadlinePacing, &delay, m_rendering) < 0) return;
+         const int ms = int(delay / 1000000);
+         if (m_frameQueued && m_frameTimer->remainingTime() <= ms) return;
+         m_frameQueued = true;
+@@ -1505,7 +1637,8 @@
+ {
+     m_frameQueued = false;
+     QString error;
+-    if (!renderOneFrame(&error)) fail(error);
++    if (!renderOneFrame(&error)) { fail(error); return; }
++    if (!m_outputs.empty()) requestFrame();
+ }
+ 
+ void CompositorVulkanRenderer::pollCaptureTrigger()
+@@ -1523,6 +1656,10 @@
+ {
+     if (m_captureSecurityRevoked) return;
+     m_captureSecurityRevoked = true;
++    for (auto &scene : m_scenes) if (scene) {
++        scene->view()->contentItem()->setVisible(false);
++        scene->view()->setColor(Qt::black);
++    }
+     // A worker may still be recording the desktop latched before the scene
+     // was hidden. Reject that result at the existing generation checks.
+     ++m_frameGeneration;
+@@ -1572,6 +1709,7 @@
+     }
+     m_telemetryPublisher.setHeartbeatEnabled(false);
+     m_stopped = true;
++    retireScenes();
+     m_captureCanvas = {};
+     for (auto &h : m_outputs.heads) {
+         h.renderingToken = h.token = h.generation = 0;
+--- a/linux-desktop/compositor/gpu_dmabuf_server.h
++++ b/linux-desktop/compositor/gpu_dmabuf_server.h
+@@ -19,6 +19,8 @@
+     /** Drain/release imported QRhi/Vulkan resources on renderContext's thread
+      * with GUI blocked, before QRhi invalidation. Idempotent; no callbacks. */
+     void releaseGpuResources();
++    void addScene(QQuickWindow *, QRhi *, QObject *context, unsigned queueIndex);
++    void removeScene(QQuickWindow *);
+     ~GpuDmabufServer();
+     bool initialize(QString *error);
+     QJsonObject statistics() const;
+--- a/linux-desktop/compositor/gpu_dmabuf_server.cpp
++++ b/linux-desktop/compositor/gpu_dmabuf_server.cpp
+@@ -81,6 +81,12 @@
+     bool alpha;
+     uint64_t modifier;
+ };
++struct SceneBinding {
++    QRhi *rhi = nullptr;
++    QObject *context = nullptr;
++    unsigned index = 0;
++    VkQueue queue{};
++};
+ struct State : std::enable_shared_from_this<State>
+ {
+     QObject *renderContext = nullptr;
+@@ -89,12 +95,16 @@
+     QtWayland::BufferManager *manager = nullptr;
+     QPointer<QQuickWindow> window;
+     QRhi *rhi = nullptr;
++    // Scene setup and QSG sync are serialized by the GUI thread. The
++    // primary worker can independently retire a reader from an older frame.
++    QHash<QQuickWindow *, SceneBinding> scenes;
++    QMutex ownership;
+     VkPhysicalDevice physical{};
+     VkDevice device{};
+     VkQueue queue{};
+     uint32_t family = 0;
+     VkCommandPool pool{};
+-    // All client transfers run serially on the render thread and wait below.
++    // Shared image transitions use one pool under ownership, on queue zero.
+     VulkanOwnershipSubmission clientBarrier;
+     std::atomic<quint64> barrierAllocations{0}, barrierReuses{0};
+     QVector<Format> formats;
+@@ -539,11 +549,41 @@
+     QRhiTexture *wrapped = nullptr;
+     bool held = false;
+     WaylandBufferLease reference;
++    SceneBinding scene;
++    VkSemaphore sharedReady{};
++
++    bool connectQueues(QString *error) {
++        if (scene.queue == state->queue) return true;
++        VkSemaphoreCreateInfo info{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
++        if (vkCreateSemaphore(state->device, &info, nullptr, &sharedReady) != VK_SUCCESS) {
++            *error = "Could not allocate DMA-BUF scene semaphore";
++            return false;
++        }
++        // The acquire barrier runs on the original graphics queue. Sibling
++        // graphics queues only sample the image, in the same queue family.
++        VkSubmitInfo signal{VK_STRUCTURE_TYPE_SUBMIT_INFO};
++        signal.signalSemaphoreCount = 1;
++        signal.pSignalSemaphores = &sharedReady;
++        {
++            std::lock_guard lock(DisplayGpu::queueLock(0));
++            if (vkQueueSubmit(state->queue, 1, &signal, {}) != VK_SUCCESS)
++                Rendering::stalledDriver();
++        }
++        VkPipelineStageFlags stages = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
++        VkSubmitInfo wait{VK_STRUCTURE_TYPE_SUBMIT_INFO};
++        wait.waitSemaphoreCount = 1;
++        wait.pWaitSemaphores = &sharedReady;
++        wait.pWaitDstStageMask = &stages;
++        std::lock_guard lock(DisplayGpu::queueLock(scene.index));
++        if (vkQueueSubmit(scene.queue, 1, &wait, {}) != VK_SUCCESS)
++            Rendering::stalledDriver();
++        return true;
++    }
+ 
+   public:
+-    Texture(std::shared_ptr<State> s, std::shared_ptr<Buffer> b, const QWaylandBufferRef &ref)
++    Texture(std::shared_ptr<State> s, std::shared_ptr<Buffer> b, const QWaylandBufferRef &ref, SceneBinding binding)
+         : state(std::move(s)), buffer(std::move(b)),
+-          reference(holdWaylandBufferForGpu(ref, *state->waylandOwner))
++          reference(holdWaylandBufferForGpu(ref, *state->waylandOwner)), scene(binding)
+     {
+     }
+     bool initialize(QString *error, bool *pending)
+@@ -554,6 +594,7 @@
+             *pending = readiness == ProducerFenceReadiness::Pending;
+         if (readiness != ProducerFenceReadiness::Ready)
+             return false;
++        QMutexLocker lock(&state->ownership);
+         if (!state->import(*buffer, error))
+             return false;
+         if (!buffer->image->acquired &&
+@@ -562,9 +603,11 @@
+         ++buffer->image->readers;
+         held = true;
+         const auto *f = state->find(buffer->format, buffer->modifier);
+-        if (!buffer->image->texture)
+-        {
+-            auto *texture = state->rhi->newTexture(f->rhi, buffer->size, 1, {});
++        // QRhi resources are thread-affine. Replicas borrow only the native
++        // VkImage and pin its Wayland lease through their own last GPU read.
++        if (scene.rhi || !buffer->image->texture)
++        {
++            auto *texture = (scene.rhi ? scene.rhi : state->rhi)->newTexture(f->rhi, buffer->size, 1, {});
+             if (!texture->createFrom(
+                     {quint64(buffer->image->image), quint32(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)}))
+             {
+@@ -572,10 +615,13 @@
+                 *error = "QRhi native client texture wrapping failed";
+                 return false;
+             }
+-            buffer->image->texture = texture;
++            if (scene.rhi) wrapped = texture;
++            else buffer->image->texture = texture;
+             ++state->nativeTextureWraps;
+         }
+-        wrapped = buffer->image->texture;
++        if (scene.rhi) {
++            if (!connectQueues(error)) return false;
++        } else wrapped = buffer->image->texture;
+         setTexture(wrapped);
+         setOwnsTexture(false);
+         setTextureSize(buffer->size);
+@@ -585,17 +631,42 @@
+     }
+     ~Texture() override
+     {
+-        if (!held || !buffer->image || --buffer->image->readers != 0 || !state->active) return;
+-        // Keep the Wayland lease through the GPU ownership transition; after
+-        // that it schedules Qt's reference drop on the compositor thread.
+-        const auto release = [state = state, buffer = buffer, ref = std::move(reference)] {
+-            if (!buffer->image || buffer->image->readers != 0 || !state->active) return;
++        if (!held) return;
++        auto release = [state=state, buffer=buffer, ref=std::move(reference)] {
++            QMutexLocker lock(&state->ownership);
++            if (!buffer->image || --buffer->image->readers || !state->active) return;
+             QString error;
+             if (!state->transition(*buffer, false, &error)) qCritical().noquote() << error;
+         };
+-        if (state->renderContext)
++        if (!scene.context) {
++            if (state->renderContext) QMetaObject::invokeMethod(state->renderContext, release, Qt::QueuedConnection);
++            else release();
++            return;
++        }
++        // A provider can disappear on the GUI thread while its previous
++        // material is being rendered. Retire on the owning thread, outside
++        // sync. The fence covers the last sampling submit on this queue, and
++        // never holds a queue mutex or blocks the other displays while waiting.
++        QMetaObject::invokeMethod(scene.context, [scene=scene, state=state, texture=wrapped,
++                                  ready=sharedReady, release=std::move(release)] {
++            if (ready) {
++                VkFenceCreateInfo info{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
++                VkFence fence{};
++                if (vkCreateFence(state->device, &info, nullptr, &fence) != VK_SUCCESS)
++                    Rendering::stalledDriver();
++                {
++                    std::lock_guard lock(DisplayGpu::queueLock(scene.index));
++                    if (vkQueueSubmit(scene.queue, 0, nullptr, fence) != VK_SUCCESS)
++                        Rendering::stalledDriver();
++                }
++                if (vkWaitForFences(state->device, 1, &fence, VK_TRUE, 5'000'000'000ULL) != VK_SUCCESS)
++                    Rendering::stalledDriver();
++                vkDestroyFence(state->device, fence, nullptr);
++                vkDestroySemaphore(state->device, ready, nullptr);
++            }
++            delete texture;
+             QMetaObject::invokeMethod(state->renderContext, release, Qt::QueuedConnection);
+-        else release();
++        }, Qt::QueuedConnection);
+     }
+ 
+ };
+@@ -614,6 +685,16 @@
+     d->state->waylandOwner = c;
+     d->state->window = w;
+     d->state->rhi = r;
++}
++void GpuDmabufServer::addScene(QQuickWindow *window, QRhi *rhi, QObject *context, unsigned index)
++{
++    const auto *native = static_cast<const QRhiVulkanNativeHandles *>(rhi->nativeHandles());
++    Q_ASSERT(native->dev == d->state->device && native->gfxQueueFamilyIdx == d->state->family);
++    d->state->scenes.insert(window, {rhi, context, index, native->gfxQueue});
++}
++void GpuDmabufServer::removeScene(QQuickWindow *window)
++{
++    d->state->scenes.remove(window);
+ }
+ bool GpuDmabufServer::initialize(QString *error)
+ {
+@@ -750,7 +831,9 @@
+ {
+     auto b = lookup(ref.wl_buffer());
+     auto state = b ? b->state.lock() : nullptr;
+-    if (!state || !state->active || state->window != window || !b->image
++    if (!state) return false;
++    QMutexLocker lock(&state->ownership);
++    if (!state->active || state->window != window || !b->image
+         || b->image->acquired || b->image->readers || b->flags || b->fd < 0
+         || (b->format != DRM_FORMAT_XRGB8888 && !(opaque && b->format == DRM_FORMAT_ARGB8888)))
+         return false;
+@@ -770,12 +853,12 @@
+     if (pending) *pending = false;
+     auto b = lookup(ref.wl_buffer());
+     auto s = b ? b->state.lock() : nullptr;
+-    if (!s || !s->active || s->window != w)
++    if (!s || !s->active || (s->window != w && !s->scenes.contains(w)))
+     {
+         *error = "GPU client buffer belongs to an inactive renderer";
+         return nullptr;
+     }
+-    auto *t = new Texture(s, b, ref);
++    auto *t = new Texture(s, b, ref, s->scenes.value(w));
+     if (!t->initialize(error, pending))
+     {
+         if (!pending || !*pending) ++s->failures;
+@@ -788,7 +871,7 @@
+ {
+     auto b = lookup(ref.wl_buffer());
+     auto s = b ? b->state.lock() : nullptr;
+-    if (!s || !s->active || s->window != w)
++    if (!s || !s->active || (s->window != w && !s->scenes.contains(w)))
+     {
+         *error = "GPU client buffer belongs to an inactive renderer";
+         return ProducerFenceReadiness::Failed;
+@@ -802,7 +885,7 @@
+     const auto newBuffer = lookup(incoming.wl_buffer());
+     const auto oldState = oldBuffer ? oldBuffer->state.lock() : nullptr;
+     const auto newState = newBuffer ? newBuffer->state.lock() : nullptr;
+-    return oldState && oldState == newState && oldState->active && oldState->window == window;
++    return oldState && oldState == newState && oldState->active && (oldState->window == window || oldState->scenes.contains(window));
+ }
+ void GpuDmabufServer::recordProducerRetry(const QWaylandBufferRef &ref, bool scheduled)
+ {
+--- a/linux-desktop/compositor/compositor_scene.cpp
++++ b/linux-desktop/compositor/compositor_scene.cpp
+@@ -1,5 +1,7 @@
+ #include <QTimer>
+ #include "compositor_scene.h"
++#include "native_outputs.h"
++#include <QQmlComponent>
+ #include "../src/linux_adapters/wallpaper_video_item.h"
+ #include "wayland_fifo.h"
+ #include "output_layout.h"
+@@ -141,6 +143,7 @@
+     }
+ 
+     m_engine = new QQmlApplicationEngine(this);
++    m_engine->rootContext()->setContextProperty(QStringLiteral("compositorSceneReplica"), false);
+     m_engine->rootContext()->setContextProperty(QStringLiteral("compositorSceneInput"), this);
+     m_engine->rootContext()->setContextProperty(QStringLiteral("compositorInputRouter"),
+                                                 new DesktopInputRouter(m_engine));
+@@ -183,6 +186,35 @@
+         }
+     }
+     m_screenshotOverlay = new ScreenshotSelectionOverlay(m_window);
++    if (m_vulkanRenderer) {
++        m_vulkanRenderer->setSceneFactory([this,sceneUrl](QQuickWindow *view, const QRect &viewport, QString *error) {
++            if (m_shutdown || !m_engine || !m_compositor) return false;
++            // A private output supplies Qt's outputFor(window) and DPR only.
++            // Physical globals and frame callbacks still belong to NativeOutputs.
++            auto *output = NativeOutputs::createSceneOutput(m_compositor, view);
++            output->setParent(view);
++            auto *context = new QQmlContext(m_engine->rootContext(), view);
++            context->setContextProperty(QStringLiteral("compositorSceneReplica"), true);
++            context->setContextProperty(QStringLiteral("compositorSceneViewport"), viewport);
++            context->setContextProperty(QStringLiteral("compositorOutput"), output);
++            QQmlComponent component(m_engine, sceneUrl);
++            auto *object = component.beginCreate(context);
++            auto *item = qobject_cast<QQuickItem *>(object);
++            if (!item) {
++                if (object) { component.completeCreate(); delete object; }
++                *error = component.errorString();
++                return false;
++            }
++            item->setParent(view->contentItem());
++            item->setParentItem(view->contentItem());
++            component.completeCreate();
++            if (component.isError()) { *error = component.errorString(); return false; }
++            // The primary window alone receives input. Paint the same frozen
++            // screenshot and annotations without registering another grab.
++            m_screenshotOverlay->addReplica(view, viewport);
++            return true;
++        });
++    }
+     m_window->installEventFilter(this);
+     m_valid = true;
+     if (m_securityIsolated) {
+--- a/linux-desktop/compositor/screenshot_selection_overlay.h
++++ b/linux-desktop/compositor/screenshot_selection_overlay.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <QImage>
++#include <QPointer>
+ #include <QList>
+ #include <QQuickPaintedItem>
+ #include <QRectF>
+@@ -69,6 +70,7 @@
+      * @param painter Valid Qt Quick painter on the render thread.
+      * @return No value; no file or network I/O. */
+     void paint(QPainter *painter) override;
++    void addReplica(QQuickWindow *window, const QRect &viewport);
+ 
+ protected:
+     void hoverMoveEvent(QHoverEvent *event) override;
+@@ -109,6 +111,11 @@
+     ScreenshotFrozenFrame *m_frozen;
+     CaptureRequest m_capture;
+     ClipboardPublish m_publishClipboard;
++    QList<QPointer<QQuickPaintedItem>> m_replicas;
++    void update() {
++        QQuickPaintedItem::update();
++        for (auto &replica : m_replicas) if (replica) replica->update();
++    }
+     QImage m_frame;
+     QRectF m_selection;
+     QList<Annotation> m_annotations, m_undone;
+--- a/linux-desktop/compositor/screenshot_selection_overlay.cpp
++++ b/linux-desktop/compositor/screenshot_selection_overlay.cpp
+@@ -420,6 +420,33 @@
+     paintPanel(painter, tooltip, 7);
+     painter.setPen(panelText);
+     painter.drawText(tooltip, Qt::AlignCenter, label);
++}
++
++void ScreenshotSelectionOverlay::addReplica(QQuickWindow *window, const QRect &viewport)
++{
++    class OverlayView final : public QQuickPaintedItem {
++    public:
++        QPointer<ScreenshotSelectionOverlay> source;
++        explicit OverlayView(QQuickItem *parent) : QQuickPaintedItem(parent) {}
++        void paint(QPainter *painter) override {
++            if (!source || !source->isVisible()) return;
++            painter->translate(-position());
++            if (!source->m_frame.isNull()) painter->drawImage(source->boundingRect(), source->m_frame);
++            source->paint(painter);
++        }
++    };
++    auto *replica = new OverlayView(window->contentItem());
++    replica->setPosition(viewport.topLeft());
++    replica->setSize(viewport.size());
++    replica->setZ(z());
++    replica->source = this;
++    replica->setVisible(isVisible());
++    connect(this, &QQuickItem::visibleChanged, replica, [this,replica] {
++        replica->setVisible(isVisible());
++        replica->update();
++    });
++    m_replicas.removeAll(nullptr);
++    m_replicas.append(replica);
+ }
+ 
+ void ScreenshotSelectionOverlay::paint(QPainter *painter)
+--- a/linux-desktop/compositor/qml/CompositorWindowItem.qml
++++ b/linux-desktop/compositor/qml/CompositorWindowItem.qml
+@@ -6,6 +6,7 @@
+ Item {
+     id: root
+     objectName: "compositorMovingWindow"
++    readonly property bool replica: typeof compositorSceneReplica !== "undefined" && compositorSceneReplica
+     property var windowObject
+     property rect outputGeometry
+     property Item fullscreenTitleBarLayer
+@@ -47,7 +48,7 @@
+     }
+ 
+     function scheduleAuthoritativePresentation() {
+-        if (restoringGeometryBindings || presentationSyncScheduled || !windowObject)
++        if (replica || restoringGeometryBindings || presentationSyncScheduled || !windowObject)
+             return
+         if (retainedForSpaceTransition) {
+             // A correct retained translation is presentation-only. If Qt's
+@@ -124,7 +125,7 @@
+     }
+ 
+     function scheduleInteractiveGeometrySync() {
+-        if (!geometrySyncReady || restoringGeometryBindings || geometrySyncScheduled
++        if (replica || !geometrySyncReady || restoringGeometryBindings || geometrySyncScheduled
+                 || !windowObject || retainedForAnimation || retainedForSpaceTransition || windowObject.minimized
+                 || windowObject.maximized || windowObject.fullscreen || !windowObject.visibleOnCurrentSpace
+                 || !windowObject.interactiveGeometryAllowed)
+@@ -135,7 +136,7 @@
+ 
+     function syncInteractiveGeometry() {
+         geometrySyncScheduled = false
+-        if (!geometrySyncReady || restoringGeometryBindings || !windowObject
++        if (replica || !geometrySyncReady || restoringGeometryBindings || !windowObject
+                 || retainedForAnimation || retainedForSpaceTransition || windowObject.minimized
+                 || windowObject.maximized || windowObject.fullscreen || !windowObject.visibleOnCurrentSpace)
+             return
+@@ -227,7 +228,7 @@
+              : false
+     // Transition-retained visibility is presentation-only. Do not feed each
+     // retained frame through the normal focus-transfer visibility hook.
+-    onVisibleChanged: if (windowObject && !root.retainedForSpaceTransition)
++    onVisibleChanged: if (!replica && windowObject && !root.retainedForSpaceTransition)
+                           compositorRegistry.notifySurfaceVisibility(windowObject, root.visible)
+     onRetainedForAnimationChanged: root.scheduleAuthoritativePresentation()
+     onRetainedForSpaceTransitionChanged: root.scheduleAuthoritativePresentation()
+@@ -238,7 +239,7 @@
+     onYChanged: { root.scheduleInteractiveGeometrySync(); root.scheduleAuthoritativePresentation() }
+     onWidthChanged: { root.scheduleInteractiveGeometrySync(); root.scheduleAuthoritativePresentation() }
+     onHeightChanged: { root.scheduleInteractiveGeometrySync(); root.scheduleAuthoritativePresentation() }
+-    Component.onCompleted: initializationTimer.start()
++    Component.onCompleted: if (!replica) initializationTimer.start()
+     // Desktop is the bottom layer, normal windows retain their independent
+     // stacking order, and panels are above normal windows.  Activation does
+     // not renumber normal windows.
+@@ -331,12 +332,26 @@
+         id: surfaceItem
+         anchors.fill: parent
+         anchors.topMargin: root.titleBarHeight
+-        shellSurface: windowObject ? windowObject.xdgSurface : null
+-        inputEventsEnabled: root.interactive
++        // A secondary scene needs a view, never another XDG integration,
++        // primary view, focus handler or registry geometry writer.
++        shellSurface: !root.replica && windowObject ? windowObject.xdgSurface : null
++        Binding on surface {
++            when: root.replica
++            value: root.replica && root.windowObject ? root.windowObject.surfaceObject : null
++            restoreMode: Binding.RestoreNone
++        }
++        // Keep the view for children that can extend past the parent. Skip
++        // importing an off-screen toplevel unless a transition samples it.
++        paintEnabled: !root.replica || root.retainedForAnimation || root.retainedForSpaceTransition
++            || (root.x < compositorSceneViewport.x + compositorSceneViewport.width
++                && root.y < compositorSceneViewport.y + compositorSceneViewport.height
++                && root.x + root.width > compositorSceneViewport.x
++                && root.y + root.height > compositorSceneViewport.y)
++        inputEventsEnabled: !root.replica && root.interactive
+         focusOnClick: false
+         inputMask: windowObject ? windowObject.panelInputMask : []
+         bufferLocked: root.retainedForAnimation
+-        autoCreatePopupItems: true
++        autoCreatePopupItems: !root.replica
+         staysOnTop: windowObject && windowObject.shellRole === "panel"
+         panelSurface: windowObject && windowObject.shellRole === "panel"
+         // Zero opacity keeps edge hover input. Shell wakes the panel before
+@@ -346,13 +361,16 @@
+         // CompositorSurfaceItem revokes its competing mode/ACK writers; the
+         // authoritative pass remains a fallback for other presentation writes.
+         moveItem: root
+-        onSurfaceChanged: if (surface) setPrimary()
++        onSurfaceChanged: if (surface) {
++            if (!root.replica) setPrimary()
++            else Qt.callLater(mirrorPopups)
++        }
+         // Panel keyboard focus is requested explicitly by configureWindow's
+         // takesFocus policy when a menu or other keyboard UI opens.
+-        onPrimaryPress: if (windowObject && windowObject.shellRole !== "panel")
++        onPrimaryPress: if (!root.replica && windowObject && windowObject.shellRole !== "panel")
+                             compositorRegistry.activateWindowObject(windowObject)
+-        onPointerInteractionEnded: if (windowObject) windowObject.interactiveGeometryAllowed = false
+-        Component.onCompleted: if (windowObject) compositorRegistry.registerSurfaceItem(windowObject, surfaceItem)
+-        Component.onDestruction: if (windowObject && compositorRegistry) compositorRegistry.unregisterSurfaceItem(windowObject, surfaceItem)
++        onPointerInteractionEnded: if (!root.replica && windowObject) windowObject.interactiveGeometryAllowed = false
++        Component.onCompleted: if (!root.replica && windowObject) compositorRegistry.registerSurfaceItem(windowObject, surfaceItem)
++        Component.onDestruction: if (!root.replica && windowObject && compositorRegistry) compositorRegistry.unregisterSurfaceItem(windowObject, surfaceItem)
+     }
+ }
+--- a/linux-desktop/compositor/compositor_surface_item.h
++++ b/linux-desktop/compositor/compositor_surface_item.h
+@@ -28,6 +28,7 @@
+     explicit CompositorSurfaceItem(QQuickItem *parent = nullptr);
+ #ifdef MACOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
+     ~CompositorSurfaceItem() override;
++    Q_INVOKABLE void mirrorPopups();
+     Q_INVOKABLE void handleSubsurfaceAdded(QWaylandSurface *surface);
+     QSGTextureProvider *textureProvider() const override;
+ #endif
+--- a/linux-desktop/compositor/compositor_surface_item.cpp
++++ b/linux-desktop/compositor/compositor_surface_item.cpp
+@@ -333,6 +333,45 @@
+     }
+ };
+ CompositorSurfaceItem::~CompositorSurfaceItem() { delete m_gpuProvider; }
++void CompositorSurfaceItem::mirrorPopups()
++{
++    // Popup positioning and input stay with the one XDG integration. Mirror
++    // its children, including nested popups. Subsurfaces use Qt's own handler.
++    auto *primary = surface() ? surface()->primaryView() : nullptr;
++    auto *owner = primary ? qobject_cast<CompositorSurfaceItem *>(primary->renderObject()) : nullptr;
++    if (!owner || owner == this) return;
++    const auto refresh = [this, source=QPointer<CompositorSurfaceItem>(owner)] {
++        if (!source || surface() != source->surface()) return;
++        for (auto *item : source->childItems()) {
++            auto *popup = qobject_cast<CompositorSurfaceItem *>(item);
++            if (!popup || !popup->shellSurface() || !popup->surface()) continue;
++            bool found = false;
++            for (auto *existing : childItems()) {
++                auto *child = qobject_cast<CompositorSurfaceItem *>(existing);
++                if (child && child->surface() == popup->surface()) { found = true; break; }
++            }
++            if (found) continue;
++            auto *copy = new CompositorSurfaceItem(this);
++            copy->setInputEventsEnabled(false);
++            copy->setSurface(popup->surface());
++            const auto place = [copy,popup] {
++                copy->setPosition(popup->position());
++                copy->setSize(popup->size());
++                copy->setZ(popup->z());
++                copy->setVisible(popup->isVisible());
++            };
++            place();
++            for (auto signal : {&QQuickItem::xChanged, &QQuickItem::yChanged,
++                                &QQuickItem::widthChanged, &QQuickItem::heightChanged,
++                                &QQuickItem::zChanged, &QQuickItem::visibleChanged})
++                connect(popup, signal, copy, place);
++            connect(popup, &QObject::destroyed, copy, &QObject::deleteLater);
++            copy->mirrorPopups();
++        }
++    };
++    connect(owner, &QQuickItem::childrenChanged, this, refresh, Qt::QueuedConnection);
++    refresh();
++}
+ void CompositorSurfaceItem::handleSubsurfaceAdded(QWaylandSurface *surface)
+ {
+     auto *child = new CompositorSurfaceItem(this);
+@@ -389,6 +428,7 @@
+     if (!ref.hasContent() || !isPaintEnabled() || !surface())
+     {
+         delete old;
++        if (m_gpuProvider && m_gpuProvider->current) m_gpuProvider->set(nullptr, {});
+         return nullptr;
+     }
+     auto *probe = DirectScanout::current;

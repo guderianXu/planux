@@ -3,6 +3,7 @@
 /vm/vendor/
 /vm/out/
 /distro/src/planux-cmd
+/distro/src/planux-bench
 /distro/src/sh
 /distro/src/init
 /distro/src/planux-powerd

@@ -1,0 +1,63 @@
+#!/bin/dash
+set -eu
+
+. /usr/libexec/planux-renderers
+requested=${PLANUX_RENDERER_REQUESTED:-software}
+compositor=${1:-${WLR_RENDERER:-pixman}}
+reason=${PLANUX_RENDERER_REASON:-selected-software}
+runtime=${XDG_RUNTIME_DIR:?}
+status="$runtime/renderer.status"
+ready="$runtime/shell-ready"
+umask 077
+
+publish()
+{
+    printf 'requested=%s\ncompositor=%s\nshell=%s\nreason=%s\n' \
+        "$requested" "$compositor" "$1" "$reason" > "$status"
+}
+
+# Sway must never be restarted after this point, even if Qt needs a retry.
+if [ "$#" -eq 0 ]; then : > "$runtime/.renderer-shell-started"; fi
+case "$compositor" in
+    vulkan) backends='vulkan opengl' ;;
+    gles2|gl) backends=opengl ;;
+    *) backends= ;;
+esac
+
+rm -f "$ready"
+for backend in $backends; do
+    unset QT_QUICK_BACKEND MACOS_SHELL_RENDER_MODE
+    export QSG_RHI_BACKEND="$backend" PLANUX_SHELL_READY="$ready"
+    if [ "$backend" = vulkan ]; then
+        # Plaos selects a hardware device and validates each window's UUID.
+        export MACOS_SHELL_RENDER_MODE=vulkan
+    fi
+    publish "starting-$backend"
+    macos-desktop-shell --preview &
+    shell_pid=$!
+    trap 'stop_renderer "$shell_pid"; exit 1' HUP INT TERM
+
+    attempts=0
+    while [ "$attempts" -lt 40 ]; do
+        if [ -s "$ready" ] && IFS= read -r pid < "$ready" && [ "$pid" = "$shell_pid" ]; then
+            publish "$backend"
+            result=0
+            wait "$shell_pid" || result=$?
+            exit "$result"
+        fi
+        kill -0 "$shell_pid" 2>/dev/null || break
+        attempts=$((attempts + 1))
+        sleep 0.25
+    done
+
+    stop_renderer "$shell_pid"
+    trap - HUP INT TERM
+    reason="qt-$backend-startup-failed"
+    echo "Planux: Qt $backend startup failed, trying next renderer" >&2
+    rm -f "$ready"
+done
+
+unset QSG_RHI_BACKEND PLANUX_SHELL_READY
+export QT_QUICK_BACKEND=software MACOS_SHELL_RENDER_MODE=software
+publish software
+exec macos-desktop-shell --preview

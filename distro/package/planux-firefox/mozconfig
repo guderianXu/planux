@@ -1,0 +1,30 @@
+# Firefox ESR desktop build using the selected Planux sysroot.
+mk_add_options MOZ_OBJDIR="$MOZ_OBJDIR"
+export CC="$PLANUX_FIREFOX_LLVM_DIR/bin/clang --target=$PLANUX_FIREFOX_TARGET --sysroot=$PLANUX_FIREFOX_SYSROOT --gcc-install-dir=$PLANUX_FIREFOX_GCC_INSTALL_DIR"
+export CXX="$PLANUX_FIREFOX_LLVM_DIR/bin/clang++ --target=$PLANUX_FIREFOX_TARGET --sysroot=$PLANUX_FIREFOX_SYSROOT --gcc-install-dir=$PLANUX_FIREFOX_GCC_INSTALL_DIR"
+export HOST_CC="$PLANUX_FIREFOX_LLVM_DIR/bin/clang"
+export HOST_CXX="$PLANUX_FIREFOX_LLVM_DIR/bin/clang++"
+
+ac_add_options --enable-application=browser
+ac_add_options --enable-default-toolkit=cairo-gtk3-wayland
+ac_add_options --host=x86_64-pc-linux-gnu
+ac_add_options --target="$PLANUX_FIREFOX_RUST_TARGET"
+ac_add_options --prefix=/usr
+ac_add_options --enable-linker=lld
+ac_add_options --with-libclang-path="$PLANUX_FIREFOX_LLVM_DIR/lib"
+ac_add_options --with-wasi-sysroot="$MOZ_OBJDIR/../planux-wasi/share/wasi-sysroot"
+ac_add_options --enable-official-branding
+ac_add_options --enable-release
+ac_add_options --enable-optimize
+ac_add_options --enable-audio-backends=alsa
+ac_add_options --enable-ffmpeg
+ac_add_options --with-system-ffi
+ac_add_options --with-system-icu
+ac_add_options --with-system-zlib
+
+ac_add_options --disable-bootstrap
+ac_add_options --disable-crashreporter
+ac_add_options --disable-jemalloc
+ac_add_options --disable-debug-symbols
+ac_add_options --disable-tests
+ac_add_options --disable-updater

@@ -1,0 +1,1032 @@
+--- a/linux-desktop/rendering/vulkan_output_contract.h
++++ b/linux-desktop/rendering/vulkan_output_contract.h
+@@ -97,6 +97,12 @@
+     // leaves the submission untouched. No callbacks run synchronously.
+     // GPU storage must still wait for ownership retirement before reuse.
+     bool (*drop_unqueued_frame)(void *platform, uint64_t token, uint64_t generation) = nullptr;
++    // Optional tail, negotiated before configure_instance on every generation.
++    // Zero selects the original single-target API. Tokens route all subsequent
++    // operations, including cancellation, independently of acquisition order.
++    bool (*select_outputs)(void *platform, uint32_t count) = nullptr;
++    bool (*acquire_output)(void *platform, uint32_t index, MacosVulkanOutputFrame *,
++                           char *error, size_t error_size) = nullptr;
+ };
+ #else
+ typedef struct MacosVulkanOutputV1 MacosVulkanOutputV1;
+--- a/linux-desktop/native-session/drm_output.h
++++ b/linux-desktop/native-session/drm_output.h
+@@ -68,7 +68,7 @@
+                     uint32_t offset, uint64_t modifier);
+     void unshareFrame(uint32_t source, bool usable);
+     bool paintLock(int dots, const QString &message, bool verify);
+-    bool canQueueFrame() const { return !m_changing && !m_planuxLocked && !m_scanoutSealed && !m_paused && !m_quiescing && m_modeSet && m_pendingBuffer < 0 && !m_externalPending; }
++    bool canQueueFrame() const { return !m_localRendering && !m_changing && !m_planuxLocked && !m_scanoutSealed && !m_paused && !m_quiescing && m_modeSet && m_pendingBuffer < 0 && !m_externalPending; }
+     quint64 queuedFrames() const { return m_queuedFrames; }
+     quint64 copiedBytes() const { return m_copiedBytes; }
+     quint64 cursorUploads() const { return m_cursorUploads; }
+@@ -117,7 +117,13 @@
+      * failure, returns false and may set error. This does not confirm output
+      * coverage, disable other planes or establish secure session lock. */
+     bool restoreSafeFramebuffer(QString *error = nullptr);
+-    bool externalFramePending() const { return m_externalPending; }
++    bool externalFramePending() const { return m_externalPending || (m_localRendering && !m_pendingHeads.isEmpty()); }
++    int outputCount() const { return 1 + m_peers.size(); }
++    DrmOutput *outputAt(int index) { return index == 0 ? this : m_peers.value(index - 1, nullptr); }
++    QSize modeSize() const { return QSize(m_mode.hdisplay, m_mode.vdisplay); }
++    bool supportsLocalModifier(uint32_t format, uint64_t modifier) const;
++    bool queueLocalFramebuffer(int index, uint32_t fb, quint64 token, QString *error);
++    void setLocalRendering(bool local) { m_localRendering = local; }
+     bool supportsFormatModifier(uint32_t format, uint64_t modifier) const;
+     /** Permanently close ordinary scanout admission for this QPA output.
+      * Invoke on its GUI thread before starting the device-side blackout.
+@@ -174,6 +180,7 @@
+     QSet<uint32_t> m_pool;
+     DrmOutput *m_pacer = nullptr;
+     bool m_pacerDone = false;
++    bool m_localRendering = false;
+     bool m_transientFlipFailure = false;
+     bool queueHead(DrmOutput *, uint32_t, QString *);
+     bool queueIndependent(uint32_t, quint64, QString *);
+--- a/linux-desktop/native-session/drm_output.cpp
++++ b/linux-desktop/native-session/drm_output.cpp
+@@ -46,6 +46,7 @@
+     uint64_t token;
+     quint64 generation;
+     DrmOutput *head = nullptr;
++    bool local = false;
+ };
+ DrmFlipCookieSequence flipCookies;
+ QHash<quintptr, FlipSubmission> liveFlips;
+@@ -559,6 +560,12 @@
+         return false;
+     for (auto *head : m_peers)
+         if (!head->supportsFormatModifier(format, modifier)) return false;
++    return supportsLocalModifier(format, modifier);
++}
++
++bool DrmOutput::supportsLocalModifier(uint32_t format, uint64_t modifier) const
++{
++    if (m_device.fd < 0 || !m_connector) return false;
+     if (m_route.connector && drmSetClientCap(m_device.fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1))
+         return false;
+     drmModePlaneResPtr planes = drmModeGetPlaneResources(m_device.fd);
+@@ -569,6 +576,10 @@
+         drmModePlanePtr plane = drmModeGetPlane(m_device.fd, planes->planes[i]);
+         if (!plane)
+             continue;
++        if (m_route.connector && !(plane->possible_crtcs & (1u << m_route.pipe.index))) {
++            drmModeFreePlane(plane);
++            continue;
++        }
+         // Legacy page-flip uses the CRTC's primary plane; if the driver exposes
+         // IN_FORMATS, accept only a modifier explicitly listed for this format.
+         // AddFB2WithModifiers remains the final kernel validation.
+@@ -804,6 +815,36 @@
+     return true;
+ }
+ 
++bool DrmOutput::queueLocalFramebuffer(int index, uint32_t fb, quint64 token, QString *error)
++{
++    m_transientFlipFailure = false;
++    auto *head = outputAt(index);
++    if (!m_localRendering || !head || !fb || !token || QThread::currentThread() != thread()
++        || m_changing || m_planuxLocked || m_scanoutSealed || m_paused || m_quiescing
++        || !head->m_modeSet || head->m_paused || head->m_submitted || head->m_scanning == fb
++        || !head->hasCurrentDevice() || head->m_eventFd < 0) {
++        if (error) *error = QStringLiteral("invalid or occupied per-output scanout");
++        return false;
++    }
++    // The local image has exactly the mode extent. The original safe modeset
++    // already selected (0,0), including on a GPU other than the render GPU.
++    const auto cookie = flipCookies.allocate();
++    const int fd = head->m_eventFd;
++    if (!cookie || drmModePageFlip(fd, head->m_crtc, fb, DRM_MODE_PAGE_FLIP_EVENT,
++                                   reinterpret_cast<void *>(cookie))) {
++        const int reason = errno;
++        m_transientFlipFailure = cookie && (reason == EBUSY || reason == EAGAIN || reason == EINTR);
++        if (error) *error = QStringLiteral("page flip on %1 failed: %2").arg(
++            head->m_route.name, QString::fromLocal8Bit(strerror(reason)));
++        return false;
++    }
++    head->m_submitted = fb;
++    m_pendingHeads.insert(cookie, fd);
++    liveFlips.insert(cookie, {this, fd, -1, true, token, m_flipGeneration, head, true});
++    ++m_queuedFrames;
++    return true;
++}
++
+ void DrmOutput::resetHeads()
+ {
+     m_pacer = nullptr;
+@@ -934,7 +975,10 @@
+     if (!output || output->m_flipGeneration != completed.generation
+         || !output->m_pendingHeads.remove(cookie)) return;
+     liveFlips.remove(cookie);
+-    if (completed.head) {
++    if (completed.local) {
++        completed.head->m_scanning = std::exchange(completed.head->m_submitted, 0u);
++        ++completed.head->m_headFrames;
++    } else if (completed.head) {
+         if (!output->completeHead(completed.head)) return;
+         completed.token = output->m_externalToken;
+         if (completed.head != output->m_pacer) sequence = sec = usec = 0;
+@@ -964,14 +1008,15 @@
+     const bool haveDispatch = clock_gettime(CLOCK_MONOTONIC, &dispatch) == 0;
+     const uint64_t dispatchNs = haveDispatch
+         ? uint64_t(dispatch.tv_sec) * 1000000000ull + uint64_t(dispatch.tv_nsec) : 0;
+-    if (fd != output->m_eventFd && output->m_eventFd >= 0) {
++    const auto *clock = completed.local ? completed.head : output.data();
++    if (fd != clock->m_eventFd && clock->m_eventFd >= 0) {
+         // A follower can finish last on a different clock and sequence.
+         sequence = sec = usec = 0;
+     }
+     const MacosVulkanPresentationTiming timing{sequence, sec, usec,
+-        output->m_timestampMonotonic && (sec || usec) ? MACOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC : 0u,
++        clock->m_timestampMonotonic && (sec || usec) ? MACOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC : 0u,
+         dispatchNs};
+-    if (output->m_timestampMonotonic && haveDispatch) {
++    if (clock->m_timestampMonotonic && haveDispatch) {
+         const uint64_t eventNs = uint64_t(sec) * 1000000000ull + uint64_t(usec) * 1000ull;
+         output->m_kmsToCallbackTiming.add(usec < 1000000u && eventNs > 0 && eventNs <= dispatchNs
+             ? qint64(dispatchNs - eventNs) : -1);
+@@ -1141,6 +1186,7 @@
+         if (deviceUsable) peer->pause();
+         else peer->forcePause();
+     }
++    m_localRendering = false;
+     m_pool.clear();
+     m_imports.clear();
+     m_eventFd = -1;
+--- a/linux-desktop/native-session/platform_integration.cpp
++++ b/linux-desktop/native-session/platform_integration.cpp
+@@ -623,7 +623,9 @@
+ bool MacosLinuxIntegration::queueVulkanFramebuffer(uint32_t fb, uint64_t token, QString *error)
+ {
+     if (!m_output) return false;
+-    if (m_output->queueExternalFramebuffer(fb, token, error)) return true;
++    const auto slot = int(token >> 56);
++    if (slot ? m_output->queueLocalFramebuffer(slot - 1, fb, token, error)
++             : m_output->queueExternalFramebuffer(fb, token, error)) return true;
+     // Unplug may beat udev and invalidate an in-flight modeset. Pause and
+     // advance the allocator generation before the failed submission unwinds.
+     // Never acknowledge it as a presented frame.
+--- a/linux-desktop/native-session/vulkan_output_platform.cpp
++++ b/linux-desktop/native-session/vulkan_output_platform.cpp
+@@ -107,6 +107,26 @@
+         destroyOwnershipPool();
+     }
+ 
++    bool selectOutputs(uint32_t count)
++    {
++        auto *group = m_integration ? m_integration->scanoutGroup() : nullptr;
++        if (!group || m_configured || count > 64 || (count && int(count) != group->outputCount()))
++            return false;
++        m_localCount = count;
++        m_localHead = count ? group : nullptr;
++        m_slot = count ? 1 : 0;
++        group->setLocalRendering(count != 0);
++        return true;
++    }
++    VulkanOutputAllocator *at(uint32_t index) {
++        return index == 0 ? this : index <= m_others.size() ? m_others[index - 1].get() : nullptr;
++    }
++    VulkanOutputAllocator *owner(uint64_t token) {
++        const auto slot = uint32_t(token >> 56);
++        auto *item = slot ? at(slot - 1) : this;
++        return item && slot == item->m_slot ? item : nullptr;
++    }
++
+     uint32_t configure(VkInstance instance, VkPhysicalDevice physical, VkDevice device,
+                        VkQueue queue, uint32_t family, char *error, size_t errorSize)
+     {
+@@ -143,6 +163,23 @@
+             m_queue = VK_NULL_HANDLE;
+             return 0;
+         }
++        // Each output owns a GBM pool, command pool, fence waiter and front.
++        // Only the parent controls the common device and session lifecycle.
++        for (uint32_t i = 1; i < m_localCount; ++i) {
++            auto child = std::make_unique<VulkanOutputAllocator>(m_integration);
++            child->m_localHead = m_localHead->outputAt(i);
++            child->m_slot = i + 1;
++            child->m_token = m_sequences[i];
++            child->m_generation = m_generation - 1;
++            child->m_deviceOperations.restoreFramebuffer = {};
++            child->m_callbacks = childCallbacks();
++            if (!child->m_localHead || !child->configure(instance, physical, device, queue, family, error, errorSize)) {
++                destroyPool(true);
++                destroyOwnershipPool();
++                return 0;
++            }
++            m_others.push_back(std::move(child));
++        }
+         m_configured = true;
+         return 1;
+     }
+@@ -152,14 +189,14 @@
+         if (m_paused || m_failed || m_detaching) { setError(error, errorSize, "Vulkan output is paused or unavailable"); return false; }
+         if (m_pendingToken) { setError(error, errorSize, "Vulkan output pacing: KMS page flip is pending"); return false; }
+         if (!m_configured || !out) { setError(error, errorSize, "Vulkan output is not configured"); return false; }
+-        if (m_token == std::numeric_limits<uint64_t>::max()) {
++        if (m_token >= ((uint64_t(1) << 56) - 1)) {
+             setError(error, errorSize, "Vulkan frame identity exhausted; restart the output");
+             return false;
+         }
+         for (auto &frame : m_frames) {
+             // A dropped submission can still be borrowed by the fence waiter.
+             if (m_waitingToken && frame.publicFrame.token == m_waitingToken) continue;
+-            if (m_integration && m_integration->scanoutGroup()
++            if (!m_localHead && m_integration && m_integration->scanoutGroup()
+                 && m_integration->scanoutGroup()->scanoutBusy(frame.fb)) continue;
+             if (!frame.acquired && !frame.pending && !frame.front) {
+                 const auto acquireStatus = m_deviceOperations.pollOwnership(m_device, frame.acquireOwnership);
+@@ -183,7 +220,7 @@
+                 frame.droppedBeforeKms = false;
+                 frame.acquired = true;
+                 // Storage is recycled; submission identity must never be.
+-                frame.publicFrame.token = ++m_token;
++                frame.publicFrame.token = (uint64_t(m_slot) << 56) | ++m_token;
+                 frame.publicFrame.generation = m_generation;
+                 frame.knownExternalLayout = VK_IMAGE_LAYOUT_GENERAL;
+                 frame.publicFrame.initial_layout = frame.knownExternalLayout;
+@@ -313,6 +350,7 @@
+     {
+         if (m_detaching) return;
+         m_detaching = true;
++        for (auto &other : m_others) other->freezeForScanoutBlackout();
+         m_configured = false;
+         m_pendingToken = 0;
+         ++m_generation;
+@@ -337,6 +375,7 @@
+                 // KMS/GBM own independent references to the backing dma-buf.
+                 // Keep those until safe restore, but release every Vulkan
+                 // reference before the renderer is allowed to destroy VkDevice.
++                retireOthers(false);
+                 destroyImportedImages();
+                 destroyOwnershipPool();
+                 m_device = VK_NULL_HANDLE;
+@@ -359,12 +398,34 @@
+         m_detaching = false;
+         if (callbacks.detached) callbacks.detached(callbacks.opaque);
+     }
+-    void callbacks(MacosVulkanOutputCallbacks callbacks) { m_callbacks = callbacks; }
++    MacosVulkanOutputCallbacks childCallbacks() const {
++        MacosVulkanOutputCallbacks cb{};
++        cb.frame_available = m_callbacks.frame_available;
++        cb.frame_presented = m_callbacks.frame_presented;
++        cb.fatal = m_callbacks.fatal;
++        cb.opaque = m_callbacks.opaque;
++        return cb;
++    }
++    void callbacks(MacosVulkanOutputCallbacks callbacks) {
++        m_callbacks = callbacks;
++        for (auto &other : m_others) other->m_callbacks = childCallbacks();
++    }
++    void retireOthers(bool usable) {
++        for (auto &other : m_others) {
++            m_sequences[other->m_slot - 1] = other->m_token;
++            other->m_callbacks = {};
++            other->m_configured = false;
++            other->destroyPool(usable);
++            other->destroyOwnershipPool();
++        }
++        m_others.clear();
++    }
+     /** Revoke normal Vulkan submission before the worker starts its modeset.
+      * The GUI thread owns this transition. No framebuffer is replaced here. */
+     void freezeForScanoutBlackout()
+     {
+         if (m_scanoutFrozen) return;
++        for (auto &other : m_others) other->freezeForScanoutBlackout();
+         m_scanoutFrozen = true;
+         m_configured = false;
+         m_pendingToken = 0;
+@@ -382,6 +443,7 @@
+             return;
+         m_paused = true;
+         m_pausing = true;
++        for (auto &other : m_others) other->freezeForScanoutBlackout();
+         m_configured = false;
+         const uint64_t generation = ++m_generation;
+         m_pendingToken = 0;
+@@ -521,7 +583,9 @@
+                 const auto token = frame.publicFrame.token;
+                 const auto weak = std::weak_ptr<const char>(m_lifetime);
+                 const auto generation = m_generation;
+-                const bool queued = m_deviceOperations.queueFramebuffer(frame.fb, token, &error);
++                // Recovery may retire this allocator synchronously inside the handoff.
++                const auto queue = m_deviceOperations.queueFramebuffer;
++                const bool queued = queue(frame.fb, token, &error);
+                 if (weak.expired()) return;
+                 if (generation != m_generation || !m_configured || m_paused || m_detaching) return;
+                 if (!queued) { m_completionTimer.stop(); fatal(error); return; }
+@@ -558,12 +622,12 @@
+             return false;
+         }
+         ++m_generation;
+-        const QSize size = m_integration->scanoutGroup()->storageSize();
++        const QSize size = m_localHead ? m_localHead->modeSize() : m_integration->scanoutGroup()->storageSize();
+         const int fd = m_integration->vulkanRenderFd();
+         if (size.isEmpty() || fd < 0) { setError(error, errorSize, "scanout output or render fd unavailable"); return false; }
+         // FB/GEM IDs belong to an open DRM file, not to a numeric fd. Keep one
+         // owned reference to that exact file until this pool is released.
+-        const int scanoutFd = m_integration->vulkanScanoutFd();
++        const int scanoutFd = m_localHead ? m_localHead->deviceFd() : m_integration->vulkanScanoutFd();
+         if (scanoutFd < 0 || (m_scanoutFd = fcntl(scanoutFd, F_DUPFD_CLOEXEC, 0)) < 0) {
+             setError(error, errorSize, "could not retain Vulkan scanout file ownership");
+             return false;
+@@ -572,7 +636,7 @@
+         if (!m_gbm) { setError(error, errorSize, "gbm_create_device(render node) failed"); return false; }
+         uint64_t modifier = 0;
+         if (!selectModifier(size, &modifier, error, errorSize)) return false;
+-        const unsigned target = m_integration->scanoutGroup()->poolTarget();
++        const unsigned target = m_localHead ? 2u : m_integration->scanoutGroup()->poolTarget();
+         for (unsigned i = 0; i < target; ++i) {
+             gbm_bo *bo = gbm_bo_create_with_modifiers2(m_gbm, uint32_t(size.width()), uint32_t(size.height()), DRM_FORMAT_XRGB8888, &modifier, 1, GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING);
+             if (!bo) continue;
+@@ -581,6 +645,10 @@
+         }
+         if (m_frames.size() < 2) { setError(error, errorSize, "no two scanout/rendering GBM modifier images could be imported"); destroyPool(true); return false; }
+         return true;
++    }
++    bool supportsModifier(uint32_t format, uint64_t modifier) const {
++        return m_localHead ? m_localHead->supportsLocalModifier(format, modifier)
++                           : m_integration->supportsVulkanFormatModifier(format, modifier);
+     }
+     bool selectModifier(const QSize &size, uint64_t *modifier, char *error, size_t errorSize)
+     {
+@@ -600,14 +668,14 @@
+         if (m_integration->scanoutGroup()->crossGpu()) {
+             for (const auto &candidate : candidates) {
+                 if (candidate.modifier == DRM_FORMAT_MOD_LINEAR &&
+-                    m_integration->supportsVulkanFormatModifier(DRM_FORMAT_XRGB8888, candidate.modifier)) {
++                    supportsModifier(DRM_FORMAT_XRGB8888, candidate.modifier)) {
+                     *modifier = candidate.modifier;
+                     return true;
+                 }
+             }
+         }
+         for (const VulkanDmaBufModifier &candidate : candidates) {
+-            if (m_integration->supportsVulkanFormatModifier(
++            if (supportsModifier(
+                     DRM_FORMAT_XRGB8888, candidate.modifier)) {
+                 *modifier = candidate.modifier;
+                 return true;
+@@ -630,7 +698,7 @@
+             setError(error, errorSize, importError.toUtf8().constData());
+             return false;
+         }
+-        if (!m_integration->supportsVulkanFormatModifier(
++        if (!supportsModifier(
+                 imported.fourcc, imported.modifier)) {
+             setError(error, errorSize,
+                      "selected GBM modifier is not advertised by the KMS output");
+@@ -659,7 +727,7 @@
+             destroyVulkanDmaBufImport(&imported);
+             return false;
+         }
+-        if (!m_integration->scanoutGroup()->shareFrame(fb, imported.dmaFd, imported.fourcc,
++        if (!m_localHead && !m_integration->scanoutGroup()->shareFrame(fb, imported.dmaFd, imported.fourcc,
+                                                         pitches[0], offsets[0], modifiers[0])) {
+             drmModeRmFB(scanoutFd, fb);
+             drmCloseBufferHandle(scanoutFd, handles[0]);
+@@ -681,7 +749,7 @@
+         imported.memory = VK_NULL_HANDLE;
+         imported.image = VK_NULL_HANDLE;
+         frame.publicFrame.token = 0;
+-        frame.publicFrame.storage_id = m_frames.size() + 1;
++        frame.publicFrame.storage_id = (uint64_t(m_slot) << 56) | (m_frames.size() + 1);
+         frame.publicFrame.generation = m_generation;
+         frame.publicFrame.drm_modifier = imported.modifier;
+         frame.publicFrame.drm_fourcc = imported.fourcc;
+@@ -724,12 +792,13 @@
+     }
+     void destroyPool(bool deviceUsable = true)
+     {
++        retireOthers(deviceUsable && !m_deviceRevoked);
+         drainOwnership();
+         deviceUsable = deviceUsable && !m_deviceRevoked;
+         destroyImportedImages();
+         const int scanoutFd = m_scanoutFd;
+         for (auto &frame : m_frames) {
+-            if (frame.fb && m_integration && m_integration->scanoutGroup())
++            if (!m_localHead && frame.fb && m_integration && m_integration->scanoutGroup())
+                 m_integration->scanoutGroup()->unshareFrame(frame.fb, deviceUsable);
+             if (deviceUsable && frame.fb && scanoutFd >= 0)
+                 m_deviceOperations.removeFramebuffer(scanoutFd, frame.fb);
+@@ -755,6 +824,10 @@
+     QTimer m_completionTimer;
+     QThreadPool m_fencePool;
+     uint64_t m_waitingToken = 0;
++    uint32_t m_localCount = 0, m_slot = 0;
++    uint64_t m_sequences[64]{};
++    DrmOutput *m_localHead = nullptr;
++    std::vector<std::unique_ptr<VulkanOutputAllocator>> m_others;
+     uint64_t m_kmsQueuedToken = 0;
+     bool m_scanoutFrozen = false;
+     std::shared_ptr<const char> m_lifetime = std::make_shared<const char>(0);
+@@ -779,9 +852,17 @@
+           return static_cast<MacosLinuxIntegration *>(platform)->controlledLogindSessionPath();
+       }}
+ {
+-    m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, MacosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const MacosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { return getAllocator(p)->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { getAllocator(p)->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { getAllocator(p)->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, MacosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
++    m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, MacosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const MacosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { auto *a = f ? getAllocator(p)->owner(f->token) : nullptr; return a && a->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, MacosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
++    m_contract.select_outputs = [](void *p, uint32_t count) {
++        return getAllocator(p)->selectOutputs(count);
++    };
++    m_contract.acquire_output = [](void *p, uint32_t index, MacosVulkanOutputFrame *frame, char *error, size_t size) {
++        auto *allocator = getAllocator(p)->at(index);
++        return allocator && allocator->acquire(frame, error, size);
++    };
+     m_contract.drop_unqueued_frame = [](void *platform, uint64_t token, uint64_t generation) {
+-        return getAllocator(platform)->dropUnqueuedFrame(token, generation);
++        auto *a = getAllocator(platform)->owner(token);
++        return a && a->dropUnqueuedFrame(token, generation);
+     };
+ }
+ MacosLinuxVulkanNativeInterface::~MacosLinuxVulkanNativeInterface() = default;
+@@ -796,7 +877,7 @@
+     return QPlatformNativeInterface::nativeResourceForIntegration(resource);
+ }
+ void MacosLinuxVulkanNativeInterface::notifyFramePresented(quint64 count) { Q_UNUSED(count); if (m_allocator) m_allocator->frameAvailable(); }
+-void MacosLinuxVulkanNativeInterface::notifyExternalFramePresented(quint64 token, const MacosVulkanPresentationTiming &timing) { if (m_allocator) m_allocator->completedExternalFrame(token, timing); }
++void MacosLinuxVulkanNativeInterface::notifyExternalFramePresented(quint64 token, const MacosVulkanPresentationTiming &timing) { if (auto *a = m_allocator->owner(token)) a->completedExternalFrame(token, timing); }
+ void MacosLinuxVulkanNativeInterface::notifyPaused(bool force) { m_allocator->paused(force); }
+ void MacosLinuxVulkanNativeInterface::notifyResumed() { m_allocator->resumed(); }
+ void MacosLinuxVulkanNativeInterface::notifyFatal(const QString &message) { m_allocator->fatal(message); }
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.h
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.h
+@@ -1,6 +1,8 @@
+ #pragma once
+ 
+ #include "capture_gate.h"
++#include "output_schedule.h"
++#include <map>
+ #include "output_color_profile.h"
+ #include "../src/telemetry_publisher.h"
+ #include "../src/async_transient_json_writer.h"
+@@ -71,6 +73,8 @@
+     /** GUI thread, emitted after offscreen completion or verified KMS
+      * presentation. latchedAt identifies when that frame read scene state. */
+     void frameCompleted(qint64 latchedAt);
++    void outputFrameStarted(const QString &name);
++    void outputFramePresented(const QString &name, qint64 latch);
+     void renderFailed(const QString &message);
+ 
+ protected:
+@@ -139,6 +143,13 @@
+     TimingTelemetry m_polishSync, m_recordCommands, m_endFrame;
+     TimingTelemetry m_submitToKms, m_inputToKms;
+     FrameDeadline m_deadline;
++    OutputSchedule m_outputs;
++    int m_recordingHead = -1;
++    QImage m_captureCanvas;
++    struct HeadResources;
++    std::map<int, std::unique_ptr<HeadResources>> m_idleTargets;
++    int m_activeTargetIndex = -1;
++    void activateHead(int index);
+     bool m_deadlinePacing = false;
+     qint64 m_lastKmsNs = 0, m_pendingSubmitNs = 0, m_pendingInputNs = 0;
+     quint64 m_invalidKmsTimestamps = 0, m_unknownKmsClocks = 0;
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -26,6 +26,11 @@
+ #include <QQuickGraphicsConfiguration>
+ #include <QQuickGraphicsDevice>
+ #include <QQuickItem>
++#include <QJsonArray>
++#include "output_view.h"
++#include <QtQuick/private/qquickitem_p.h>
++#include <QtQuick/private/qquickwindow_p.h>
++#include <QWaylandQuickItem>
+ #include <QQuickRenderControl>
+ #include <QQuickRenderTarget>
+ #include <QQuickWindow>
+@@ -72,7 +77,7 @@
+ 
+ bool canDropUnqueuedFrame(const MacosVulkanOutputV1 *contract)
+ {
+-    return contract && contract->struct_size >= sizeof(MacosVulkanOutputV1)
++    return contract && contract->struct_size >= offsetof(MacosVulkanOutputV1, select_outputs)
+         && contract->drop_unqueued_frame;
+ }
+ }
+@@ -89,6 +94,10 @@
+     bool capture = false, portal = false;
+     QByteArray outputLut;
+     QVariantList views;
++    int head = -1;
++    QRect logical;
++    QSize upright;
++    QSGTransformNode *sceneRoot = nullptr;
+     qreal density = 1;
+     bool mapped = false;
+     bool outputColorApplied = false;
+@@ -126,6 +135,40 @@
+     }
+ };
+ 
++// The active set lives in the original QRhi fields. Swap it as a unit, so
++// alternating 4K and laptop frames cannot evict one another's attachments.
++struct CompositorVulkanRenderer::HeadResources {
++    QRhiRenderBuffer *depth = nullptr;
++    QSize size;
++    OutputTargetCache<NativeTarget> targets;
++    std::unique_ptr<OutputColor::Pass> pass;
++    ~HeadResources() {
++        pass.reset();
++        targets.clear();
++        delete depth;
++    }
++};
++
++void CompositorVulkanRenderer::activateHead(int index)
++{
++    if (index == m_activeTargetIndex) return;
++    detachNativeTarget();
++    auto exchange = [this](HeadResources &resources) {
++        std::swap(resources.depth, m_depthStencil);
++        std::swap(resources.size, m_depthStencilSize);
++        std::swap(resources.targets, m_nativeTargets);
++        std::swap(resources.pass, m_outputColorPass);
++    };
++    if (m_activeTargetIndex >= 0) {
++        auto &idle = m_idleTargets[m_activeTargetIndex];
++        if (!idle) idle = std::make_unique<HeadResources>();
++        exchange(*idle);
++    }
++    const auto found = m_idleTargets.find(index);
++    if (found != m_idleTargets.end()) exchange(*found->second);
++    m_activeTargetIndex = index;
++}
++
+ CompositorVulkanRenderer::CompositorVulkanRenderer(const QSize &size, bool nativeOutput,
+                                                    const QString &captureDirectory, QObject *parent)
+     : QObject(parent), m_size(size), m_nativeOutput(nativeOutput), m_captureDirectory(captureDirectory),
+@@ -166,6 +209,7 @@
+ 
+ void CompositorVulkanRenderer::markDirty()
+ {
++    m_outputs.invalidate();
+     m_dirty = true;
+     requestFrame();
+ }
+@@ -370,6 +414,18 @@
+         *errorString = QStringLiteral("QRhi did not expose the configured Vulkan device and queue");
+         return false;
+     }
++    const auto outputs = qApp->property("planuxOutputs").toList();
++    const bool perHead = outputs.size() > 1;
++    const bool extension = m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
++        && m_outputContract->select_outputs && m_outputContract->acquire_output;
++    if ((perHead && !extension) || (extension && !m_outputContract->select_outputs(
++            m_outputContract->platform, perHead ? uint32_t(outputs.size()) : 0))) {
++        *errorString = QStringLiteral("native per-output inventory mismatch");
++        return false;
++    }
++    m_outputs.configure(perHead ? outputs : QVariantList{});
++    if (!qEnvironmentVariableIsSet("MACOS_DESKTOP_NATIVE_DEADLINE_PACING"))
++        m_deadlinePacing = perHead;
+     char error[256]{};
+     const uint32_t configured = m_outputContract->configure_instance(
+         m_outputContract->platform, native->inst->vkInstance(), native->physDev,
+@@ -434,8 +490,10 @@
+         return false;
+     }
+     if (m_depthStencil && m_depthStencilSize == size) return true;
+-    destroyTarget();
+-    destroyDepthStencil();
++    if (m_depthStencil) {
++        destroyTarget();
++        destroyDepthStencil();
++    }
+     m_depthStencil = m_rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, size, 1);
+     if (!m_depthStencil->create()) {
+         delete m_depthStencil;
+@@ -567,6 +625,8 @@
+     detachNativeTarget();
+     m_damageTracker.reset();
+     m_nativeTargets.clear();
++    m_idleTargets.clear();
++    m_activeTargetIndex = -1;
+     // Render target owns/uses the compatible render pass and attachment; tear
+     // down in dependency order before destroying the texture/view.
+     if (m_target) m_target->destroy();
+@@ -667,8 +727,21 @@
+     }
+     connect(m_renderControl, &QQuickRenderControl::renderRequested,
+             this, &CompositorVulkanRenderer::markDirty);
+-    connect(m_renderControl, &QQuickRenderControl::sceneChanged,
+-            this, &CompositorVulkanRenderer::markDirty);
++    connect(m_renderControl, &QQuickRenderControl::sceneChanged, this, [this] {
++        // Only restrict damage when the dirty list proves that all changes
++        // are content-only. Moves, removals and effects can expose old pixels.
++        auto *item = QQuickWindowPrivate::get(m_window)->dirtyItemList;
++        if (m_outputs.empty() || !item) return markDirty();
++        while (item) {
++            auto *data = QQuickItemPrivate::get(item);
++            if (data->dirtyAttributes != QQuickItemPrivate::Content ||
++                !qobject_cast<QWaylandQuickItem *>(item)) return markDirty();
++            m_outputs.invalidate(item->mapRectToScene(item->boundingRect()).toAlignedRect());
++            item = data->nextDirtyItem;
++        }
++        m_dirty = true;
++        requestFrame();
++    });
+     m_active = true;
+     loadOutputColorProfile();
+     syncTelemetryHeartbeat();
+@@ -724,6 +797,8 @@
+ {
+     if(!captureAccessAllowed() || !m_active || m_paused || m_shutdown || m_fatal || m_captureCallback || m_size.width()>8192 || m_size.height()>8192)return false;
+     return m_captureGate.request([this](CaptureGate::Completion done) {
++        m_captureCanvas = {};
++        for (auto &head : m_outputs.heads) head.captured = false;
+         m_captureCallback=std::move(done);markDirty();return true;
+     }, [self=QPointer<CompositorVulkanRenderer>(this), callback=std::move(callback)](QImage image) {
+         if (!self || !callback) return;
+@@ -749,13 +824,23 @@
+ bool CompositorVulkanRenderer::renderOneFrame(QString *errorString)
+ {
+     if (!m_active || m_paused || m_stopped || m_shutdown || m_fatal || m_rendering) return true;
+-    if (!m_dirty || (m_nativeOutput && m_pendingNativeToken)) return true;
++    m_recordingHead = m_outputs.next(monotonicNs(), m_deadlinePacing);
++    if (m_outputs.empty()) {
++        if (!m_dirty || (m_nativeOutput && m_pendingNativeToken)) return true;
++    } else {
++        if (m_recordingHead < 0) return true;
++        m_outputs.begin(m_recordingHead);
++    }
+     m_rendering = true;
+     m_dirty = false;
+     if (m_nativeOutput) {
+         char error[256]{};
+-        if (!m_outputContract->acquire_frame(m_outputContract->platform, &m_acquiredFrame, error, sizeof(error))) {
+-                    const QString detail = QString::fromUtf8(error);
++        const bool acquired = m_recordingHead >= 0
++            ? m_outputContract->acquire_output(m_outputContract->platform, uint32_t(m_recordingHead),
++                                                &m_acquiredFrame, error, sizeof(error))
++            : m_outputContract->acquire_frame(m_outputContract->platform, &m_acquiredFrame, error, sizeof(error));
++        if (!acquired) {
++            const QString detail = QString::fromUtf8(error);
+             if (!detail.contains(QStringLiteral("no free"), Qt::CaseInsensitive)
+                 && !detail.contains(QStringLiteral("backpressure"), Qt::CaseInsensitive)
+                 && !detail.contains(QStringLiteral("pacing"), Qt::CaseInsensitive)) {
+@@ -766,6 +851,11 @@
+             m_outputFrameAvailable = false;
+             m_dirty = true;
+             m_rendering = false;
++            if (m_recordingHead >= 0) {
++                auto &head = m_outputs.heads[m_recordingHead];
++                head.dirty = head.blocked = true;
++                requestFrame();
++            }
+             return true;
+         }
+         m_outputFrameAvailable = true;
+@@ -790,21 +880,32 @@
+     // A display profile can lift the black point. Protection uses the
+     // compositor's opaque clear without the ordinary output color pass.
+     if (!m_captureSecurityRevoked) reply->outputLut = m_colorProfile.lut;
+-    if (m_nativeOutput) {
++    reply->head = m_recordingHead;
++    if (reply->head >= 0) {
++        const auto &head = m_outputs.heads[reply->head];
++        reply->portal &= !head.captured;
++        reply->logical = head.logical;
++        reply->upright = head.upright();
++        if (head.rotation) reply->views.append(QVariantMap{
++            {"source", QRect(QPoint(), reply->upright)}, {"target", QRect(QPoint(), head.pixels)},
++            {"rotation", head.rotation}});
++        emit outputFrameStarted(head.name);
++    } else if (m_nativeOutput) {
+         reply->views = qApp->property("planuxScanouts").toList();
+         if (!reply->views.isEmpty()) reply->density = qMax(1., qApp->property("planuxDensity").toDouble());
+     }
+-    if (m_output) m_output->frameStarted();
++    if (reply->head < 0 && m_output) m_output->frameStarted();
+     // Target allocation and QRhi beginFrame can themselves wait in the driver.
+     // Prepare them asynchronously; GUI is blocked only for Qt's scene sync.
+     QMetaObject::invokeMethod(m_renderWorker, [this, reply] {
+         Rendering::BlockingDeadline deadline;
+         const auto targetStart = monotonicNs();
++        if (reply->head >= 0) activateHead(reply->head);
+         if (!m_nativeOutput || createNativeTarget(m_acquiredFrame, &reply->error)) {
+             if (!reply->outputLut.isEmpty() || !reply->views.isEmpty()) {
+                 if (!m_outputColorPass) m_outputColorPass = std::make_unique<OutputColor::Pass>();
+                 const auto logicalViews = reply->views;
+-                const auto scenePixels = OutputColor::scaleViews(m_size, reply->density, reply->views,
++                const auto scenePixels = reply->head >= 0 ? reply->upright : OutputColor::scaleViews(m_size, reply->density, reply->views,
+                     m_rhi->resourceLimit(QRhi::TextureSizeMax));
+                 reply->mapped = m_outputColorPass->prepare(m_rhi, m_target, m_depthStencil,
+                     reply->outputLut, scenePixels, reply->views);
+@@ -867,7 +968,11 @@
+         && !reply->mapped && !reply->outputColorFailed;
+     onRenderThread([this, reply, eligible] {
+         m_renderControl->sync();
+-        if (m_damageEnabled && m_currentTarget) {
++        if (reply->head >= 0) {
++            // Only the render-thread node moves. Shell geometry, input and
++            // Wayland window positions remain in desktop coordinates.
++            reply->sceneRoot = QQuickItemPrivate::get(m_window->contentItem())->itemNodeInstance;
++        } else if (m_damageEnabled && m_currentTarget) {
+             if (!m_damageTracker) m_damageTracker = std::make_unique<OutputDamage::Tracker>();
+             reply->repair = m_damageTracker->prepare(m_window, m_rhi, m_texture, m_depthStencil,
+                                                      m_currentTarget->retained, eligible, &reply->partialMove);
+@@ -877,7 +982,13 @@
+     QMetaObject::invokeMethod(m_renderWorker, [this, reply] {
+         Rendering::BlockingDeadline deadline;
+         const auto recordStart = monotonicNs();
+-        m_renderControl->render();
++        if (reply->head >= 0 && !reply->sceneRoot) {
++            reply->error = QStringLiteral("per-output scene root missing");
++            closeRenderFrame();
++            QMetaObject::invokeMethod(this, [this, reply] { completeFrame(reply); }, Qt::QueuedConnection);
++            return;
++        }
++        renderOutputView(m_renderControl, reply->sceneRoot, reply->logical, reply->upright);
+         auto *commands = m_renderControl->commandBuffer();
+         if (reply->mapped) m_outputColorPass->record(commands, m_target);
+         reply->recordNs = monotonicNs() - recordStart;
+@@ -980,13 +1091,15 @@
+     // event follows the platform's release fence and therefore also covers
+     // the QRhi submission; queue acceptance alone is not completion.
+     if (!m_nativeOutput) ++m_completedFrames;
+-    if (m_output) m_output->updateStarted();
++    if (reply->head < 0 && m_output) m_output->updateStarted();
+     if (m_nativeOutput) {
+         m_acquiredFrame.render_layout = reply->layout;
+         QString error;
+         m_pendingNativeLatch = reply->latchedAt;
+         if (!submitNativeFrame(&error)) { fail(error); return; }
+-        m_deadline.observeWork(monotonicNs() - reply->workStart);
++        if (reply->head >= 0)
++            m_outputs.heads[reply->head].deadline.observeWork(monotonicNs() - reply->workStart);
++        else m_deadline.observeWork(monotonicNs() - reply->workStart);
+     } else {
+         if (reply->capture && captureAccessAllowed()) {
+             // QA capture only; normal frame rendering never encodes a PNG.
+@@ -998,12 +1111,25 @@
+         if (m_output) { m_output->sendFrameCallbacks(); ++m_frameCallbacksSent; }
+         emit frameCompleted(reply->latchedAt);
+     }
++    if (reply->portal && m_captureCallback && reply->head >= 0) {
++        // A desktop-sized image exists only for an explicit screenshot.
++        if (!captureAccessAllowed() ||
++            !appendOutputCapture(m_captureCanvas, m_size, reply->logical, reply->portalImage)) {
++            m_captureCanvas = {};
++            reply->portalImage = {};
++        } else {
++            m_outputs.heads[reply->head].captured = true;
++            reply->portal = std::all_of(m_outputs.heads.begin(), m_outputs.heads.end(),
++                [](const auto &head) { return head.captured; });
++            if (reply->portal) reply->portalImage = std::exchange(m_captureCanvas, QImage{});
++        }
++    }
+     if (reply->portal && m_captureCallback) {
+         auto callback = std::move(m_captureCallback); m_captureCallback = {};
+         QTimer::singleShot(0, this, [callback = std::move(callback), image = captureAccessAllowed() ? reply->portalImage : QImage()] { callback(image); });
+     }
+     updateTelemetry(outputColorChanged);
+-    if (m_dirty) requestFrame();
++    if (m_dirty || !m_outputs.empty()) requestFrame();
+ }
+ 
+ bool CompositorVulkanRenderer::retireSupersededNativeFrame(VkImageLayout layout, QString *error)
+@@ -1057,9 +1183,19 @@
+     }
+     // Queue acceptance transfers storage ownership, but is not presentation.
+     // ABI5 guarantees completion is delivered only after present_frame returns.
+-    m_pendingNativeToken = m_acquiredFrame.token;
+-    m_pendingNativeGeneration = m_acquiredFrame.generation;
+-    m_pendingSubmitNs = submitStart;
++    if (m_recordingHead >= 0) {
++        auto &h = m_outputs.heads[m_recordingHead];
++        h.token = m_acquiredFrame.token;
++        h.generation = m_acquiredFrame.generation;
++        h.submitNs = submitStart;
++        h.inputNs = std::exchange(m_pendingInputNs, 0);
++        h.latch = std::exchange(m_pendingNativeLatch, 0);
++        ++h.submitted;
++    } else {
++        m_pendingNativeToken = m_acquiredFrame.token;
++        m_pendingNativeGeneration = m_acquiredFrame.generation;
++        m_pendingSubmitNs = submitStart;
++    }
+     m_nativeSubmit.add(monotonicNs() - submitStart);
+     ++m_nativePresentCount;
+     m_outputFrameAvailable = false;
+@@ -1118,6 +1254,14 @@
+     object[QStringLiteral("native_present_submissions")] = m_nativePresentCount;
+     object[QStringLiteral("native_present_completions")] = m_nativeCompletionCount;
+     object[QStringLiteral("frame_callbacks_sent")] = m_frameCallbacksSent;
++    QJsonArray heads;
++    for (const auto &h : m_outputs.heads) {
++        heads.append(QJsonObject{{"name",h.name}, {"pixelWidth",h.pixels.width()}, {"pixelHeight",h.pixels.height()},
++            {"presented",qint64(h.presented)}, {"submitted",qint64(h.submitted)}, {"pending",bool(h.token)},
++            {"deadlineEnabled",m_deadlinePacing && !h.vrr}, {"vrrEnabled",h.vrr},
++            {"intervalNs",qint64(h.deadline.intervalNs())}, {"workNs",qint64(h.deadline.budgetNs())}});
++    }
++    object["render_outputs"] = heads;
+     object[QStringLiteral("actual_frame_available_callbacks")] = m_actualFrameCallbackCount;
+     object[QStringLiteral("qa_readback_count")] = m_readbackCount;
+     object["output_target_cache"] = QJsonObject{{"hits",qint64(m_reportedTargetCacheHits)},
+@@ -1163,8 +1307,18 @@
+ 
+ void CompositorVulkanRenderer::requestFrame()
+ {
+-    if (!m_active || m_paused || m_stopped || m_shutdown || m_fatal || m_frameQueued) return;
+-    if (!m_dirty || (m_nativeOutput && m_pendingNativeToken)) return;
++    if (!m_active || m_paused || m_stopped || m_shutdown || m_fatal) return;
++    if (!m_outputs.empty()) {
++        if (m_rendering || !m_frameTimer) return;
++        qint64 delay = 0;
++        if (m_outputs.next(monotonicNs(), m_deadlinePacing, &delay) < 0) return;
++        const int ms = int(delay / 1000000);
++        if (m_frameQueued && m_frameTimer->remainingTime() <= ms) return;
++        m_frameQueued = true;
++        m_frameTimer->start(ms);
++        return;
++    }
++    if (m_frameQueued || !m_dirty || (m_nativeOutput && m_pendingNativeToken)) return;
+     if (m_rendering) {
+         m_dirty = true;
+         return;
+@@ -1207,6 +1361,15 @@
+     // ABI5's optional tail distinguishes an accepted GPU submission from a
+     // frame whose KMS flip can no longer be cancelled. Keep pacing for any
+     // frame already handed to KMS and for platforms with the original ABI5.
++    m_captureCanvas = {};
++    for (auto &h : m_outputs.heads) {
++        if (h.token && canDropUnqueuedFrame(m_outputContract)
++            && m_outputContract->drop_unqueued_frame(m_outputContract->platform, h.token, h.generation)) {
++            h.token = h.generation = 0;
++            h.latch = 0;
++        }
++        h.dirty = true;
++    }
+     if (m_pendingNativeToken && canDropUnqueuedFrame(m_outputContract)
+         && m_outputContract->drop_unqueued_frame(m_outputContract->platform, m_pendingNativeToken,
+                                                  m_pendingNativeGeneration)) {
+@@ -1225,7 +1388,7 @@
+ 
+ void CompositorVulkanRenderer::start() {
+     if (m_shutdown || m_fatal || m_paused || !m_active) return;
+-    if (m_stopped) m_dirty = true;
++    if (m_stopped) { m_dirty = true; m_outputs.invalidate(); }
+     m_stopped = false;
+     syncTelemetryHeartbeat();
+     if (!m_captureSecurityRevoked) m_captureGate.resume();
+@@ -1241,6 +1404,13 @@
+     }
+     m_telemetryPublisher.setHeartbeatEnabled(false);
+     m_stopped = true;
++    m_captureCanvas = {};
++    for (auto &h : m_outputs.heads) {
++        h.token = h.generation = 0;
++        h.latch = 0;
++        h.blocked = false;
++        h.deadline.reset();
++    }
+     ++m_frameGeneration;
+     m_pendingNativeToken = 0;
+     m_pendingNativeLatch = 0;
+@@ -1263,6 +1433,7 @@
+     if (auto *self = static_cast<CompositorVulkanRenderer *>(opaque)) {
+         if (!self->m_active || self->m_paused || self->m_stopped || self->m_shutdown || self->m_fatal) return;
+         ++self->m_actualFrameCallbackCount;
++        self->m_outputs.available();
+         self->m_outputFrameAvailable = true;
+         // KMS reports availability after presentation and may report it again
+         // via the generic flip signal. On this GUI thread requestFrame only
+@@ -1275,8 +1446,45 @@
+ {
+     auto *self = static_cast<CompositorVulkanRenderer *>(opaque);
+     if (!self || !self->m_nativeOutput || !self->m_active || self->m_paused
+-        || self->m_stopped || self->m_shutdown || self->m_fatal
+-        || !token || !generation || token != self->m_pendingNativeToken
++        || self->m_stopped || self->m_shutdown || self->m_fatal) return;
++    if (!self->m_outputs.empty()) {
++        const int index = self->m_outputs.complete(token, generation);
++        if (index < 0) return;
++        auto &h = self->m_outputs.heads[index];
++        bool valid = false;
++        if (timing && (timing->flags & MACOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC)
++            && timing->tv_usec < 1000000 && timing->callback_monotonic_ns <= quint64(INT64_MAX)) {
++            const qint64 ns = qint64(timing->tv_sec) * 1000000000 + qint64(timing->tv_usec) * 1000;
++            valid = ns >= h.submitNs && h.deadline.observePresentation(ns, timing->callback_monotonic_ns);
++            if (valid) {
++                if (h.lastKmsNs) self->m_kmsIntervals.add(ns - h.lastKmsNs);
++                h.lastKmsNs = ns;
++                self->m_kmsToDispatch.add(qint64(timing->callback_monotonic_ns) - ns);
++                self->m_submitToKms.add(ns - h.submitNs);
++                if (h.inputNs) self->m_inputToKms.add(ns - h.inputNs);
++            }
++        }
++        if (!valid) {
++            if (timing && (timing->flags & MACOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC))
++                ++self->m_invalidKmsTimestamps;
++            else ++self->m_unknownKmsClocks;
++            h.lastKmsNs = 0;
++            h.deadline.reset();
++        }
++        ++self->m_nativeCompletionCount;
++        ++self->m_completedFrames;
++        self->m_nativeReady = std::all_of(self->m_outputs.heads.begin(), self->m_outputs.heads.end(),
++            [](const auto &head) { return head.presented > 0; });
++        const auto latch = std::exchange(h.latch, 0);
++        emit self->outputFramePresented(h.name, latch);
++        ++self->m_frameCallbacksSent;
++        const bool first = self->m_nativeReady && !self->m_nativeCompletionTelemetryWritten;
++        if (first) self->m_nativeCompletionTelemetryWritten = true;
++        self->updateTelemetry(first);
++        self->requestFrame();
++        return;
++    }
++    if (!token || !generation || token != self->m_pendingNativeToken
+         || generation != self->m_pendingNativeGeneration)
+         return;
+     if (timing && (timing->flags & MACOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC)) {
+--- a/linux-desktop/compositor/compositor_scene.h
++++ b/linux-desktop/compositor/compositor_scene.h
+@@ -53,6 +53,8 @@
+ signals:
+     /** GUI thread, completed output frame and the monotonic time its scene latched. */
+     void frameCompleted(qint64 latchedAt);
++    void outputFrameStarted(const QString &name);
++    void outputFramePresented(const QString &name, qint64 latch);
+     void pointerYChanged();
+     void fatalRendererError(const QString &message);
+ 
+--- a/linux-desktop/compositor/compositor_scene.cpp
++++ b/linux-desktop/compositor/compositor_scene.cpp
+@@ -119,6 +119,10 @@
+     observeScreen(m_window->screen());
+     if (m_vulkanRenderer) {
+         m_vulkanRenderer->setOutput(m_output);
++        connect(m_vulkanRenderer, &CompositorVulkanRenderer::outputFrameStarted,
++                this, &CompositorScene::outputFrameStarted);
++        connect(m_vulkanRenderer, &CompositorVulkanRenderer::outputFramePresented,
++                this, &CompositorScene::outputFramePresented);
+         connect(m_vulkanRenderer, &CompositorVulkanRenderer::frameCompleted,
+                 this, &CompositorScene::frameCompleted);
+     } else {
+--- a/linux-desktop/compositor/compositor_application.cpp
++++ b/linux-desktop/compositor/compositor_application.cpp
+@@ -833,6 +833,9 @@
+                 return QRect();
+             });
+         physical->apply(qApp->property("planuxOutputs").toList());
++        connect(scene, &CompositorScene::outputFrameStarted, physical.get(), &NativeOutputs::startFrame);
++        connect(scene, &CompositorScene::outputFramePresented, physical.get(), &NativeOutputs::finishFrame);
++        connect(scene, &CompositorScene::outputFramePresented, &fifo, &WaylandFifo::outputCompleted);
+         connect(registry, &CompositorRegistry::windowsChanged, physical.get(), &NativeOutputs::schedule);
+         connect(registry, &CompositorRegistry::windowObjectsChanged, physical.get(), &NativeOutputs::schedule);
+     }
+--- a/linux-desktop/compositor/wayland_fifo.h
++++ b/linux-desktop/compositor/wayland_fifo.h
+@@ -29,6 +29,7 @@
+     /** GUI only. Retire barriers that were active at the supplied scene latch;
+      * queued commits are applied in order. A nonpositive timestamp is ignored. */
+     void frameCompleted(qint64 latchedAt);
++    void outputCompleted(const QString &name, qint64 latchedAt);
+ 
+     struct State;
+ private:
+--- a/linux-desktop/compositor/wayland_fifo.cpp
++++ b/linux-desktop/compositor/wayland_fifo.cpp
+@@ -53,7 +53,7 @@
+     QMetaObject::Connection factory;
+     wl_global *global = nullptr;
+     wl_protocol_logger *logger = nullptr;
+-    void poll(qint64 latchedAt);
++    void poll(qint64 latchedAt, const QString &output = {});
+     void track(FifoSurfacePrivate *surface);
+ };
+ 
+@@ -299,13 +299,14 @@
+ const struct wp_fifo_manager_v1_interface managerImplementation = {destroy, getFifo};
+ }
+ 
+-void WaylandFifo::State::poll(qint64 latchedAt)
++void WaylandFifo::State::poll(qint64 latchedAt, const QString &output)
+ {
+     QList<QPointer<QWaylandQuickSurface>> surfaces;
+     for (auto *surface : std::as_const(armed)) surfaces.append(surface->surfaceObject());
+     for (const auto &surface : std::as_const(surfaces))
+         if (auto *state = FifoSurface::get(surface); state && !surface->isDestroyed())
+-            state->tick(latchedAt);
++            if (output.isEmpty() || surface->property("planuxFrameOutput").toString() == output)
++                state->tick(latchedAt);
+     if (armed.isEmpty()) watchdog.stop();
+ }
+ 
+@@ -365,5 +366,8 @@
+ }
+ 
+ bool WaylandFifo::isValid() const { return m_state->global && m_state->logger; }
++void WaylandFifo::outputCompleted(const QString &name, qint64 latchedAt)
++{ if (latchedAt > 0) m_state->poll(latchedAt, name); }
++
+ void WaylandFifo::frameCompleted(qint64 latchedAt)
+ { if (latchedAt > 0) m_state->poll(latchedAt); }

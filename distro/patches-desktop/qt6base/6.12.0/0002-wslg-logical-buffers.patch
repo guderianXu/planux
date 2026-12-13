@@ -1,0 +1,33 @@
+Subject: [PATCH] Support opt-in logical buffers for the outer WSLg Wayland client
+
+--- a/src/plugins/platforms/wayland/qwaylandwindow.cpp
++++ b/src/plugins/platforms/wayland/qwaylandwindow.cpp
+@@ -1544,8 +1544,19 @@
+     setScale(scale);
+ }
+ 
++// WSLg scales the outer window to the Windows desktop. Keep the screen
++// geometry in logical units while reducing only this client's raster buffers.
++static bool useWslgLogicalBuffers()
++{
++    static const bool enabled = qEnvironmentVariableIntValue("PLANUX_WSLG_SINGLE_BUFFER_SCALE") == 1
++            && qgetenv("WAYLAND_DISPLAY").startsWith("/mnt/wslg/");
++    return enabled;
++}
++
+ void QWaylandWindow::setScale(qreal newScale)
+ {
++    if (useWslgLogicalBuffers())
++        newScale = 1;
+     if (mScale.has_value() && qFuzzyCompare(mScale.value(), newScale))
+         return;
+     mScale = newScale;
+@@ -1657,6 +1668,8 @@
+ 
+ qreal QWaylandWindow::devicePixelRatio() const
+ {
++    if (useWslgLogicalBuffers())
++        return 1;
+     return mScale.value_or(waylandScreen() ? waylandScreen()->scale() : 1);
+ }
+ 

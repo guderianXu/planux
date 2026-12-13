@@ -13,47 +13,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <pwd.h>
-#include <security/pam_appl.h>
+#include "../lock-pam.h"
 #include <unistd.h>
 
 namespace {
-
-int converse(int count, const struct pam_message **messages,
-             struct pam_response **response, void *data)
-{
-    // This PAM service accepts a single, non-echoed password prompt.
-    if (count != 1 || messages[0]->msg_style != PAM_PROMPT_ECHO_OFF)
-        return PAM_CONV_ERR;
-    auto *reply = static_cast<struct pam_response *>(calloc(1, sizeof(struct pam_response)));
-    if (!reply)
-        return PAM_BUF_ERR;
-    reply->resp = strdup(static_cast<const char *>(data));
-    if (!reply->resp) {
-        free(reply);
-        return PAM_BUF_ERR;
-    }
-    *response = reply;
-    return PAM_SUCCESS;
-}
-
-bool authenticate(const QByteArray &account, const QString &password)
-{
-    QByteArray secret = password.toUtf8();
-    if (secret.isEmpty() || secret.contains('\0'))
-        return false;
-
-    pam_handle_t *handle = nullptr;
-    const struct pam_conv conversation = {converse, secret.data()};
-    int result = pam_start("planux-lock", account.constData(), &conversation, &handle);
-    if (result == PAM_SUCCESS) {
-        result = pam_authenticate(handle, PAM_DISALLOW_NULL_AUTHTOK);
-        if (result == PAM_SUCCESS)
-            result = pam_acct_mgmt(handle, PAM_DISALLOW_NULL_AUTHTOK);
-        pam_end(handle, result);
-    }
-    explicit_bzero(secret.data(), size_t(secret.size()));
-    return result == PAM_SUCCESS;
-}
 
 class LockSurface final : public QtWaylandClient::QWaylandShellSurface,
                           public QtWayland::ext_session_lock_surface_v1
@@ -128,7 +91,10 @@ public:
     {
         if (!locked || !retry.hasExpired())
             return false;
-        if (!authenticate(account, password)) {
+        QByteArray secret = password.toUtf8();
+        const bool accepted = !secret.contains('\0') && PlanuxPam::authenticate(account, secret.data());
+        explicit_bzero(secret.data(), size_t(secret.size()));
+        if (!accepted) {
             retry.setRemainingTime(1000);
             return false;
         }

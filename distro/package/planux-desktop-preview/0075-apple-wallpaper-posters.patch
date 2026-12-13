@@ -1,0 +1,236 @@
+Subject: [PATCH] Display verified full-size Apple movie stills instead of committing gallery thumbnails
+
+--- a/linux-desktop/src/linux_adapters/apple_wallpaper_gallery.h
++++ b/linux-desktop/src/linux_adapters/apple_wallpaper_gallery.h
+@@ -45,6 +45,7 @@
+         QString member;
+         qint64 archiveSize = 0;
+         qint64 imageLimit = 0;
++        int posterSeconds = 0;
+         int lightPage = 0;
+         int darkPage = 0;
+         bool isImage() const { return !member.isEmpty(); }
+@@ -52,6 +53,7 @@
+     enum class Step { Download, Unpack, Poster, DarkPoster };
+ 
+     QString cachePath(const QString &id) const;
++    QString posterPath(const QString &id) const;
+     QString tempPath(const QString &name) const;
+     void start(Step step);
+     void advance();
+--- a/linux-desktop/src/linux_adapters/apple_wallpaper_gallery.cpp
++++ b/linux-desktop/src/linux_adapters/apple_wallpaper_gallery.cpp
+@@ -91,6 +91,8 @@
+             continue;
+ 
+         Asset asset;
++        const int seek = item.value("posterSeconds").toInt();
++        if (seek > 0 && seek <= 3600) asset.posterSeconds = seek;
+         if (schema == 2 && item.value("kind").toString() == "heic") {
+             asset.member = item.value("member").toString();
+             asset.archiveSize = item.value("archiveSize").toInteger();
+@@ -212,10 +214,16 @@
+     return !m_assets.value(id).isImage() && isDownloaded(id) ? fileUrl(cachePath(id)) : QString{};
+ }
+ 
++QString AppleWallpaperGallery::posterPath(const QString &id) const
++{
++    // Keep previously generated first frames intact when the selected frame changes.
++    return cachePath(id) + QStringLiteral(".poster-v2-%1.jpg").arg(m_assets.value(id).posterSeconds);
++}
++
+ QString AppleWallpaperGallery::cachedVideoPoster(const QString &id) const
+ {
+     if (cachedVideo(id).isEmpty()) return {};
+-    const QString poster = cachePath(id) + QStringLiteral(".poster.jpg");
++    const QString poster = posterPath(id);
+     return privateFile(poster, maxPosterBytes) ? fileUrl(poster) : QString{};
+ }
+ 
+@@ -288,9 +296,14 @@
+         } else {
+             program = "/usr/bin/ffmpeg";
+             args = {"-nostdin", "-v", "error", "-xerror", "-y", "-max_alloc", "268435456", "-filter_threads", "1",
+-                    "-protocol_whitelist", "file", "-threads", "2", "-f", "mov", "-i", media,
+-                    "-map", "0:v:0", "-frames:v", "1", "-an", "-sn", "-dn", "-q:v", "3", "-fs", QString::number(maxPosterBytes),
+-                    "-threads", "1", "-update", "1", output};
++                    "-protocol_whitelist", "file", "-threads", "2", "-f", "mov"};
++            if (asset.posterSeconds > 0)
++                args << "-ss" << QString::number(asset.posterSeconds) << "-noaccurate_seek" << "-skip_frame" << "nokey";
++            // The snapshot store accepts at most 16 MP, including for 5K video sources.
++            args << "-i" << media << "-map" << "0:v:0" << "-frames:v" << "1" << "-an" << "-sn" << "-dn"
++                 << "-vf" << "scale='min(3840,iw)':'min(2160,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
++                 << "-q:v" << "3" << "-fs" << QString::number(maxPosterBytes)
++                 << "-threads" << "1" << "-update" << "1" << output;
+         }
+         break;
+     }
+@@ -351,7 +364,7 @@
+         QFile::remove(std::exchange(m_pending, {}));
+     }
+     if (ready && !asset.isImage() && cachedPoster.isEmpty()) {
+-        const QString poster = cachePath(id) + QStringLiteral(".poster.jpg");
++        const QString poster = posterPath(id);
+         if (QFile::rename(light, poster) || privateFile(poster, maxPosterBytes))
+             cachedPoster = fileUrl(poster);
+     }
+--- a/linux-desktop/qml/MacosDesktop/WallpaperSettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/WallpaperSettingsPane.qml
+@@ -13,8 +13,16 @@
+     readonly property var serviceState: domain.state
+     readonly property var selection: serviceState.selection || ({})
+     readonly property bool dynamicDesktop: selection.dynamic === true
+-    readonly property string currentImage: String((dynamicDesktop ? ThemeTokens.isDark : selection.variant !== "light")
++    readonly property string currentImage: {
++        if (appleGallery && selection.appleMediaId) {
++            const revision = appleGallery.cacheRevision
++            const media = appleGallery.videoAppearanceId(selection.appleId || "", ThemeTokens.isDark)
++            const poster = appleGallery.cachedVideoPoster(media || selection.appleMediaId)
++            if (poster) return poster
++        }
++        return String((dynamicDesktop ? ThemeTokens.isDark : selection.variant !== "light")
+         ? (selection.darkPath || "") : (selection.lightPath || ""))
++    }
+     readonly property var appleGallery: typeof appleWallpaperGallery !== "undefined" ? appleWallpaperGallery : null
+     readonly property var assets: typeof assetProvider !== "undefined" && assetProvider ? assetProvider : ({})
+     readonly property bool writable: controller !== null && serviceState.busy !== true
+@@ -77,7 +85,6 @@
+         return dynamicDesktop ? "随外观切换" : confirmedName
+     }
+     property var pendingAppleChoice: null
+-    property string pendingVideoDownload: ""
+     property var expandedGroups: ({})
+     property real pendingGeneration: 0
+     property bool requestedPhoto: false
+@@ -131,30 +138,9 @@
+         return ThemeTokens.isDark && tile.alternate ? tile.alternate : tile.id
+     }
+ 
+-    function prepareSelectedPoster() {
+-        if (!appleGallery || appleGallery.busy || !pendingVideoDownload) return
+-        const asset = pendingVideoDownload
+-        pendingVideoDownload = ""
+-        if (!appleGallery.cachedVideoPoster(asset) && !appleGallery.requestAsset(asset))
+-            requestError = "暂时无法准备高清墙纸。"
+-    }
+-
+     function select(tile) {
+-        if (tile.fromApple && tile.isVideo) {
+-            // Both catalog posters are local. Commit them while the full-sized
+-            // poster is prepared separately by the selected asset's worker.
+-            const asset = assetFor(tile)
+-            const pair = !!tile.darkSource && tile.darkSource !== tile.source
+-            if (apply(tile.source, tile.darkSource || tile.source, pair ? "light-dark" : "static",
+-                      pair, ThemeTokens.isDark ? "dark" : "light",
+-                      tile.name, tile.id, false, tile.id, asset)) {
+-                pendingAppleChoice = null
+-                pendingVideoDownload = asset
+-                Qt.callLater(prepareSelectedPoster)
+-            }
+-            return
+-        }
+-        pendingVideoDownload = ""
++        // Only commit a selection after its full-size still is ready. A failed
++        // or pending download must leave the current desktop untouched.
+         if (!tile.fromApple) pendingAppleChoice = null
+         if (tile.add) {
+             picker.open()
+@@ -188,7 +174,6 @@
+ 
+     function chooseLocalFile(url) {
+         pendingAppleChoice = null
+-        pendingVideoDownload = ""
+         const source = String(url)
+         const name = decodeURIComponent(source.slice(source.lastIndexOf("/") + 1))
+         apply(source, source, "static", false, "light", name, "imported-photo", true)
+@@ -196,9 +181,6 @@
+ 
+     Connections {
+         target: pane.appleGallery
+-        function onBusyChanged() {
+-            if (!pane.appleGallery.busy) Qt.callLater(pane.prepareSelectedPoster)
+-        }
+         function onAssetReady(id, light, dark, movieId, error) {
+             const choice = pane.pendingAppleChoice
+             if (!choice || choice.asset !== id) {
+@@ -209,6 +191,13 @@
+             if (error) {
+                 pane.requestError = error
+                 return
++            }
++            if (movieId && choice.tile.alternate) {
++                // The unselected appearance may not have been downloaded yet.
++                if (choice.asset === choice.tile.alternate)
++                    light = pane.appleGallery.cachedVideoPoster(choice.tile.id) || choice.tile.source
++                else
++                    dark = pane.appleGallery.cachedVideoPoster(choice.tile.alternate) || choice.tile.darkSource
+             }
+             const pair = light !== dark
+             pane.apply(light, dark, pair ? "light-dark" : "static", pair,
+--- a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
++++ b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+@@ -76,7 +76,8 @@
+     readonly property var wallpaperSelection: wallpaperState.selection || ({})
+     readonly property bool wallpaperAnimationEnabled: wallpaperState.animationEnabled === true
+     property bool wallpaperPlayerCreated: false
+-    readonly property url requestedWallpaperSource: wallpaperState.available === true
++    readonly property url requestedWallpaperSource: wallpaperAppearancePoster || savedWallpaperSource
++    readonly property url savedWallpaperSource: wallpaperState.available === true
+         ? (wallpaperSelection.dynamic === true
+             ? (ThemeTokens.isDark ? wallpaperSelection.darkPath || "" : wallpaperSelection.lightPath || "")
+             : (wallpaperSelection.variant === "light" ? wallpaperSelection.lightPath || "" : wallpaperSelection.darkPath || ""))
+@@ -94,8 +95,7 @@
+         return appleGallery.cachedVideo(preferredWallpaperMedia)
+     }
+     readonly property string wallpaperAppearancePoster: {
+-        if (!preferredWallpaperMedia
+-            || wallpaperPresentation.source !== String(requestedWallpaperSource)) return ""
++        if (!preferredWallpaperMedia) return ""
+         const revision = appleGallery.cacheRevision
+         return appleGallery.cachedVideoPoster(preferredWallpaperMedia)
+     }
+@@ -114,9 +114,11 @@
+     }
+     function syncWallpaperAppearance() {
+         const id = preferredWallpaperMedia
+-        if (!wallpaperAnimationEnabled || reduceMotion || !id || id === attemptedWallpaperMedia
+-            || !appleGallery || appleGallery.busy
+-            || (appleGallery.cachedVideo(id) && appleGallery.cachedVideoPoster(id))) return
++        if (!id || id === attemptedWallpaperMedia || !appleGallery || appleGallery.busy
++            || appleGallery.cachedVideoPoster(id)) return
++        // Upgrade existing local movies even with animations off. An automatic
++        // repair must never start a new download for a static wallpaper.
++        if ((!wallpaperAnimationEnabled || reduceMotion) && !appleGallery.cachedVideo(id)) return
+         if (appleGallery.requestAsset(id)) attemptedWallpaperMedia = id
+     }
+     Connections {
+@@ -280,7 +282,7 @@
+             id: wallpaperFirst
+             objectName: desktop.wallpaperSlot === 1 ? "desktopWallpaperCandidate" : "desktopWallpaperImage"
+             anchors.fill: parent
+-            visible: desktop.wallpaperSlot === 0 && !wallpaperPlayback.playing && !appearancePoster.visible
++            visible: desktop.wallpaperSlot === 0 && !wallpaperPlayback.playing
+             asynchronous: true
+             cache: false
+             property double requestRevision: -1
+@@ -291,19 +293,11 @@
+             id: wallpaperSecond
+             objectName: desktop.wallpaperSlot === 1 ? "desktopWallpaperImage" : "desktopWallpaperCandidate"
+             anchors.fill: parent
+-            visible: desktop.wallpaperSlot === 1 && !wallpaperPlayback.playing && !appearancePoster.visible
++            visible: desktop.wallpaperSlot === 1 && !wallpaperPlayback.playing
+             asynchronous: true
+             cache: false
+             property double requestRevision: -1
+             onStatusChanged: desktop.wallpaperImageStatus(wallpaperSecond, 1)
+-            fillMode: Image.PreserveAspectCrop
+-        }
+-        Image {
+-            id: appearancePoster
+-            anchors.fill: parent
+-            source: desktop.wallpaperAppearancePoster
+-            visible: status === Image.Ready && !wallpaperPlayback.playing
+-            asynchronous: true
+             fillMode: Image.PreserveAspectCrop
+         }
+         Loader {

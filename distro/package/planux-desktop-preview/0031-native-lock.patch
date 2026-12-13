@@ -1,0 +1,395 @@
+--- a/linux-desktop/native-session/CMakeLists.txt
++++ b/linux-desktop/native-session/CMakeLists.txt
+@@ -26,6 +26,7 @@
+     platform_backing_store.cpp platform_backing_store.h
+     platform_cursor.cpp platform_cursor.h
+     logind_bridge.cpp logind_bridge.h seat_session.cpp
++    native_lock.cpp native_lock.h lock_output.cpp
+     drm_output.cpp drm_output.h
+     drm_scanout_blackout.cpp drm_scanout_blackout.h
+     queued_frame_state.h timing_telemetry.h
+@@ -43,6 +44,10 @@
+     PkgConfig::XKBCOMMON PkgConfig::SEAT
+ )
+ target_compile_definitions(qmacoslinux-drm PRIVATE PLANUX_SEATD)
++find_library(PLANUX_PAM_LIB pam REQUIRED)
++target_link_libraries(qmacoslinux-drm PRIVATE ${PLANUX_PAM_LIB})
++add_executable(planux-lock-native lock-native.c)
++install(TARGETS planux-lock-native RUNTIME DESTINATION libexec)
+ target_include_directories(qmacoslinux-drm PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+ set_target_properties(qmacoslinux-drm PROPERTIES
+     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/platforms"
+--- a/linux-desktop/native-session/drm_output.h
++++ b/linux-desktop/native-session/drm_output.h
+@@ -33,7 +33,9 @@
+     bool hardwareCursorActive() const { return m_cursorActive; }
+     bool hardwareCursorFailed() const { return m_cursorFailed; }
+     bool hardwareCursorNeedsShape() const { return m_cursorSupported && !m_cursorActive; }
+-    bool canQueueFrame() const { return !m_scanoutSealed && !m_paused && !m_quiescing && m_modeSet && m_pendingBuffer < 0 && !m_externalPending; }
++    void setPlanuxLocked(bool locked) { m_planuxLocked = locked; }
++    bool paintLock(int dots, const QString &message, bool verify);
++    bool canQueueFrame() const { return !m_planuxLocked && !m_scanoutSealed && !m_paused && !m_quiescing && m_modeSet && m_pendingBuffer < 0 && !m_externalPending; }
+     quint64 queuedFrames() const { return m_queuedFrames; }
+     quint64 copiedBytes() const { return m_copiedBytes; }
+     quint64 cursorUploads() const { return m_cursorUploads; }
+@@ -136,6 +138,7 @@
+     QImage m_bufferShadow[2];
+     bool m_imageDirty = false;
+     bool m_quiescing = false;
++    bool m_planuxLocked = false;
+     bool m_scanoutSealed = false;
+     bool m_disabledScanoutObserved = false;
+     QSocketNotifier *m_notifier = nullptr;
+--- a/linux-desktop/native-session/drm_output.cpp
++++ b/linux-desktop/native-session/drm_output.cpp
+@@ -362,7 +362,7 @@
+                                      const QPoint &hotspot, bool shapeChanged, QString *error)
+ {
+     const qint64 cursorStart = m_cursorIoctlTiming.nowNs();
+-    if (m_scanoutSealed || !m_cursorSupported || m_cursorFailed || m_paused || !m_modeSet || m_device.fd < 0)
++    if (m_planuxLocked || m_scanoutSealed || !m_cursorSupported || m_cursorFailed || m_paused || !m_modeSet || m_device.fd < 0)
+         return false;
+     const bool needsBind = shapeChanged || !m_cursorActive;
+     if (needsBind) {
+@@ -663,7 +663,7 @@
+ 
+ bool DrmOutput::present(const QImage &image, const QRegion &damage, bool forceFull, QString *error)
+ {
+-    if (m_scanoutSealed || m_paused || m_quiescing || !m_modeSet)
++    if (m_planuxLocked || m_scanoutSealed || m_paused || m_quiescing || !m_modeSet)
+         return false;
+     m_queuedFrame.enqueue(image, damage, forceFull);
+     m_imageDirty = true;
+@@ -920,7 +920,7 @@
+     m_cursorActive = false;
+     m_cursorFailed = false;
+ 
+-    if (canIoctl && !m_scanoutSealed && m_modeSet && m_savedCrtc) {
++    if (canIoctl && !m_planuxLocked && !m_scanoutSealed && m_modeSet && m_savedCrtc) {
+         const bool enabled = m_savedCrtc->mode_valid;
+         const int restored = drmModeSetCrtc(m_device.fd, m_savedCrtc->crtc_id,
+                        enabled ? m_savedCrtc->buffer_id : 0,
+--- a/linux-desktop/native-session/drm_scanout_blackout.h
++++ b/linux-desktop/native-session/drm_scanout_blackout.h
+@@ -25,4 +25,7 @@
+  */
+ bool disableAll(int fd, QString *error = nullptr, const std::atomic_bool *cancelled = nullptr);
+ 
++// Only the selected connector, CRTC and lock framebuffer may be active.
++bool verifyLock(int fd, unsigned connector, unsigned crtc, unsigned fb);
++
+ } // namespace DrmScanout
+--- a/linux-desktop/native-session/drm_scanout_blackout.cpp
++++ b/linux-desktop/native-session/drm_scanout_blackout.cpp
+@@ -239,6 +239,37 @@
+ 
+ } // namespace
+ 
++bool DrmScanout::verifyLock(int fd, unsigned connector, unsigned crtc, unsigned fb)
++{
++    Topology topology;
++    std::vector<Property> properties;
++    if (!connector || !crtc || !fb || !readTopology(fd, topology, nullptr)
++        || !readScanoutProperties(fd, topology, properties, nullptr)
++        || !confirmExclusiveMaster(fd, topology, properties, nullptr))
++        return false;
++    bool routed = false, activeCrtc = false, bound = false;
++    // readScanoutProperties emits one link per connector, then a pair
++    // (active, mode) or (CRTC, FB) for each CRTC or plane in topology order.
++    auto value = properties.cbegin();
++    for (const auto &[id, type] : topology) {
++        const auto first = (value++)->value;
++        if (type == DRM_MODE_OBJECT_CONNECTOR) {
++            if (first != (id == connector ? crtc : 0)) return false;
++            routed |= id == connector;
++        } else {
++            const auto second = (value++)->value;
++            if (type == DRM_MODE_OBJECT_CRTC) {
++                if (first != (id == crtc) || (second != 0) != (id == crtc)) return false;
++                activeCrtc |= id == crtc;
++            } else if (first || second) {
++                if (bound || first != crtc || second != fb) return false;
++                bound = true;
++            }
++        }
++    }
++    return routed && activeCrtc && bound && confirmTopology(fd, topology, nullptr);
++}
++
+ bool DrmScanout::disableAll(int fd, QString *error, const std::atomic_bool *cancelled)
+ {
+     const auto activeRequest = [&] {
+--- a/linux-desktop/native-session/input_backend.h
++++ b/linux-desktop/native-session/input_backend.h
+@@ -15,6 +15,7 @@
+ #include <libinput.h>
+ #include <xkbcommon/xkbcommon.h>
+ 
++class PlanuxNativeLock;
+ struct udev;
+ class QWindow;
+ class MacosLinuxCursor;
+@@ -32,6 +33,8 @@
+                 QString *error);
+     bool addDevice(LogindBridge *bridge, uint major, uint minor, QString *error);
+     void setTargetWindow(QWindow *window);
++    void setNativeLock(PlanuxNativeLock *lock) { m_lock = lock; }
++    void resetLockInput() { resetInputState(false); }
+     void setCursor(MacosLinuxCursor *cursor);
+     void pause();
+     void stop();
+@@ -81,6 +84,7 @@
+     void dispatch();
+ 
+ private:
++    PlanuxNativeLock *m_lock = nullptr;
+     friend class InputBackendTestAccess;
+     struct DeviceFd {
+         uint major = 0;
+--- a/linux-desktop/native-session/input_backend.cpp
++++ b/linux-desktop/native-session/input_backend.cpp
+@@ -1,4 +1,5 @@
+ #include "input_backend.h"
++#include "native_lock.h"
+ #include "../src/input/keyboard_event_source.h"
+ #include "platform_cursor.h"
+ #include "../src/input/native_touchpad_gesture_protocol.h"
+@@ -534,7 +535,16 @@
+     m_alt = xkb_state_mod_name_is_active(m_xkbState, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0;
+     m_meta = xkb_state_mod_name_is_active(m_xkbState, XKB_MOD_NAME_LOGO, XKB_STATE_MODS_EFFECTIVE) > 0;
+     if (!window) return;
+-    const int key = qtKey(sym); if (!key) return;
++    const int key = qtKey(sym);
++    // Route physical keys before QWindowSystemInterface, IME and shortcuts.
++    if (m_lock && (m_lock->locked() || key == Qt::Key_L)) {
++        char input[64]{};
++        if (down) xkb_state_key_get_utf8(m_xkbState, code, input, sizeof(input));
++        const bool consumed = m_lock->filterKey(key, modifiers(), down, input);
++        explicit_bzero(input, sizeof(input));
++        if (consumed) return;
++    }
++    if (!key) return;
+     if (isBrightnessKey(sym)) {
+         if (down) m_brightnessKeys.insert(sym, BrightnessKeyState{code, sym, key});
+         else m_brightnessKeys.remove(sym);
+@@ -571,7 +581,8 @@
+         // before the physical release. Shared holds produce one seat edge.
+         keys.insert(evdevCode, code);
+         if (++m_keyHolds[code] != 1) return;
+-        emergencyKeyCheck(xkb_state_key_get_one_sym(m_xkbState, code), LIBINPUT_KEY_STATE_PRESSED);
++        if (!m_lock || !m_lock->locked())
++            emergencyKeyCheck(xkb_state_key_get_one_sym(m_xkbState, code), LIBINPUT_KEY_STATE_PRESSED);
+         handleKeyboardTransition(code, true, m_targetWindow);
+         return;
+     }
+@@ -811,7 +822,10 @@
+ 
+ void InputBackend::handleEvent(libinput_event *event)
+ {
+-    if (m_nativeTransport) m_nativeTransport->observeEvent(libinput_event_get_type(event));
++    const auto type = libinput_event_get_type(event);
++    if (m_lock && m_lock->locked() && type != LIBINPUT_EVENT_KEYBOARD_KEY
++        && type != LIBINPUT_EVENT_DEVICE_ADDED && type != LIBINPUT_EVENT_DEVICE_REMOVED) return;
++    if (m_nativeTransport) m_nativeTransport->observeEvent(type);
+     switch (libinput_event_get_type(event)) {
+     case LIBINPUT_EVENT_DEVICE_ADDED:
+         loadConfiguredCapsAliases();
+--- a/linux-desktop/native-session/platform_integration.h
++++ b/linux-desktop/native-session/platform_integration.h
+@@ -9,6 +9,7 @@
+ #include "logind_bridge.h"
+ #include "drm_output.h"
+ #include "input_backend.h"
++#include "native_lock.h"
+ #include "timing_telemetry.h"
+ #include <QSize>
+ #include <memory>
+@@ -66,6 +67,7 @@
+      * state is published by the owning QPA. Pause, resume and destruction
+      * invalidate old results. Repeated or unavailable requests return false. */
+     bool beginScanoutBlackout();
++    void *lockAttachment() { return m_lock ? &m_lock->attach : nullptr; }
+     /** Return the controlled logind session path, or empty if control is
+      * unavailable. GUI thread only. This does not make a D-Bus request. */
+     QString controlledLogindSessionPath() const;
+@@ -108,6 +110,7 @@
+     std::shared_ptr<DrmBlackoutJob> m_blackoutJob;
+     LogindPauseRequest m_deferredBlackoutPause;
+     bool m_blackoutRequested = false;
++    QScopedPointer<PlanuxNativeLock> m_lock;
+     QScopedPointer<InputBackend> m_input;
+     QScopedPointer<MacosLinuxScreen> m_screen;
+     mutable QScopedPointer<QPlatformNativeInterface> m_nativeInterface;
+--- a/linux-desktop/native-session/vulkan_output_platform.cpp
++++ b/linux-desktop/native-session/vulkan_output_platform.cpp
+@@ -688,6 +688,7 @@
+ void *MacosLinuxVulkanNativeInterface::nativeResourceForIntegration(const QByteArray &resource)
+ {
+     if (resource == MACOS_VULKAN_OUTPUT_RESOURCE) return &m_contract;
++    if (resource == "planux-native-lock") return m_integration->lockAttachment();
+     if (resource == NativePointerMotion::resourceName) return this;
+     if (resource == NativePointerCursorV1::resourceName) return &m_cursorContract;
+     if (resource == NativeDrmBlackoutV1::resourceName) return &m_blackoutContract;
+--- a/linux-desktop/native-session/platform_integration.cpp
++++ b/linux-desktop/native-session/platform_integration.cpp
+@@ -107,6 +107,27 @@
+     if (!context) return;
+     if (!inputReady) { failSession(error); return; }
+     m_input->setCursor(static_cast<MacosLinuxCursor *>(m_screen->cursor()));
++    if (qgetenv("PLANUX_DESKTOP") == "plaos") {
++        m_lock.reset(new PlanuxNativeLock({
++            [this](bool locked) {
++                m_output->setPlanuxLocked(locked);
++                m_input->resetLockInput();
++                auto *gpu = dynamic_cast<MacosLinuxVulkanNativeInterface *>(m_nativeInterface.data());
++                if (locked) {
++                    if (gpu) gpu->notifyPaused(false);
++                } else {
++                    m_screen->invalidateOutputState();
++                    if (gpu) gpu->notifyResumed();
++                }
++            },
++            [this](int dots, const QString &message, bool verify) {
++                return !m_failed && m_logind->allDevicesAvailable()
++                    && m_output->paintLock(dots, message, verify);
++            },
++            [this] { failSession(QStringLiteral("cannot verify native lock output")); }
++        }));
++        m_input->setNativeLock(m_lock.data());
++    }
+     publishInitializedDevices();
+ }
+ 
+@@ -178,6 +199,7 @@
+ {
+     const QPointer<QObject> context(m_callbackContext.data());
+     if (!context || !m_logind->isCurrentPause(request)) return;
++    if (m_lock) m_lock->seatLost();
+     const bool cooperative = request.kind == QStringLiteral("pause");
+     const bool force = request.kind == QStringLiteral("force");
+     if (!cooperative && !force) { failSession(QStringLiteral("logind revoked leased device: %1").arg(request.kind)); return; }
+@@ -355,11 +377,16 @@
+         if (!resumed) { failSession(error); return; }
+     }
+     if (!current()) return;
+-    if (m_screen) m_screen->invalidateOutputState();
++    if (m_lock) m_lock->seatRestored();
++    if (!current() || m_failed) return;
++    if (m_screen && !(m_lock && m_lock->locked())) m_screen->invalidateOutputState();
+     if (!current()) return;
+     if (qApp) qApp->setProperty("macosNativeSessionActive", true);
+     if (!current()) return;
+-    if (auto *vulkan = dynamic_cast<MacosLinuxVulkanNativeInterface *>(m_nativeInterface.data())) vulkan->notifyResumed();
++    if (!m_lock || !m_lock->locked()) {
++        if (auto *vulkan = dynamic_cast<MacosLinuxVulkanNativeInterface *>(m_nativeInterface.data()))
++            vulkan->notifyResumed();
++    }
+     if (!current()) return;
+     writeState(QStringLiteral("resumed"));
+ }
+@@ -452,6 +479,7 @@
+     m_destroying = true;
+     const QPointer<QObject> lifetime(m_lifetime.data());
+     // Revoke the callback epoch before any teardown operation can reenter.
++    if (m_lock) m_lock->seatLost();
+     m_callbackContext.reset();
+     if (!lifetime) return;
+     if (m_blackoutJob) {
+--- a/linux-desktop/compositor/compositor_registry.h
++++ b/linux-desktop/compositor/compositor_registry.h
+@@ -69,7 +69,8 @@
+     // Internal compositor boundary, deliberately not invokable from QML/control.
+     bool beginSecurityIsolation(QObject *owner, const QVector<SessionSecurity::Output> &outputs);
+     void failSecurityIsolation();
+-    bool ordinaryAccessAllowed() const { return m_security.ordinaryAccessAllowed(); }
++    void setPlanuxLocked(bool locked);
++    bool ordinaryAccessAllowed() const { return !m_planuxLocked && m_security.ordinaryAccessAllowed(); }
+     /** GUI-thread query of accepted native blackout intent. Remains true if
+      * the isolate owner disappears during focus or capture callbacks. */
+     bool nativeBlackoutRequested() const { return m_nativeBlackoutRequested; }
+@@ -375,6 +376,7 @@
+     void applySecurityIsolation();
+     void observeSecuritySeat(QWaylandSeat *seat);
+     bool rejectOrdinaryAccess(QString *reason) const;
++    bool m_planuxLocked = false;
+     SessionSecurity m_security;
+     bool m_nativeBlackoutRequested = false;
+     QPointer<QObject> m_securityOwner;
+--- a/linux-desktop/compositor/compositor_registry.cpp
++++ b/linux-desktop/compositor/compositor_registry.cpp
+@@ -143,6 +143,30 @@
+     if (ordinaryAccessAllowed()) return false;
+     if (reason) *reason = QStringLiteral("session-isolated");
+     return true;
++}
++
++void CompositorRegistry::setPlanuxLocked(bool locked)
++{
++    // The irreversible security barrier remains authoritative on failure.
++    if (!m_security.ordinaryAccessAllowed() || m_planuxLocked == locked) return;
++    m_planuxLocked = locked;
++    if (locked) {
++        m_focusTransferTimer.stop();
++        m_focusTransferQueued = false;
++        m_queuedFocusSource = nullptr;
++        if (auto *seat = m_compositor ? m_compositor->defaultSeat() : nullptr) {
++            seat->setKeyboardFocus(nullptr);
++            seat->setMouseFocus(nullptr);
++#if QT_CONFIG(xkbcommon)
++            if (seat->keyboard()) QWaylandKeyboardPrivate::get(seat->keyboard())->resetKeyboardState();
++#endif
++            if (seat->drag()) seat->drag()->cancelDrag();
++            for (auto *client : m_compositor->clients()) seat->sendTouchCancelEvent(client);
++        }
++    } else {
++        if (m_focusedWindow && m_focusedWindow->mapped()) focusWindow(m_focusedWindow);
++        else ensureCurrentSpaceFocus();
++    }
+ }
+ 
+ bool CompositorRegistry::beginSecurityIsolation(QObject *owner,
+@@ -439,7 +463,7 @@
+     auto *item = qobject_cast<CompositorSurfaceItem *>(itemObject);
+     if (!window || !item || !m_liveWindows.contains(window)) return;
+     m_surfaceItems.insert(window, item);
+-    if (!ordinaryAccessAllowed()) item->setInputEventsEnabled(false);
++    if (!m_security.ordinaryAccessAllowed()) item->setInputEventsEnabled(false);
+     if (window->isX11()) {
+         item->setSurface(window->surface());
+         item->setPrimary();
+--- a/linux-desktop/compositor/compositor_application.cpp
++++ b/linux-desktop/compositor/compositor_application.cpp
+@@ -20,6 +20,7 @@
+ #include <wayland-server-core.h>
+ #include "compositor_scene.h"
+ #include "session_lock_supervisor.h"
++#include "../native-session/native_lock.h"
+ #include "../rendering/native_logind_session.h"
+ #include "text_input_v3_adapter.h"
+ #include "brightness_shortcut_filter.h"
+@@ -712,6 +713,25 @@
+                      brightnessFilter, [brightnessFilter] { brightnessFilter->setEnabled(false); });
+     QObject::connect(registry, &CompositorRegistry::securityIsolationChanged,
+                      gestures, [gestures] { gestures->setEnabled(false); });
++    if (qgetenv("PLANUX_DESKTOP") == "plaos") {
++        auto *platform = QGuiApplication::platformNativeInterface();
++        auto *attach = platform ? static_cast<PlanuxNativeLock::Attach *>(
++            platform->nativeResourceForIntegration("planux-native-lock")) : nullptr;
++        if (!standaloneSession || !attach || !(*attach)(
++                [guard = QPointer<CompositorRegistry>(registry), capture = pointerCapture.get(),
++                 gestures, gestureSettings, brightnessFilter, scene](bool locked) {
++                    if (!guard) return;
++                    guard->setPlanuxLocked(locked);
++                    const bool allow = guard->ordinaryAccessAllowed();
++                    if (capture) capture->setInputAllowed(allow);
++                    gestures->setEnabled(allow && gestureSettings->enabled());
++                    brightnessFilter->setEnabled(allow);
++                    if (locked && scene->screenshotOverlay()) scene->screenshotOverlay()->cancel();
++                })) {
++            qCritical("Planux native lock service unavailable");
++            return 4;
++        }
++    }
+     control->setOwnedShellExpected(ownedShellExpected);
+     control->setStandaloneSession(standaloneSession);
+ 

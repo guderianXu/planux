@@ -1,0 +1,7 @@
+config BR2_PACKAGE_PYTHON_NVIDIA_ML_PY
+	bool "python-nvidia-ml-py"
+	depends on BR2_PACKAGE_PYTHON3
+	help
+	  NVIDIA's Python bindings for the NVIDIA Management Library.
+
+	  https://pypi.org/project/nvidia-ml-py/

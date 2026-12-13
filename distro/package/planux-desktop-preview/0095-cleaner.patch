@@ -1,0 +1,87 @@
+diff -ruN orig/linux-desktop/CMakeLists.txt updated/linux-desktop/CMakeLists.txt
+--- orig/linux-desktop/CMakeLists.txt	2026-12-13 16:35:03.000000000 +0800
++++ updated/linux-desktop/CMakeLists.txt	2026-12-13 16:35:59.855304666 +0800
+@@ -21,6 +21,10 @@
+ set(CMAKE_AUTOGEN_PARALLEL "1" CACHE STRING "Maximum concurrent Qt autogen tasks")
+ 
+ find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Network DBus)
++add_subdirectory(cleaner)
++if(PLANUX_CLEANER_ONLY)
++    return()
++endif()
+ find_package(Qt6 6.4 REQUIRED COMPONENTS CorePrivate)
+ if(BUILD_TESTING)
+     include(cmake/DesktopTesting.cmake)
+diff -ruN orig/linux-desktop/qml/MacosDesktop/BentoGrid.qml updated/linux-desktop/qml/MacosDesktop/BentoGrid.qml
+--- orig/linux-desktop/qml/MacosDesktop/BentoGrid.qml	2026-12-13 16:35:00.000000000 +0800
++++ updated/linux-desktop/qml/MacosDesktop/BentoGrid.qml	2026-12-13 16:35:59.856304664 +0800
+@@ -107,6 +107,15 @@
+                     color: ThemeTokens.mutedText; font.pixelSize: 12
+                 }
+             }
++            MouseArea {
++                anchors.fill: parent
++                cursorShape: Qt.PointingHandCursor
++                acceptedButtons: Qt.LeftButton | Qt.RightButton
++                onClicked: mouse => {
++                    if (grid.inputRouter ? grid.inputRouter.isPrimaryButton(mouse.button) : mouse.button === Qt.LeftButton)
++                        planuxApps.openCleaner("")
++                }
++            }
+             Component.onCompleted: if (visible && typeof planuxApps !== "undefined") planuxApps.refreshVolumes()
+             onVisibleChanged: if (visible && typeof planuxApps !== "undefined") planuxApps.refreshVolumes()
+         }
+diff -ruN orig/linux-desktop/qml/MacosDesktop/FinderContent.qml updated/linux-desktop/qml/MacosDesktop/FinderContent.qml
+--- orig/linux-desktop/qml/MacosDesktop/FinderContent.qml	2026-12-13 16:34:59.000000000 +0800
++++ updated/linux-desktop/qml/MacosDesktop/FinderContent.qml	2026-12-13 16:35:59.858304661 +0800
+@@ -302,6 +302,7 @@
+                 {id: "open-with-other", label: "用其他应用打开…", enabled: content.fileApplicationCatalog !== null && content.selectionCount === 1 && !info.directory && info.readable},
+                 {id: "default-app-menu", label: "设为此类文件默认应用…", enabled: queryHandlers, children: defaults},
+                 {separator: true},
++                {id: "analyze", label: "分析此文件夹", enabled: content.selectionCount === 1 && info.directory && info.readable},
+                 {id: "move-to-trash", label: "移到废纸篓", enabled: content.modelObject.canCreateFolder && !content.modelObject.operationBusy},
+                 {separator: true},
+                 {id: "info", label: "显示简介", enabled: content.selectionCount === 1},
+@@ -1181,6 +1182,7 @@
+         else if (action === "move") moveDialog.openFor(target)
+         else if (action === "restore" && record && content.modelObject.canRestore(record.path))
+             content.modelObject.restorePath(record.path)
++        else if (action === "analyze") planuxApps.openCleaner(target)
+         else if (action === "move-to-trash") content.modelObject.trashSelection()
+         else if (action === "quick-look") quickLook.openFor(target)
+     }
+diff -ruN orig/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml updated/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml
+--- orig/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml	2026-12-13 16:35:00.000000000 +0800
++++ updated/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml	2026-12-13 16:35:59.856304664 +0800
+@@ -122,12 +122,7 @@
+             {title: "", rows: [
+                 {label: "总容量", value: identityValue("storageTotal"), kind: "value"},
+                 {label: "可用", value: identityValue("storageAvailable"), kind: "value"}]},
+-            {title: "", footer: "分类统计和清理功能尚未提供。", rows: [
+-                {label: "应用程序", icon: "applications", value: "待统计", kind: "info", explanation: "应用程序占用空间的分类统计尚未提供。"},
+-                {label: "文稿", icon: "documents", value: "待统计", kind: "info", explanation: "文稿占用空间的分类统计尚未提供。"},
+-                {label: "照片", icon: "photos", value: "待统计", kind: "info", explanation: "照片占用空间的分类统计尚未提供。"},
+-                {label: "废纸篓", icon: "trash", value: "待统计", kind: "info", explanation: "废纸篓占用空间的分类统计尚未提供。"},
+-                {label: "系统数据", icon: "general", value: "待统计", kind: "info", explanation: "系统数据占用空间的分类统计尚未提供。"}]}]
++            {title: "", rows: [{label: "管理储存空间…", kind: "action", cleaner: true}]}]
+         case "login-items": return [
+             {title: "后台App活动", footer: "这些App可在后台自动运行，执行同步数据和检查更新等任务。", empty: "后台App活动管理尚未提供", rows: []}]
+         case "sharing": return [
+@@ -323,7 +318,8 @@
+             onClicked: function(mouse) {
+                 if (!generalPane.primary(mouse.button)) return
+                 row.forceActiveFocus()
+-                if (row.itemData.route) generalPane.navigateRequested(row.itemData.route)
++                if (row.itemData.cleaner) planuxApps.openCleaner("")
++                else if (row.itemData.route) generalPane.navigateRequested(row.itemData.route)
+                 else generalPane.openInformation(row.itemData.label, row.itemData.explanation || "此功能尚未提供。")
+             }
+         }
+@@ -360,6 +356,7 @@
+             if ((row.interactive || (row.toggle && row.itemData.available === true))
+                     && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)) {
+                 if (row.toggle) generalPane.sharingActionRequested(row.itemData.unit, row.itemData.checked !== true, row.itemData.userService === true)
++                else if (row.itemData.cleaner) planuxApps.openCleaner("")
+                 else if (row.itemData.route) generalPane.navigateRequested(row.itemData.route)
+                 else generalPane.openInformation(row.itemData.label, row.itemData.explanation || "此功能尚未提供。")
+                 event.accepted = true

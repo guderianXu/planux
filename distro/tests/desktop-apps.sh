@@ -1,0 +1,71 @@
+#!/bin/dash
+# Run inside a fresh Planux desktop installation.
+set -eu
+export LC_ALL=C
+
+expect_output() {
+    expected=$1
+    shift
+    actual=$("$@")
+    case "$actual" in
+        *"$expected"*) printf '%s OK\n' "$1" ;;
+        *) printf '%s returned unexpected output: %s\n' "$1" "$actual" >&2; exit 1 ;;
+    esac
+}
+
+expect_output 'codex-cli 0.177.3' codex --version
+test -x /usr/bin/planux-codex
+test -r /usr/share/applications/planux-codex.desktop
+test -r /usr/share/icons/hicolor/scalable/apps/planux-codex.svg
+test -x /usr/libexec/plaos-computer-view
+test -x /usr/libexec/plaos-computer
+expect_output '/usr/libexec/plaos-computer' codex-computer mcp list
+# Ask the shipped loader to discover the skill without opening an application.
+python3 - <<'PY'
+import json
+import signal
+import subprocess
+
+requests = [
+    {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "planux_test", "version": "1"}}},
+    {"method": "initialized", "params": {}},
+    {"id": 2, "method": "skills/list", "params": {"forceReload": True}},
+]
+signal.alarm(20)
+with subprocess.Popen(["codex-computer", "app-server", "--listen", "stdio://"],
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8") as server:
+    for request in requests:
+        print(json.dumps(request), file=server.stdin, flush=True)
+        if "id" in request:
+            for line in server.stdout:
+                reply = json.loads(line)
+                if reply.get("id") == request["id"]:
+                    break
+            else:
+                raise SystemExit("Codex closed before answering " + request["method"])
+    server.stdin.close()
+signal.alarm(0)
+name = "plaos-computer-use"
+matches = [skill for entry in reply["result"]["data"] for skill in entry["skills"]
+           if skill["name"] == name and skill["scope"] == "admin"]
+if (len(matches) != 1 or not matches[0]["enabled"]
+        or matches[0]["path"] != f"/etc/codex/skills/{name}/SKILL.md"
+        or "$" + name not in matches[0]["interface"]["defaultPrompt"]):
+    raise SystemExit("Plaos Computer Use skill discovery failed")
+print("Plaos Computer Use skill OK")
+PY
+expect_output 'ripgrep' /usr/lib/planux-codex/codex-path/rg --version
+expect_output '1.4.8' btop --version
+expect_output 'Mozilla Firefox 153.8.0esr' firefox --version
+expect_output ': firefox.desktop' gio mime x-scheme-handler/https
+expect_output 'Mihomo' verge-mihomo -v
+test -x /usr/bin/clash-verge
+test -r /usr/share/applications/clash-verge.desktop
+test -x /usr/bin/nvidia-smi
+expect_output 'nvitop 1.7.2' nvitop --version
+
+# Read the system defaults independently of the desktop user's preferences.
+export GSETTINGS_BACKEND=memory
+expect_output "'Planux'" gsettings get org.gnome.desktop.interface gtk-theme
+expect_output "'close,minimize,maximize:'" gsettings get org.gnome.desktop.wm.preferences button-layout
+echo 'Planux desktop application checks passed'

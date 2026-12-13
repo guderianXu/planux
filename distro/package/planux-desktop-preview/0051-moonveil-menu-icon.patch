@@ -1,0 +1,63 @@
+Use the bundled ice-blue Moonveil mark for the Planux system menu.
+
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -296,6 +296,8 @@
+     URI MacosDesktop
+     IMPORT_PATH "${CMAKE_CURRENT_BINARY_DIR}"
+     VERSION 1.0
++    RESOURCES
++        qml/MacosDesktop/moonveil.svg
+     QML_FILES
+         qml/MacosDesktop/NotificationCenter.qml
+         qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/MacosDesktop/TopBar.qml
++++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+@@ -638,18 +638,6 @@
+         return state === "charging" || state === "pending-charge" || state === "正在充电"
+     }
+ 
+-    function directAsset(vectorKey, fallbackKey) {
+-        // The AppKit vector export is kept in both SVG and a 192×192 PNG
+-        // transport. Qt builds without the SVG image plugin must still use
+-        // the original exported mark rather than showing a blank image.
+-        var rasterKey = String(vectorKey).replace(".svg", ".png")
+-        var raster = assetProvider[rasterKey]
+-        if (raster !== undefined && String(raster).indexOf("fallback") === -1) return raster
+-        var candidate = assetProvider[vectorKey]
+-        if (candidate !== undefined && String(candidate).indexOf("fallback") === -1) return candidate
+-        return assetProvider[fallbackKey]
+-    }
+-
+     function clockText() {
+         var format = bar.menuState.showAmPm === true ? "AP h:mm" : "HH:mm"
+         if (bar.menuState.showSeconds === true) format = "AP h:mm:ss"
+@@ -922,12 +910,13 @@
+         Item {
+             id: appleMenuTrigger
+             property bool interactive: bar.standaloneSession || bar.planuxSession
+-            width: 18; height: 20
++            width: 28; height: 20
+             Image {
++                objectName: "systemMenuIcon"
+                 anchors.centerIn: parent
+-                width: 13; height: 13
+-                source: bar.directAsset("settings/vectors/icons/apple-logo.svg", "settings/icons/apple-logo.png")
+-                sourceSize.width: 192; sourceSize.height: 192
++                width: 25; height: 15
++                source: "moonveil.svg"
++                sourceSize: Qt.size(100, 60)
+                 fillMode: Image.PreserveAspectFit
+                 smooth: true; mipmap: true
+             }
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -150,8 +150,6 @@
+         QStringLiteral("dock/icons/terminal.png"),
+         QStringLiteral("dock/icons/activity.png"),
+         QStringLiteral("settings/icons/wifi.png"),
+-        QStringLiteral("settings/icons/apple-logo.png"),
+-        QStringLiteral("settings/vectors/icons/apple-logo.svg"),
+         QStringLiteral("settings/icons/bluetooth-symbol.png"),
+         QStringLiteral("settings/vectors/icons/bluetooth-symbol.svg"),
+         QStringLiteral("settings/icons/battery-symbol.png"),

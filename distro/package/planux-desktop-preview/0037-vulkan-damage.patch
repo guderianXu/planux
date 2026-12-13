@@ -1,0 +1,573 @@
+Track native Qt Quick client damage on the render thread and repair each
+rotating Vulkan image from its own last draw. Preserve color only on known,
+bounded updates. Use the original clearing pass for uncertain scene changes.
+
+--- /dev/null
++++ b/linux-desktop/compositor/surface_damage.h
+@@ -0,0 +1,49 @@
++#pragma once
++
++#include <QRegion>
++#include <QSGNode>
++#include <QScopedValueRollback>
++#include <QTransform>
++
++namespace OutputDamage {
++
++// Surface-local commits can be coalesced before the next Wayland view advance.
++// If any commit has ambiguous coordinates, refresh the whole item instead.
++class Pending {
++public:
++    void add(const QRegion &region, bool direct)
++    {
++        if (!direct || region.isEmpty()) m_unknown = true;
++        else m_bounds |= region.boundingRect();
++    }
++    QRect take()
++    {
++        const QRect known = m_unknown ? QRect() : m_bounds;
++        m_bounds = {};
++        m_unknown = false;
++        return known;
++    }
++private:
++    QRect m_bounds;
++    bool m_unknown = true; // A new surface has no trustworthy previous content.
++};
++
++// Only the geometry/material notification from a successful client update
++// has a known footprint. Unrelated dirty nodes invalidate the entire frame.
++struct SurfaceUpdate {
++    QSGNode *node;
++    QRect pixels;
++};
++inline thread_local SurfaceUpdate updating{};
++
++inline QRect footprint(const QRect &damage, const QSize &surface, const QTransform &transform)
++{
++    if (surface.isEmpty() || transform.type() > QTransform::TxTranslate) return {};
++    const QRect bounds(QPoint(), surface);
++    const QRect changed = damage.isEmpty() ? bounds : damage.intersected(bounds);
++    if (changed.isEmpty()) return {};
++    // Include the bilinear filter footprint and round fractional translations out.
++    return transform.mapRect(QRectF(changed)).toAlignedRect().adjusted(-1, -1, 1, 1);
++}
++
++} // namespace OutputDamage
+--- /dev/null
++++ b/linux-desktop/compositor/output_damage.h
+@@ -0,0 +1,229 @@
++#pragma once
++
++#include <array>
++#include <QHash>
++#include <QSet>
++#include <QQuickWindow>
++#include <QQuickRenderTarget>
++#include "surface_damage.h"
++#include <QtQuick/private/qquickclipnode_p.h>
++#include <QtQuick/private/qquickitem_p.h>
++#include <QtQuick/private/qquickrectangle_p.h>
++#include <QtQuick/private/qquickwindow_p.h>
++#include <QtQuick/private/qsgrenderer_p.h>
++#include <rhi/qrhi.h>
++
++// All scene graph and attachment state lives on the render thread.
++namespace OutputDamage {
++
++// The native pool uses two, four or six images. Keep each frame's actual
++// change, not the expanded repair drawn to a particular image.
++class History {
++public:
++    QRect advance(const QSize &size, QRect changed, quint64 &lastDraw)
++    {
++        const QRect screen(QPoint(), size);
++        changed = changed.intersected(screen);
++        if (changed.isEmpty()) changed = screen;
++        QRect repair = screen;
++        if (m_size != size) {
++            m_size = size;
++            changed = screen;
++        }
++        if (lastDraw && lastDraw <= m_frame && m_frame - lastDraw <= m_previous.size()) {
++            repair = changed;
++            for (quint64 step = lastDraw; step < m_frame; ++step)
++                repair |= m_previous[step % m_previous.size()];
++        }
++        m_previous[m_frame % m_previous.size()] = changed;
++        lastDraw = ++m_frame;
++        // A large bounding box rarely pays for loading the previous attachment.
++        if (qint64(repair.width()) * repair.height() * 2 >= qint64(size.width()) * size.height())
++            return screen;
++        return repair;
++    }
++private:
++    quint64 m_frame = 0;
++    QSize m_size;
++    std::array<QRect, 5> m_previous{};
++};
++
++// Keep the original clear-on-load target for full redraws. Lazily create
++// a second view of the same image for passes which retain untouched pixels.
++struct RetainedTarget {
++    quint64 lastDraw = 0;
++    std::unique_ptr<QRhiRenderPassDescriptor> pass;
++    std::unique_ptr<QRhiTextureRenderTarget> target;
++
++    bool prepare(QRhi *rhi, QRhiTexture *texture, QRhiRenderBuffer *depth)
++    {
++        if (target) return true;
++        target.reset(rhi->newTextureRenderTarget(
++            QRhiTextureRenderTargetDescription(QRhiColorAttachment(texture), depth),
++            QRhiTextureRenderTarget::PreserveColorContents));
++        pass.reset(target->newCompatibleRenderPassDescriptor());
++        target->setRenderPassDescriptor(pass.get());
++        if (target->create()) return true;
++        target.reset();
++        pass.reset();
++        return false;
++    }
++};
++
++class Tracker final : public QSGAbstractRenderer {
++public:
++    ~Tracker() override { setRootNode(nullptr); }
++    void renderScene() override {} // Observer only. Qt Quick still draws the entire layer stack.
++
++    // Called after sync with the GUI thread blocked. The caller selected the
++    // normal clearing target before sync. An empty rectangle means full redraw.
++    QRect prepare(QQuickWindow *window, QRhi *rhi, QRhiTexture *texture,
++                  QRhiRenderBuffer *depth, RetainedTarget &image, bool eligible,
++                  bool *partialMove = nullptr)
++    {
++        const QSize size = texture->pixelSize();
++        const QRect screen(QPoint(), size);
++        auto *renderer = QQuickWindowPrivate::get(window)->renderer;
++        auto *root = renderer ? renderer->rootNode() : nullptr;
++        if (root != rootNode()) setRootNode(root);
++        auto *content = window->contentItem();
++        auto *clip = QQuickItemPrivate::get(content)->clipNode();
++        if (m_structureDirty) {
++            m_unsafe = !root || unsafeSubtree(root);
++            m_structureDirty = false;
++        }
++        auto *world = eligible && root && clip && !m_unsafe && window->effectiveDevicePixelRatio() == 1
++            && size == window->size() && content->size() == QSizeF(size)
++            ? opaqueWorld(content, size) : nullptr;
++        if (world) updateWindows(world, content);
++        else m_windows.clear();
++        const bool safe = world && !m_unknown && !m_damage.isEmpty();
++        const bool moved = !m_moving.isEmpty();
++        m_moving.clear();
++        const QRect repair = m_history.advance(size, safe ? m_damage : screen, image.lastDraw);
++        m_unknown = false;
++        m_damage = {};
++        const bool partial = repair != screen && image.prepare(rhi, texture, depth);
++        if (partialMove) *partialMove = partial && moved;
++        if (partial)
++            window->setRenderTarget(QQuickRenderTarget::fromRhiRenderTarget(image.target.get()));
++        // The root clip covers every draw, including translucent surfaces above
++        // the client. Restore its ordinary bounds before any full render.
++        if (clip) {
++            QScopedValueRollback<bool> ignore(m_changingClip, true);
++            const QRectF bounds = partial ? QRectF(repair) : content->clipRect();
++            if (clip->rect() != bounds) {
++                clip->setRect(bounds);
++                clip->update();
++            }
++        }
++        return partial ? repair : QRect();
++    }
++
++protected:
++    void nodeChanged(QSGNode *node, QSGNode::DirtyState state) override
++    {
++        if (m_changingClip) return;
++        if (state & (QSGNode::DirtyNodeAdded | QSGNode::DirtyNodeRemoved | QSGNode::DirtyUsePreprocess))
++            m_structureDirty = true;
++        if (state == QSGNode::DirtyMatrix && m_windows.contains(node)) {
++            m_moving.insert(node);
++            return;
++        }
++        if (node == updating.node && !updating.pixels.isEmpty()
++            && !(state & ~(QSGNode::DirtyGeometry | QSGNode::DirtyMaterial))) {
++            m_damage |= updating.pixels;
++        } else {
++            m_unknown = true;
++        }
++    }
++
++private:
++    static bool unsafeSubtree(QSGNode *node)
++    {
++        // Preprocess and custom render nodes can mutate pixels after sync.
++        for (auto *child = node->firstChild(); child; child = child->nextSibling()) {
++            if (child->type() == QSGNode::RenderNodeType || child->type() == QSGNode::RootNodeType
++                || child->flags().testFlag(QSGNode::UsePreprocess) || unsafeSubtree(child))
++                return true;
++        }
++        return false;
++    }
++
++    // Include children extending outside the window (shadow rings, popups,
++    // subsurfaces), even when their parent does not clip to its own bounds.
++    static QRectF visualBounds(QQuickItem *item, QQuickItem *content)
++    {
++        QRectF bounds = item->mapRectToItem(content, item->boundingRect());
++        for (auto *child : item->childItems()) {
++            if (child->isVisible())
++                bounds |= visualBounds(child, content);
++        }
++        return bounds;
++    }
++
++    void updateWindows(QQuickItem *world, QQuickItem *content)
++    {
++        // Rebuild after unclassified changes, including removal and reparenting.
++        // Stored node addresses are identity keys only, never dereferenced.
++        if (m_unknown) m_windows.clear();
++        if (!m_unknown && m_moving.isEmpty()) return;
++        qsizetype matched = 0;
++        for (auto *item : world->childItems()) {
++            if (!item->isVisible() || item->objectName() != QStringLiteral("compositorMovingWindow"))
++                continue;
++            auto *node = QQuickItemPrivate::get(item)->itemNodeInstance;
++            if (!node || (!m_unknown && !m_moving.contains(node))) continue;
++            bool ok = false;
++            const auto transform = item->itemTransform(content, &ok);
++            if (!ok || transform.type() > QTransform::TxTranslate) {
++                m_windows.remove(node);
++                continue;
++            }
++            const auto bounds = visualBounds(item, content).toAlignedRect().adjusted(-1, -1, 1, 1);
++            if (!m_unknown) {
++                m_damage |= m_windows.value(node) | bounds;
++                ++matched;
++            }
++            m_windows.insert(node, bounds);
++        }
++        // An unmatched transform cannot be covered by the client damage alone.
++        if (!m_unknown && matched != m_moving.size()) {
++            m_unknown = true;
++            m_windows.clear();
++        }
++    }
++
++    static QQuickItem *opaqueWorld(QQuickItem *content, const QSize &size)
++    {
++        // A retained pass must overwrite the base before blending any client.
++        for (auto *scene : content->childItems()) {
++            if (scene->objectName() != QStringLiteral("compositorScene")) continue;
++            for (auto *world : scene->childItems()) {
++                if (world->objectName() != QStringLiteral("compositorBackdropWorld")) continue;
++                for (auto *base : world->childItems()) {
++                    if (base->objectName() != QStringLiteral("compositorOpaqueBase")) continue;
++                    auto *rect = qobject_cast<QQuickRectangle *>(base);
++                    if (!rect || rect->color().alpha() != 255 || rect->radius() != 0) return nullptr;
++                    for (auto *item = base; item != content; item = item->parentItem()) {
++                        if (!item || !item->isVisible() || item->opacity() != 1
++                            || item->size() != QSizeF(size) || !item->position().isNull()
++                            || item->scale() != 1 || item->rotation() != 0) return nullptr;
++                    }
++                    return world;
++                }
++            }
++        }
++        return nullptr;
++    }
++
++    QHash<QSGNode *, QRect> m_windows;
++    QSet<QSGNode *> m_moving;
++    History m_history;
++    QRect m_damage;
++    bool m_unknown = true;
++    bool m_structureDirty = true;
++    bool m_unsafe = true;
++    bool m_changingClip = false;
++};
++} // namespace OutputDamage
+--- a/linux-desktop/compositor/qml/CompositorScene.qml
++++ b/linux-desktop/compositor/qml/CompositorScene.qml
+@@ -13,7 +13,7 @@
+         objectName: "compositorBackdropWorld"
+         anchors.fill: parent
+         z: 0
+-        Rectangle { anchors.fill: parent; z:-200000; color:"#111722" }
++        Rectangle { objectName: "compositorOpaqueBase"; anchors.fill: parent; z:-200000; color:"#111722" }
+     }
+     Item {
+         id: panelWorld
+--- a/linux-desktop/compositor/qml/CompositorWindowItem.qml
++++ b/linux-desktop/compositor/qml/CompositorWindowItem.qml
+@@ -5,6 +5,7 @@
+ 
+ Item {
+     id: root
++    objectName: "compositorMovingWindow"
+     property var windowObject
+     property rect outputGeometry
+     property Item fullscreenTitleBarLayer
+--- a/linux-desktop/compositor/compositor_surface_item.h
++++ b/linux-desktop/compositor/compositor_surface_item.h
+@@ -4,6 +4,9 @@
+ #include <QVariantList>
+ #include <QWaylandQuickShellSurfaceItem>
+ #include <QWaylandSurface>
++#ifdef MACOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
++#include "surface_damage.h"
++#endif
+ 
+ class QSGTextureProvider;
+ class GpuSurfaceProvider;
+@@ -55,6 +58,8 @@
+     void claimToplevelStatePolicy();
+     bool acceptsPoint(const QPointF &point, bool includeHoverOnly = true) const;
+ #ifdef MACOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
++    QMetaObject::Connection m_damageConnection;
++    OutputDamage::Pending m_pendingDamage;
+     QMetaObject::Connection m_gpuPopupConnection;
+     mutable GpuSurfaceProvider *m_gpuProvider = nullptr;
+     bool m_gpuNode = false;
+--- a/linux-desktop/compositor/compositor_surface_item.cpp
++++ b/linux-desktop/compositor/compositor_surface_item.cpp
+@@ -29,6 +29,21 @@
+     }, this);
+     if (qEnvironmentVariableIntValue("MACOS_DESKTOP_GPU_CLIENTS") == 1)
+     {
++        // currentDamage() only describes the newest commit. Accumulate every
++        // commit until this view actually samples the replacement texture.
++        connect(this, &QWaylandQuickItem::surfaceChanged, this, [this] {
++            disconnect(m_damageConnection);
++            m_pendingDamage = {};
++            if (surface())
++                m_damageConnection = connect(surface(), &QWaylandSurface::damaged, this,
++                    [this](const QRegion &damage) {
++                        const auto size = surface()->destinationSize();
++                        m_pendingDamage.add(damage, surface()->bufferScale() == 1
++                            && surface()->contentOrientation() == Qt::PrimaryOrientation
++                            && surface()->sourceGeometry() == QRectF(QPointF(), size)
++                            && surface()->bufferSize() == size);
++                    });
++        });
+         setSubsurfaceHandler(this);
+         setAutoCreatePopupItems(false);
+         connect(this, &QWaylandQuickShellSurfaceItem::autoCreatePopupItemsChanged, this,
+@@ -265,6 +280,8 @@
+ {
+     QSGGeometry vertices{QSGGeometry::defaultAttributes_TexturedPoint2D(), 4};
+     GpuSurfaceMaterial material;
++    QRectF lastRect, lastSource;
++    bool lastSmooth = false;
+ 
+   public:
+     GpuSurfaceNode()
+@@ -274,12 +291,19 @@
+         setMaterial(&material);
+     }
+     void update(const std::shared_ptr<QSGTexture> &texture, const QRectF &rect,
+-                const QRectF &source, bool smooth)
+-    {
++                const QRectF &source, bool smooth, const QRect &pixels)
++    {
++        const bool unchanged = material.texture && lastRect == rect && lastSource == source
++            && lastSmooth == smooth && material.alpha == texture->hasAlphaChannel();
++        lastRect = rect;
++        lastSource = source;
++        lastSmooth = smooth;
+         material.texture = texture;
+         material.alpha = texture->hasAlphaChannel();
+         texture->setFiltering(smooth ? QSGTexture::Linear : QSGTexture::Nearest);
+         QSGGeometry::updateTexturedRectGeometry(&vertices, rect, source);
++        QScopedValueRollback<OutputDamage::SurfaceUpdate> scope(OutputDamage::updating,
++            OutputDamage::SurfaceUpdate{this, unchanged ? pixels : QRect()});
+         markDirty(QSGNode::DirtyGeometry | QSGNode::DirtyMaterial);
+     }
+ };
+@@ -420,7 +444,19 @@
+     const QRectF uv(source.x() * scale / ref.size().width(), source.y() * scale / ref.size().height(),
+                     source.width() * scale / ref.size().width(),
+                     source.height() * scale / ref.size().height());
+-    node->update(m_gpuProvider->current, rect, uv, smooth());
++    bool ok = false;
++    const auto transform = itemTransform(window()->contentItem(), &ok);
++    const auto size = surface()->destinationSize();
++    // Qt reports surface-local damage. Cropping, scaling and inverted
++    // textures use the complete item bounds to avoid underestimating damage.
++    const QRect damage = m_pendingDamage.take();
++    const bool simple = scale == 1 && ref.size() == size
++        && surface()->contentOrientation() == Qt::PrimaryOrientation
++        && uv == QRectF(0, 0, 1, 1) && rect.height() > 0;
++    const auto pixels = ok && QSizeF(size) == this->size()
++        ? OutputDamage::footprint(simple ? damage : QRect(), size, transform) : QRect();
++    node->update(m_gpuProvider->current, rect, uv, smooth(), pixels);
++
+     return node;
+ }
+ #endif
+--- a/linux-desktop/native-session/vulkan_dmabuf_import.cpp
++++ b/linux-desktop/native-session/vulkan_dmabuf_import.cpp
+@@ -301,6 +301,9 @@
+         VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+         barrier.srcAccessMask = acquireExternal ? 0 : access;
+         barrier.dstAccessMask = acquireExternal ? access : 0;
++        // A retained color attachment loads the image's previous contents.
++        if (acquireExternal && !client && oldLayout != VK_IMAGE_LAYOUT_UNDEFINED)
++            barrier.dstAccessMask |= VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
+         barrier.oldLayout = oldLayout;
+         barrier.newLayout = newLayout;
+         barrier.srcQueueFamilyIndex = acquireExternal ? otherFamily : queueFamily;
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.h
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.h
+@@ -14,6 +14,7 @@
+ #include "../native-session/timing_telemetry.h"
+ #include <memory>
+ namespace OutputColor { class Pass; }
++namespace OutputDamage { class Tracker; }
+ class GpuDmabufServer;
+ class QWaylandQuickCompositor;
+ #include <QElapsedTimer>
+@@ -142,7 +143,9 @@
+     qint64 m_lastKmsNs = 0, m_pendingSubmitNs = 0, m_pendingInputNs = 0;
+     quint64 m_invalidKmsTimestamps = 0, m_unknownKmsClocks = 0;
+     quint64 m_targetCacheHits = 0, m_targetCacheMisses = 0;
+-    quint64 m_fullRedraws = 0;
++    quint64 m_fullRedraws = 0, m_partialRedraws = 0, m_partialMoves = 0, m_savedPixels = 0;
++    bool m_damageEnabled = false;
++    QRect m_lastRepair;
+     qint64 m_lastCompletedNs=0, m_lastInputNs=0;
+     quint64 m_inputEvents=0;
+     std::unique_ptr<GpuDmabufServer> m_gpuClients;
+@@ -166,6 +169,8 @@
+     QRhiRenderPassDescriptor *m_renderPass = nullptr;
+     struct NativeTarget;
+     OutputTargetCache<NativeTarget> m_nativeTargets;
++    NativeTarget *m_currentTarget = nullptr;
++    std::unique_ptr<OutputDamage::Tracker> m_damageTracker;
+     bool m_nativeTargetAttached = false;
+     MacosVulkanOutputV1 *m_outputContract = nullptr;
+     MacosVulkanOutputFrame m_acquiredFrame{};
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -8,6 +8,7 @@
+ #include "../src/diagnostics/session_events.h"
+ #include "gpu_dmabuf_server.h"
+ #include "output_color_pass.h"
++#include "output_damage.h"
+ #include "../rendering/readback_image.h"
+ #include "../src/transient_json_writer.h"
+ #include "../rendering/blocking_deadline.h"
+@@ -98,6 +99,8 @@
+     qint64 workStart = 0, renderStart = 0, recordNs = 0, endNs = 0, finishNs = 0, targetNs = 0;
+     qint64 inputNs = 0;
+     qint64 latchedAt = 0;
++    QRect repair;
++    bool partialMove = false;
+     QSize depthSize;
+     bool depthReady = false;
+     quint64 cacheHits = 0, cacheMisses = 0;
+@@ -107,8 +110,11 @@
+     QRhiTexture *texture = nullptr;
+     QRhiTextureRenderTarget *target = nullptr;
+     QRhiRenderPassDescriptor *pass = nullptr;
++    OutputDamage::RetainedTarget retained;
+     ~NativeTarget()
+     {
++        retained.target.reset();
++        retained.pass.reset();
+         // Only QRhi views and attachments are owned here, never VkImage/GBM.
+         if (target) target->destroy();
+         delete target;
+@@ -511,6 +517,7 @@
+         // The allocator's external ownership barrier changed the layout while
+         // this wrapper was idle. Never reuse QRhi's previous layout estimate.
+         cached->texture->setNativeLayout(int(frame.initial_layout));
++        m_currentTarget = cached;
+         m_texture = cached->texture; m_target = cached->target; m_renderPass = cached->pass;
+         m_nativeTargetAttached = true;
+         return true;
+@@ -537,6 +544,7 @@
+         return false;
+     }
+     cached = m_nativeTargets.insert(key, std::move(entry));
++    m_currentTarget = cached;
+     m_texture = cached->texture; m_target = cached->target; m_renderPass = cached->pass;
+     m_nativeTargetAttached = true;
+     return true;
+@@ -547,6 +555,7 @@
+     if (!m_nativeTargetAttached) return;
+     if (m_window) m_window->setRenderTarget(QQuickRenderTarget{});
+     m_texture = nullptr; m_target = nullptr; m_renderPass = nullptr;
++    m_currentTarget = nullptr;
+     m_nativeTargetAttached = false;
+ }
+ 
+@@ -555,6 +564,7 @@
+     if (m_window) m_window->setRenderTarget(QQuickRenderTarget{});
+     m_outputColorPass.reset();
+     detachNativeTarget();
++    m_damageTracker.reset();
+     m_nativeTargets.clear();
+     // Render target owns/uses the compatible render pass and attachment; tear
+     // down in dependency order before destroying the texture/view.
+@@ -593,6 +603,8 @@
+     m_window->setVulkanInstance(m_vulkan);
+     m_window->setGeometry(0, 0, m_size.width(), m_size.height());
+     m_window->setColor(Qt::transparent);
++    m_damageEnabled = m_nativeOutput && qEnvironmentVariable("PLANUX_VULKAN_DAMAGE") != QStringLiteral("0");
++    if (m_damageEnabled) m_window->contentItem()->setClip(true);
+     m_window->contentItem()->setSize(m_size);
+     if (!initializeNativeOutput(errorString)) {
+         shutdown();
+@@ -835,7 +847,16 @@
+     const auto syncStart = monotonicNs();
+     m_renderControl->polishItems();
+     reply->latchedAt = WaylandFrameLatch::now();
+-    onRenderThread([this] { m_renderControl->sync(); });
++    const bool eligible = !m_captureSecurityRevoked && !reply->portal && !reply->capture
++        && !reply->mapped && !reply->outputColorFailed;
++    onRenderThread([this, reply, eligible] {
++        m_renderControl->sync();
++        if (m_damageEnabled && m_currentTarget) {
++            if (!m_damageTracker) m_damageTracker = std::make_unique<OutputDamage::Tracker>();
++            reply->repair = m_damageTracker->prepare(m_window, m_rhi, m_texture, m_depthStencil,
++                                                     m_currentTarget->retained, eligible, &reply->partialMove);
++        }
++    });
+     m_polishSync.add(monotonicNs() - syncStart);
+     QMetaObject::invokeMethod(m_renderWorker, [this, reply] {
+         Rendering::BlockingDeadline deadline;
+@@ -915,7 +936,15 @@
+         m_colorProfile.status = QStringLiteral("gpu-fallback");
+         m_colorProfile.lut.clear();
+     }
+-    ++m_fullRedraws;
++    m_lastRepair = reply->repair;
++    if (m_lastRepair.isEmpty()) {
++        ++m_fullRedraws;
++    } else {
++        ++m_partialRedraws;
++        if (reply->partialMove) ++m_partialMoves;
++        m_savedPixels += quint64(m_size.width()) * m_size.height()
++            - quint64(m_lastRepair.width()) * m_lastRepair.height();
++    }
+     const auto now = TimingTelemetry::monotonicNowNs();
+     if (m_frameIntervals.enabled()) {
+         if (!m_nativeOutput) {
+@@ -1084,9 +1113,14 @@
+         {"status", m_colorProfile.status.isEmpty() ? QStringLiteral("unassigned") : m_colorProfile.status},
+         {"profile_sha256", m_colorProfile.sha256}, {"applied", m_outputColorApplied}
+     };
+-    object["damage"] = QJsonObject{{"full_redraws",qint64(m_fullRedraws)},
+-        {"partial_redraws",0},{"partial_enabled",false},
+-        {"fallback_reason",QStringLiteral("complete Qt Quick scene/effect damage unavailable")}};
++    object["damage"] = QJsonObject{{"full_redraws", qint64(m_fullRedraws)},
++        {"partial_redraws", qint64(m_partialRedraws)}, {"partial_enabled", m_damageEnabled},
++        {"fallback_reason", m_damageEnabled ? QStringLiteral("unverified scene or insufficient buffer history")
++                                           : QStringLiteral("disabled or non-native output")},
++        {"partial_moves", qint64(m_partialMoves)},
++        {"pixels_outside_clip", qint64(m_savedPixels)},
++        {"last_clip", QJsonArray{m_lastRepair.x(), m_lastRepair.y(),
++                                  m_lastRepair.width(), m_lastRepair.height()}}};
+     if (m_gpuClients) {
+         const auto stats = m_gpuClients->statistics();
+         object[QStringLiteral("gpu_client_dmabuf")] = stats;

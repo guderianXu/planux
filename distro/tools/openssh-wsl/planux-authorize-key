@@ -1,0 +1,45 @@
+#!/usr/bin/python3 -I
+"""Append one public key to the Planux desktop user's authorized_keys."""
+import fcntl
+import stat
+import os
+from pathlib import Path
+import pwd
+import subprocess
+import sys
+
+user = pwd.getpwuid(os.getuid())
+if user.pw_name != "planux" or os.geteuid() != user.pw_uid or user.pw_uid == 0:
+    sys.exit("Run as planux")
+line = sys.stdin.buffer.read(16385).strip()
+fields = line.split(None, 2)
+if (len(line) > 16384 or b"\n" in line or b"\r" in line or len(fields) < 2 or
+        fields[0] not in (b"ssh-ed25519", b"ssh-rsa", b"ecdsa-sha2-nistp256",
+                          b"ecdsa-sha2-nistp384", b"ecdsa-sha2-nistp521",
+                          b"sk-ssh-ed25519@openssh.com", b"sk-ecdsa-sha2-nistp256@openssh.com")):
+    sys.exit("Expected one OpenSSH public key")
+key = b" ".join(fields[:2])
+subprocess.run(["/usr/bin/ssh-keygen", "-lf", "-"], input=key+b"\n", check=True)
+os.umask(0o077)
+directory = Path(user.pw_dir) / ".ssh"
+directory.mkdir(mode=0o700, exist_ok=True)
+if directory.is_symlink() or directory.stat().st_uid != user.pw_uid:
+    sys.exit("Invalid .ssh directory")
+directory.chmod(0o700)
+file = directory / "authorized_keys"
+fd = os.open(file, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+with os.fdopen(fd, "a+b") as stream:
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != user.pw_uid:
+        sys.exit("Invalid authorized_keys file")
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    os.fchmod(fd, 0o600)
+    stream.seek(0)
+    old = stream.read()
+    if any(fields[1] in row.split() for row in old.splitlines()):
+        print("Key already present. Existing restrictions preserved.")
+    else:
+        if old and not old.endswith(b"\n"):
+            stream.write(b"\n")
+        stream.write(key + b"\n")
+        print("Public key added for planux")

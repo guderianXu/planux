@@ -1,0 +1,200 @@
+Subject: [PATCH] Decode 4K aerials using WSL NVDEC and reuse OpenGL textures
+
+--- a/linux-desktop/src/linux_adapters/wallpaper_movie_source.h
++++ b/linux-desktop/src/linux_adapters/wallpaper_movie_source.h
+@@ -10,6 +10,7 @@
+     QString path;
+     double framesPerSecond = 0;
+     QSize size;
++    bool tenBit = false;
+ };
+ 
+ // Runs on the wallpaper worker. Where the source publishes temporal HEVC
+--- a/linux-desktop/src/linux_adapters/wallpaper_movie_source.cpp
++++ b/linux-desktop/src/linux_adapters/wallpaper_movie_source.cpp
+@@ -12,6 +12,7 @@
+ 
+ extern "C" {
+ #include <libavformat/avformat.h>
++#include <libavutil/pixdesc.h>
+ }
+ 
+ namespace {
+@@ -185,7 +186,13 @@
+     const double sourceRate = av_q2d(stream->avg_frame_rate);
+     const bool rateKnown = std::isfinite(sourceRate) && sourceRate > 0;
+     const QSize size(codec->width, codec->height);
+-    const WallpaperMovieSource original{path, rateKnown ? std::min(sourceRate, refreshRate) : refreshRate, size};
++    const auto *format = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(codec->format));
++    // MOV supplies hvcC before the first frame has a decoded pixel format.
++    const bool hevcConfig = codec->codec_id == AV_CODEC_ID_HEVC && codec->extradata_size >= 23
++            && codec->extradata[0] == 1;
++    const bool tenBit = hevcConfig ? (codec->extradata[17] & 7) == 2
++                                    : (format && format->comp[0].depth == 10);
++    const WallpaperMovieSource original{path, rateKnown ? std::min(sourceRate, refreshRate) : refreshRate, size, tenBit};
+     if (codec->codec_id != AV_CODEC_ID_HEVC || !rateKnown || sourceRate <= refreshRate * 1.035
+         || codec->extradata_size < 23 || codec->extradata[0] != 1)
+         return original;
+@@ -197,8 +204,9 @@
+ 
+     const QFileInfo source(path);
+     const QString edition = path + QStringLiteral(".qt-wallpaper-layer-v1-%1.mov").arg(layer.id);
++    const WallpaperMovieSource selected{edition, std::min(refreshRate, layer.rate), size, tenBit};
+     if (existingEdition(edition, source))
+-        return {edition, std::min(refreshRate, layer.rate), size};
++        return selected;
+     QTemporaryFile pending(edition + ".part-XXXXXX");
+     if (!pending.open()) return original;
+     pending.close();
+@@ -209,5 +217,5 @@
+         if (!pending.rename(edition) && !existingEdition(edition, source)) return original;
+         if (pending.fileName() == edition) pending.setAutoRemove(false);
+     }
+-    return {edition, std::min(refreshRate, layer.rate), size};
+-}
++    return selected;
++}
+--- a/linux-desktop/src/linux_adapters/wallpaper_video_item.cpp
++++ b/linux-desktop/src/linux_adapters/wallpaper_video_item.cpp
+@@ -29,7 +29,7 @@
+ #endif
+ 
+ namespace {
+-const QSize maxFrameSize(1280, 720);
++const QSize maxFrameSize(3840, 2160);
+ constexpr size_t maxQueuedFrames = 3;
+ constexpr qint64 nanosPerMillisecond = 1000000;
+ 
+@@ -88,7 +88,8 @@
+     void setFrame(QQuickWindow *window, const QImage &frame)
+     {
+ #ifdef MACOS_WALLPAPER_RHI_UPLOAD
+-        if (window->rendererInterface()->graphicsApi() == QSGRendererInterface::Vulkan) {
++        const auto api = window->rendererInterface()->graphicsApi();
++        if (api == QSGRendererInterface::Vulkan || api == QSGRendererInterface::OpenGL) {
+             if (!texture) {
+                 auto *upload = new WallpaperTexture;
+                 upload->setFrame(frame);
+@@ -107,6 +108,9 @@
+         }
+     }
+ 
++    const bool reportRate = qEnvironmentVariableIntValue("PLANUX_WALLPAPER_STATS") == 1;
++    QElapsedTimer sampleClock;
++    int updates = 0;
+     QSGImageNode *image;
+     QSGTexture *texture = nullptr;
+ };
+@@ -158,7 +162,7 @@
+ private:
+     bool cancelled(quint64 generation) const { return m_wanted.load(std::memory_order_acquire) != generation; }
+ 
+-    void startProcess(const QString &path, double rate, quint64 generation, bool vulkan)
++    void startProcess(const QString &path, double rate, quint64 generation, bool tryHardware)
+     {
+         if (cancelled(generation)) return;
+ #ifdef MACOS_WALLPAPER_MOVIE_SOURCE
+@@ -171,15 +175,30 @@
+             publish(generation, {});
+             return;
+         }
+-        QSize size = source.size.isEmpty() ? maxFrameSize : source.size.scaled(maxFrameSize, Qt::KeepAspectRatio);
++        QSize size = source.size.isEmpty() ? maxFrameSize : source.size;
++        if (size.width() > maxFrameSize.width() || size.height() > maxFrameSize.height())
++            size.scale(maxFrameSize, Qt::KeepAspectRatio);
+         size = {std::max(2, size.width() & ~1), std::max(2, size.height() & ~1)};
+         const QString dimensions = QStringLiteral("%1:%2").arg(size.width()).arg(size.height());
+         const QString fps = QString::number(source.framesPerSecond, 'f', 3);
+-        QStringList args{"-nostdin", "-v", "error", "-xerror", "-filter_threads", "1", "-max_alloc", "268435456",
+-                         "-stream_loop", "-1", "-protocol_whitelist", "file", "-threads", vulkan ? "2" : "4"};
++        const bool wsl = qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl");
++        const QFileInfo companion(QStringLiteral("/usr/lib/plaos-wsl/plaos-wsl-ffmpeg"));
++        const bool nvdec = tryHardware && wsl && qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE") == QStringLiteral("wsl-opengl")
++                && companion.isFile() && companion.isExecutable() && !companion.isSymLink()
++                && QFileInfo::exists(QStringLiteral("/usr/lib/wsl/lib/libnvcuvid.so.1"));
++        const bool vulkan = tryHardware && !wsl;
++        QStringList args{"-nostdin", "-v", "error", "-xerror", "-filter_threads", wsl ? "4" : "1", "-max_alloc", "268435456",
++                         "-stream_loop", "-1", "-protocol_whitelist", "file", "-threads", (vulkan || nvdec) ? "2" : "4"};
+         QString filter = "fps=" + fps + ",scale=" + dimensions + ",format=rgba";
+         QString decoder = QStringLiteral("/usr/bin/ffmpeg");
+-        if (vulkan) {
++        if (nvdec) {
++            decoder = companion.absoluteFilePath();
++            args << "-hwaccel" << "cuda" << "-hwaccel_output_format" << "cuda";
++            // Discard unneeded temporal frames before transferring from NVDEC.
++            // An explicit CUDA input to hwdownload prevents silently using a CPU decoder.
++            filter = QStringLiteral("fps=%1,hwdownload,format=%2,scale=%3,format=rgba")
++                    .arg(fps, source.tenBit ? QStringLiteral("p010le") : QStringLiteral("nv12"), dimensions);
++        } else if (vulkan) {
+             args << "-hwaccel" << "vulkan";
+             const QFileInfo companion(QCoreApplication::applicationDirPath() + QStringLiteral("/macos-wallpaper-ffmpeg"));
+             if (companion.isFile() && companion.isExecutable() && !companion.isSymLink()) {
+@@ -203,6 +222,11 @@
+             publish(generation, {});
+             return;
+         }
++#ifdef F_SETPIPE_SZ
++        // Avoid waking the reader for every 64 KiB of a 32 MiB frame.
++        // Keep the system default if the kernel declines the larger pipe.
++        if (wsl) (void)::fcntl(descriptors[0], F_SETPIPE_SZ, 1024 * 1024);
++#endif
+         const auto flags = ::fcntl(descriptors[0], F_GETFL);
+         if (flags < 0 || ::fcntl(descriptors[0], F_SETFL, flags | O_NONBLOCK) < 0) {
+             ::close(descriptors[0]);
+@@ -214,7 +238,7 @@
+         m_frameSize = size;
+         m_generation = generation;
+         m_periodNs = qRound64(1e9 / source.framesPerSecond);
+-        m_vulkan = vulkan;
++        m_backend = nvdec ? QStringLiteral("NVIDIA NVDEC") : vulkan ? QStringLiteral("Vulkan Video") : QStringLiteral("software");
+         m_targetFps = fps;
+         m_notifier = new QSocketNotifier(m_reader, QSocketNotifier::Read, this);
+         connect(m_notifier, &QSocketNotifier::activated, this, &WallpaperVideoDecoder::readFrames);
+@@ -228,11 +252,11 @@
+             if (::dup2(writeFd, STDOUT_FILENO) < 0) ::_exit(126);
+         });
+         const auto launch = ++m_launch;
+-        const auto failed = [this, path, rate, generation, vulkan, launch] {
++        const auto failed = [this, path, rate, generation, hardware = vulkan || nvdec, launch] {
+             if (cancelled(generation) || launch != m_launch) return;
+             stop();
+-            if (vulkan) {
+-                qWarning("Wallpaper Vulkan Video failed; trying software decoding");
++            if (hardware) {
++                qWarning().noquote() << "Wallpaper" << m_backend << "failed, trying software decoding";
+                 startProcess(path, rate, generation, false);
+             } else {
+                 publish(generation, {});
+@@ -276,7 +300,7 @@
+                     m_startDeadline.stop();
+                     m_timeline.start();
+                     m_tickNumber = 0;
+-                    qInfo().noquote() << "Wallpaper video decoder:" << (m_vulkan ? "Vulkan Video" : "software")
++                    qInfo().noquote() << "Wallpaper video decoder:" << m_backend
+                                       << "target fps" << m_targetFps << "frame" << m_frameSize;
+                     present();
+                 } else if (!m_presentClock.isActive()) {
+@@ -353,7 +377,7 @@
+     QString m_targetFps;
+     qint64 m_periodNs = 0;
+     qint64 m_tickNumber = 0;
+-    bool m_vulkan = false;
++    QString m_backend;
+     QMutex m_mutex;
+     bool m_notificationPending = false;
+     Update m_latest;
+@@ -460,6 +484,14 @@
+             return nullptr;
+         }
+         m_frameChanged = false;
++        if (node->reportRate) {
++            if (!node->sampleClock.isValid()) node->sampleClock.start();
++            else if (++node->updates >= 30) {
++                qInfo() << "Wallpaper texture updates/s" << node->updates * 1e9 / node->sampleClock.nsecsElapsed();
++                node->sampleClock.restart();
++                node->updates = 0;
++            }
++        }
+     }
+     const QSizeF crop = boundingRect().size().scaled(QSizeF(m_frame.size()), Qt::KeepAspectRatio);
+     node->image->setSourceRect(QRectF((m_frame.width() - crop.width()) / 2, (m_frame.height() - crop.height()) / 2,

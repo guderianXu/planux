@@ -1,41 +1,38 @@
-/* Match Plaos's controls without requiring an SVG pixbuf loader. */
-headerbar box.left {
-    margin-left: 7px;
-}
-
-headerbar button.titlebutton {
-    min-width: 17px;
-    min-height: 22px;
+/* Geometry and inactive states are supplied by the shared window style. */
+headerbar button.titlebutton:not(.appmenu) {
     margin: 0;
     padding: 0;
     border: 0;
     background-color: transparent;
     background-position: center;
     background-repeat: no-repeat;
-    background-size: 13px 13px;
     box-shadow: none;
 }
 
 headerbar button.titlebutton.close {
-    background-image: radial-gradient(circle closest-side, #ff5f57 0%, #ff5f57 88%, transparent 100%);
+    background-image: -gtk-scaled(url("traffic-lights/close.png"), url("traffic-lights/close@2x.png"));
+    color: #78251f;
 }
 
 headerbar button.titlebutton.minimize {
-    background-image: radial-gradient(circle closest-side, #febc2e 0%, #febc2e 88%, transparent 100%);
+    background-image: -gtk-scaled(url("traffic-lights/minimize.png"), url("traffic-lights/minimize@2x.png"));
+    color: #795013;
 }
 
 headerbar button.titlebutton.maximize {
-    background-image: radial-gradient(circle closest-side, #28c840 0%, #28c840 88%, transparent 100%);
+    background-image: -gtk-scaled(url("traffic-lights/fullscreen.png"), url("traffic-lights/fullscreen@2x.png"));
+    color: #145523;
 }
 
 headerbar button.titlebutton image {
     opacity: 0;
+    -gtk-icon-transform: scale(0.62);
 }
 
+headerbar box.planux-controls-hovered button.titlebutton image,
 headerbar button.titlebutton:hover image,
 headerbar button.titlebutton:focus image {
     opacity: 1;
-    color: #232325;
 }
 
 headerbar button.titlebutton:active {

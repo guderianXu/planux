@@ -1,0 +1,500 @@
+--- a/linux-desktop/compositor/compositor_registry.h
++++ b/linux-desktop/compositor/compositor_registry.h
+@@ -205,6 +205,7 @@
+     CompositorWindow *findWindow(const QString &windowId, const QString &lifecycleToken,
+                                  QString *reason = nullptr) const;
+     bool hasAmbiguousSurface(quint32 resourceId, qint64 pid, const CompositorWindow *except = nullptr) const;
++    bool hasSurfaceChildren(CompositorWindow *window) const;
+     QWaylandQuickItem *surfaceItemForSurface(QWaylandSurface *surface) const;
+ 
+     QVariantMap snapshot() const;
+@@ -291,6 +292,7 @@
+     void presentationChanged();
+     void windowAdded(CompositorWindow *window);
+     void windowRemoved(CompositorWindow *window);
++    void surfaceTreeChanged(CompositorWindow *window);
+     void requestInputFocus(CompositorWindow *window);
+     void x11PrimaryPressed(CompositorWindow *window);
+     void spaceGestureAborted();
+--- a/linux-desktop/compositor/compositor_registry.cpp
++++ b/linux-desktop/compositor/compositor_registry.cpp
+@@ -487,12 +487,22 @@
+     return true;
+ }
+ 
++bool CompositorRegistry::hasSurfaceChildren(CompositorWindow *window) const
++{
++    const auto item = m_surfaceItems.value(window);
++    return item && !item->childItems().isEmpty();
++}
++
+ void CompositorRegistry::registerSurfaceItem(QObject *windowObject, QObject *itemObject)
+ {
+     auto *window = qobject_cast<CompositorWindow *>(windowObject);
+     auto *item = qobject_cast<CompositorSurfaceItem *>(itemObject);
+     if (!window || !item || !m_liveWindows.contains(window)) return;
+     m_surfaceItems.insert(window, item);
++    connect(item, &QQuickItem::childrenChanged, window, [this,window,item] {
++        if (m_surfaceItems.value(window) == item) emit surfaceTreeChanged(window);
++    });
++    if (!item->childItems().isEmpty()) emit surfaceTreeChanged(window);
+     if (!m_security.ordinaryAccessAllowed()) item->setInputEventsEnabled(false);
+     if (window->isX11()) {
+         item->setSurface(window->surface());
+--- a/linux-desktop/compositor/compositor_scene.cpp
++++ b/linux-desktop/compositor/compositor_scene.cpp
+@@ -1,5 +1,8 @@
+ #include <QTimer>
+ #include "compositor_scene.h"
++#include "output_bindings.h"
++#include "compositor_window.h"
++#include "../planuxwindowstyle.h"
+ #include "native_outputs.h"
+ #include <QQmlComponent>
+ #include "../src/linux_adapters/wallpaper_video_item.h"
+@@ -38,6 +41,63 @@
+ #include <atomic>
+ #include <limits>
+ #include <utility>
++
++namespace {
++// A popup can cross the seam even if its owner is entirely on another
++// monitor. Keep those trees, global Shell layers and transitions conservative.
++bool projectsOnto(CompositorRegistry *registry, CompositorWindow *w, const QRect &area)
++{
++    if (!w->mapped()) return false;
++    if (!w->visibleOnCurrentSpace() && !w->spaceTransitionVisible()) return false;
++    if (w->minimized() && !w->animationRunning()) return false;
++    if (w->shellRole() == "panel" || w->shellRole() == "desktop"
++        || (w->fullscreen() && w->fullscreenControlsAllowed())) return true;
++    const int title = w->titleBarHeight();
++    QRect bounds = w->displayGeometry();
++    if (w->animationRunning()) {
++        // Include the whole path while the client buffer is retained. The
++        // Genie mesh interpolates between the window and the Dock target.
++        bounds |= w->animationSourceGeometry();
++        bounds |= w->animationTargetGeometry();
++        if (w->animationGenie()) {
++            bounds |= w->genieWindowGeometry();
++            bounds |= w->genieDockGeometry();
++        }
++    }
++    const auto offset = w->spaceTransitionVisible() ? w->spaceTransitionOffset() : 0;
++    return OutputBindings::visible(area,bounds,title,title ? PlanuxFrame::shadowExtent : 0,offset)
++        || registry->hasSurfaceChildren(w);
++}
++
++void bindWindows(OutputBindings *model, CompositorRegistry *registry, const QRect &area = {})
++{
++    const auto add = [model,registry,area](CompositorWindow *w) {
++        if (!w) return;
++        auto *owner = model->watch(w,[registry,w,area] { return projectsOnto(registry,w,area); });
++        if (!model->passive()) return;
++        const auto observe = [=](auto signal, unsigned flags) {
++            QObject::connect(w,signal,owner,[model,w,flags] { model->dirty(w,flags); });
++        };
++        observe(&CompositorWindow::geometryChanged,OutputBindings::Geometry);
++        observe(&CompositorWindow::animationProgressChanged,OutputBindings::Progress);
++        observe(&CompositorWindow::presentationChanged,OutputBindings::Space);
++        observe(&CompositorWindow::stateChanged,OutputBindings::State);
++        observe(&CompositorWindow::genieDockGeometryChanged,OutputBindings::State);
++        observe(&CompositorWindow::panelInputMaskChanged,OutputBindings::State);
++        observe(&CompositorWindow::dockBackdropChanged,OutputBindings::State);
++        observe(&CompositorWindow::brightnessBackdropChanged,OutputBindings::State);
++    };
++    QObject::connect(registry,&CompositorRegistry::windowAdded,model,add);
++    QObject::connect(registry,&CompositorRegistry::windowRemoved,model,
++                     [model](CompositorWindow *w) { model->forget(w); });
++    if (model->passive())
++        QObject::connect(registry,&CompositorRegistry::surfaceTreeChanged,model,
++                         [model](CompositorWindow *w) { model->dirty(w,OutputBindings::Geometry); });
++    for (const auto &item : registry->windowObjects())
++        add(qobject_cast<CompositorWindow *>(item.value<QObject *>()));
++    model->latch();
++}
++}
+ 
+ CompositorScene::CompositorScene(QWaylandQuickCompositor *compositor,
+                                  CompositorRegistry *registry, TextInputV3Adapter *ime, QObject *parent)
+@@ -143,6 +203,13 @@
+     }
+ 
+     m_engine = new QQmlApplicationEngine(this);
++    if (registry && m_vulkanRenderer && m_vulkanRenderer->isNativeOutput()) {
++        // Register input views immediately and preserve them across dock
++        // changes. A single-head session can gain new peers without a restart.
++        auto *windows = new OutputBindings(m_engine);
++        bindWindows(windows,registry);
++        m_engine->rootContext()->setContextProperty(QStringLiteral("compositorSceneWindows"),windows);
++    }
+     m_engine->rootContext()->setContextProperty(QStringLiteral("compositorSceneReplica"), false);
+     m_engine->rootContext()->setContextProperty(QStringLiteral("compositorSceneInput"), this);
+     m_engine->rootContext()->setContextProperty(QStringLiteral("compositorInputRouter"),
+@@ -187,13 +254,17 @@
+     }
+     m_screenshotOverlay = new ScreenshotSelectionOverlay(m_window);
+     if (m_vulkanRenderer) {
+-        m_vulkanRenderer->setSceneFactory([this,sceneUrl](QQuickWindow *view, const QRect &viewport, QString *error) {
++        m_vulkanRenderer->setSceneFactory([this,sceneUrl](QQuickWindow *view, const QRect &viewport,
++                                                        OutputBindings *windows, QString *error) {
++            if (!m_registry) return false;
+             if (m_shutdown || !m_engine || !m_compositor) return false;
+             // A private output supplies Qt's outputFor(window) and DPR only.
+             // Physical globals and frame callbacks still belong to NativeOutputs.
+             auto *output = NativeOutputs::createSceneOutput(m_compositor, view);
+             output->setParent(view);
+             auto *context = new QQmlContext(m_engine->rootContext(), view);
++            bindWindows(windows,m_registry,viewport);
++            context->setContextProperty(QStringLiteral("compositorSceneWindows"),windows);
+             context->setContextProperty(QStringLiteral("compositorSceneReplica"), true);
+             context->setContextProperty(QStringLiteral("compositorSceneViewport"), viewport);
+             context->setContextProperty(QStringLiteral("compositorOutput"), output);
+--- a/linux-desktop/compositor/qml/CompositorScene.qml
++++ b/linux-desktop/compositor/qml/CompositorScene.qml
+@@ -7,6 +7,8 @@
+     anchors.fill: parent
+     focus: true
+     property var registry: compositorRegistry
++    readonly property var localWindows: typeof compositorSceneWindows !== "undefined"
++                                        ? compositorSceneWindows : (registry ? registry.windowObjects : [])
+ 
+     Item {
+         id: backgroundWorld
+@@ -48,7 +50,7 @@
+     }
+ 
+     Repeater {
+-        model: registry ? registry.windowObjects : []
++        model: scene.localWindows
+         // Keep Repeater delegates siblings. Only the actual visual moves to
+         // its layer; QObject ownership remains with this lifetime wrapper.
+         delegate: Item {
+@@ -63,43 +65,57 @@
+         }
+     }
+     Repeater {
+-        model: registry ? registry.windowObjects : []
++        model: typeof compositorDockGlassEnabled !== "undefined" && compositorDockGlassEnabled ? scene.localWindows : null
+         delegate: Item {
+             id: backdropOwner
+             required property var modelData
+-            DockBackdrop {
++            Loader {
+                 parent: panelWorld
+                 z: -1
+-                backgroundItem: backgroundWorld
+-                viewport: Qt.rect(0,0,scene.width,scene.height)
+-                configuration: backdropOwner.modelData ? (backdropOwner.modelData.dockBackdrop || ({})) : ({})
+-                allowed: typeof compositorDockGlassEnabled !== "undefined" && compositorDockGlassEnabled
+-                         && backdropOwner.modelData && backdropOwner.modelData.shellRole === "panel"
+-                         && backdropOwner.modelData.mapped && backdropOwner.modelData.visibleOnCurrentSpace
++                active: !!backdropOwner.modelData && backdropOwner.modelData.shellRole === "panel"
++                sourceComponent: DockBackdrop {
++                    backgroundItem: backgroundWorld
++                    viewport: Qt.rect(0,0,scene.width,scene.height)
++                    configuration: backdropOwner.modelData ? (backdropOwner.modelData.dockBackdrop || ({})) : ({})
++                    allowed: typeof compositorDockGlassEnabled !== "undefined" && compositorDockGlassEnabled
++                             && backdropOwner.modelData && backdropOwner.modelData.shellRole === "panel"
++                             && backdropOwner.modelData.mapped && backdropOwner.modelData.visibleOnCurrentSpace
++                }
+             }
+         }
+     }
+     Repeater {
+-        model: registry ? registry.windowObjects : []
++        model: typeof compositorBrightnessGlassEnabled !== "undefined" && compositorBrightnessGlassEnabled ? scene.localWindows : null
+         delegate: Item {
+             id: brightnessBackdropOwner
+             required property var modelData
+-            DockBackdrop {
+-                objectName: "compositorBrightnessBackdrop"
+-                hudMaterial: true
++            Loader {
+                 parent: panelWorld
+                 z: -1
+-                backgroundItem: backgroundWorld
+-                viewport: Qt.rect(0,0,scene.width,scene.height)
+-                configuration: brightnessBackdropOwner.modelData ? (brightnessBackdropOwner.modelData.brightnessBackdrop || ({})) : ({})
+-                allowed: typeof compositorBrightnessGlassEnabled !== "undefined" && compositorBrightnessGlassEnabled
+-                         && brightnessBackdropOwner.modelData && brightnessBackdropOwner.modelData.shellRole === "panel"
+-                         && brightnessBackdropOwner.modelData.mapped && brightnessBackdropOwner.modelData.visibleOnCurrentSpace
++                active: !!brightnessBackdropOwner.modelData && brightnessBackdropOwner.modelData.shellRole === "panel"
++                sourceComponent: DockBackdrop {
++                    objectName: "compositorBrightnessBackdrop"
++                    hudMaterial: true
++                    backgroundItem: backgroundWorld
++                    viewport: Qt.rect(0,0,scene.width,scene.height)
++                    configuration: brightnessBackdropOwner.modelData ? (brightnessBackdropOwner.modelData.brightnessBackdrop || ({})) : ({})
++                    allowed: typeof compositorBrightnessGlassEnabled !== "undefined" && compositorBrightnessGlassEnabled
++                             && brightnessBackdropOwner.modelData && brightnessBackdropOwner.modelData.shellRole === "panel"
++                             && brightnessBackdropOwner.modelData.mapped && brightnessBackdropOwner.modelData.visibleOnCurrentSpace
++                }
+             }
+         }
+     }
+     ImeCandidatePopup {
+         imeController: typeof compositorIme !== "undefined" ? compositorIme : null
+     }
+-    MissionControlOverview { registry: compositorRegistry }
++    Loader {
++        anchors.fill: parent
++        z: 2000000
++        focus: !!scene.registry && scene.registry.overviewModalActive
++        active: typeof compositorSceneReplica === "undefined" || !compositorSceneReplica
++                || (scene.registry && (scene.registry.overviewModalActive
++                    || scene.registry.overviewGestureActive || scene.registry.overviewProgress > 0))
++        sourceComponent: MissionControlOverview { registry: compositorRegistry }
++    }
+ }
+--- a/linux-desktop/compositor/qml/CompositorWindowItem.qml
++++ b/linux-desktop/compositor/qml/CompositorWindowItem.qml
+@@ -162,7 +162,7 @@
+     }
+ 
+     Connections {
+-        target: root.windowObject
++        target: root.replica ? null : root.windowObject
+         function onInteractiveGeometryAllowedChanged() {
+             root.scheduleAuthoritativePresentation()
+         }
+@@ -308,7 +308,7 @@
+     Loader {
+         anchors.fill: parent
+         z: 2
+-        active: root.windowObject && root.windowObject.serverResizeFrame && root.interactive
++        active: !root.replica && root.windowObject && root.windowObject.serverResizeFrame && root.interactive
+                 && !root.retainedForSpaceTransition && !root.windowObject.closing
+                 && !root.windowObject.maximized && !root.windowObject.fullscreen
+         sourceComponent: SystemResizeHandles { windowObject: root.windowObject }
+@@ -351,8 +351,8 @@
+                 && root.y + root.height > compositorSceneViewport.y)
+         inputEventsEnabled: !root.replica && root.interactive
+         focusOnClick: false
+-        inputMask: windowObject ? windowObject.panelInputMask : []
+-        bufferLocked: root.retainedForAnimation
++        inputMask: !root.replica && windowObject ? windowObject.panelInputMask : []
++        bufferLocked: root.retainedForAnimation && (!root.replica || hasCurrentBuffer())
+         autoCreatePopupItems: !root.replica
+         staysOnTop: windowObject && windowObject.shellRole === "panel"
+         panelSurface: windowObject && windowObject.shellRole === "panel"
+--- a/linux-desktop/compositor/output_occlusion.h
++++ b/linux-desktop/compositor/output_occlusion.h
+@@ -175,16 +175,30 @@
+ // Run after retained-buffer history has selected this image's repair. An
+ // empty repair means full redraw. Keep coverage in desktop coordinates
+ // until the final intersection, then translate back to client space.
+-inline Stats apply(QQuickWindow *window, bool eligible, const QRect &repair, bool partial)
++struct Scene {
++    QSGNode *root = nullptr, *clip = nullptr;
++    bool eligible = false, partial = false;
++    QRect repair;
++};
++// Snapshot GUI-owned state during sync. Until the next sync the graph belongs
++// exclusively to this render thread. Region arithmetic needs no GUI objects.
++inline Scene capture(QQuickWindow *window, bool eligible, const QRect &repair, bool partial)
++{
++    auto *renderer = QQuickWindowPrivate::get(window)->renderer;
++    return {renderer ? renderer->rootNode() : nullptr,
++            QQuickItemPrivate::get(window->contentItem())->clipNode(), eligible,
++            partial && window->effectiveDevicePixelRatio() == 1, repair};
++}
++inline Stats apply(const Scene &scene)
+ {
+     Stats stats;
+-    auto *renderer = QQuickWindowPrivate::get(window)->renderer;
+-    auto *root = renderer ? renderer->rootNode() : nullptr;
++    auto *root = scene.root;
+     if (!root) return stats;
++    const auto &repair = scene.repair;
++    const bool partial = scene.partial;
+     Detail::Pass pass;
+-    pass.enabled = eligible;
+-    partial &= window->effectiveDevicePixelRatio() == 1;
+-    pass.sharedClip = QQuickItemPrivate::get(window->contentItem())->clipNode();
++    pass.enabled = scene.eligible;
++    pass.sharedClip = scene.clip;
+     for (auto *node = root->lastChild(); node; node = node->previousSibling())
+         pass.visit(node, {});
+ 
+@@ -237,4 +251,8 @@
+     return stats;
+ }
+ 
++inline Stats apply(QQuickWindow *window, bool eligible, const QRect &repair, bool partial)
++{
++    return apply(capture(window,eligible,repair,partial));
++}
+ } // namespace Occlusion
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.h
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.h
+@@ -2,6 +2,7 @@
+ 
+ #include "capture_gate.h"
+ #include "output_schedule.h"
++#include "output_bindings.h"
+ #include <vector>
+ namespace DisplayGpu { struct Device; struct Outputs; class QuickScene; }
+ #include "output_color_profile.h"
+@@ -58,7 +59,7 @@
+     QString telemetryJson() const { return m_telemetryJson; }
+     void start();
+     void stop();
+-    using SceneFactory = std::function<bool(QQuickWindow *, const QRect &, QString *)>;
++    using SceneFactory = std::function<bool(QQuickWindow *, const QRect &, OutputBindings *, QString *)>;
+     void setSceneFactory(SceneFactory create) { m_sceneFactory = std::move(create); }
+     void shutdown();
+     void setOutput(QWaylandQuickOutput *output);
+@@ -155,6 +156,7 @@
+     std::unique_ptr<DisplayGpu::Device> m_outputDevice;
+     std::unique_ptr<DisplayGpu::Outputs> m_parallel;
+     SceneFactory m_sceneFactory;
++    OutputSyncQueue m_readyScenes;
+     std::vector<std::unique_ptr<DisplayGpu::QuickScene>> m_scenes;
+     bool renderSecondary(int index, QString *error);
+     void syncSecondary(const std::shared_ptr<FrameReply> &frame);
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -119,6 +119,7 @@
+     qint64 inputNs = 0;
+     qint64 latchedAt = 0;
+     Occlusion::Stats occlusion;
++    Occlusion::Scene coverage;
+     QRect repair;
+     bool partialMove = false;
+     QSize depthSize;
+@@ -876,7 +877,6 @@
+         auto *window = scene->view();
+         if (m_gpuClients)
+             m_gpuClients->addScene(window, scene->device(), scene->renderContext(), head.queueIndex);
+-        if (!m_sceneFactory(window, head.logical, error)) return false;
+         if (m_captureSecurityRevoked) {
+             window->contentItem()->setVisible(false);
+             window->setColor(Qt::black);
+@@ -887,6 +887,8 @@
+             h.dirty = true;
+             requestFrame();
+         };
++        scene->bindings = new OutputBindings(window,changed);
++        if (!m_sceneFactory(window, head.logical, scene->bindings, error)) return false;
+         connect(scene->renderControl(), &QQuickRenderControl::renderRequested, this, changed);
+         connect(scene->renderControl(), &QQuickRenderControl::sceneChanged, this, [this,index,changed,
+                  guard=QPointer<DisplayGpu::QuickScene>(scene.get())] {
+@@ -936,7 +938,9 @@
+         {"source",QRect(QPoint(),job.upright)}, {"target",QRect(QPoint(),head.pixels)}, {"rotation",head.rotation}});
+     emit outputFrameStarted(head.name);
+     scene->prepare(reply->job, [this,reply,receiver=scene.get()] {
+-        QMetaObject::invokeMethod(receiver, [this,reply] { syncSecondary(reply); }, Qt::QueuedConnection);
++        QMetaObject::invokeMethod(receiver, [this,reply,receiver] {
++            m_readyScenes.enqueue(receiver,[this,reply] { syncSecondary(reply); });
++        }, Qt::QueuedConnection);
+     });
+     return true;
+ }
+@@ -956,18 +960,30 @@
+         requestFrame();
+         return;
+     }
++    const auto start = monotonicNs();
++    // Changes committed by this latch are included in the current sync.
++    // Do not feed their own dirty notifications back into the frame timer.
++    {
++        QSignalBlocker block(scene->renderControl());
++        scene->bindings->latch();
++    }
++    head.localWindows = scene->bindings->rowCount();
++    head.bindingUpdates = scene->bindings->updates;
++    head.coalescedChanges = scene->bindings->coalesced;
++    scene->renderControl()->polishItems();
+     reply->latchedAt = WaylandFrameLatch::now();
+     const bool eligible = !m_captureSecurityRevoked && !reply->portal;
+-    scene->renderControl()->polishItems();
+-    if (syncWithScanout(reply, eligible, [&] {
++    const bool direct = syncWithScanout(reply, eligible, [&] {
+         if (m_occlusionEnabled)
+-            reply->occlusion = Occlusion::apply(scene->view(), eligible, reply->logical,
++            reply->coverage = Occlusion::capture(scene->view(), eligible, reply->logical,
+                 m_partialOcclusion && reply->logical.size() == reply->job->upright);
+-    })) return;
++    });
++    head.observeGui(monotonicNs()-start);
++    if (direct) return;
+     scene->render(reply->job, reply->logical, reply->portal, [this,reply,scene](QImage image) {
+         reply->portalImage = std::move(image);
+         QMetaObject::invokeMethod(scene, [this,reply] { completeFrame(reply); }, Qt::QueuedConnection);
+-    });
++    }, [reply] { reply->occlusion = Occlusion::apply(reply->coverage); });
+ }
+ 
+ bool CompositorVulkanRenderer::renderOneFrame(QString *errorString)
+@@ -1101,7 +1117,10 @@
+         reply->depthSize = reply->scene ? reply->upright : m_depthStencilSize;
+         reply->depthReady = reply->scene || m_depthStencil;
+         reply->cacheHits = m_targetCacheHits; reply->cacheMisses = m_targetCacheMisses;
+-        QMetaObject::invokeMethod(this, [this, reply] { synchronizeFrame(reply); }, Qt::QueuedConnection);
++        QMetaObject::invokeMethod(this, [this,reply] {
++            if (reply->head < 0) synchronizeFrame(reply);
++            else m_readyScenes.enqueue(this,[this,reply] { synchronizeFrame(reply); });
++        }, Qt::QueuedConnection);
+     }, Qt::QueuedConnection);
+     return true;
+ }
+@@ -1265,11 +1284,15 @@
+         if (m_occlusionEnabled) {
+             const bool head = reply->head >= 0;
+             const bool direct = !reply->mapped && (!head || reply->logical.size() == reply->upright);
+-            reply->occlusion = Occlusion::apply(m_window, allowOcclusion,
+-                head ? reply->logical : reply->repair, m_partialOcclusion && direct);
++            if (head)
++                reply->coverage = Occlusion::capture(m_window,allowOcclusion,reply->logical,m_partialOcclusion && direct);
++            else
++                reply->occlusion = Occlusion::apply(m_window,allowOcclusion,reply->repair,m_partialOcclusion && direct);
+         }
+     };
+-    if (syncWithScanout(reply, eligible, prepareComposite)) return;
++    const bool scannedOut = syncWithScanout(reply, eligible, prepareComposite);
++    if (reply->head >= 0) m_outputs.heads[reply->head].observeGui(monotonicNs()-syncStart);
++    if (scannedOut) return;
+     m_polishSync.add(monotonicNs() - syncStart);
+     QMetaObject::invokeMethod(m_renderWorker, [this, reply] {
+         Rendering::BlockingDeadline deadline;
+@@ -1280,6 +1303,7 @@
+             QMetaObject::invokeMethod(this, [this, reply] { completeFrame(reply); }, Qt::QueuedConnection);
+             return;
+         }
++        if (reply->head >= 0) reply->occlusion = Occlusion::apply(reply->coverage);
+         renderOutputView(m_renderControl, reply->sceneRoot, reply->logical, reply->upright);
+         auto *commands = m_renderControl->commandBuffer();
+         if (reply->mapped) m_outputColorPass->record(commands, m_target);
+@@ -1628,6 +1652,9 @@
+             {"overlayQueued",qint64(h.overlayQueued)}, {"overlayPresented",qint64(h.overlayPresented)},
+             {"overlayBlocked",qint64(h.overlayBlocked)}, {"overlayRejected",qint64(h.overlayRejected)},
+             {"queueIndex",int(h.queueIndex)}, {"rendering",bool(h.renderingToken)},
++            {"guiSyncs",qint64(h.guiSyncs)}, {"guiLastNs",qint64(h.guiLastNs)}, {"guiMaxNs",qint64(h.guiMaxNs)},
++            {"replicaWindows",h.localWindows}, {"bindingUpdates",qint64(h.bindingUpdates)},
++            {"coalescedChanges",qint64(h.coalescedChanges)},
+             {"deadlineEnabled",m_deadlinePacing && !h.vrr}, {"vrrEnabled",h.vrr},
+             {"intervalNs",qint64(h.deadline.intervalNs())}, {"workNs",qint64(h.deadline.budgetNs())}});
+     }
+--- a/linux-desktop/compositor/compositor_surface_item.h
++++ b/linux-desktop/compositor/compositor_surface_item.h
+@@ -28,6 +28,7 @@
+     explicit CompositorSurfaceItem(QQuickItem *parent = nullptr);
+ #ifdef MACOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
+     ~CompositorSurfaceItem() override;
++    Q_INVOKABLE bool hasCurrentBuffer() const;
+     Q_INVOKABLE void mirrorPopups();
+     Q_INVOKABLE void handleSubsurfaceAdded(QWaylandSurface *surface);
+     QSGTextureProvider *textureProvider() const override;
+--- a/linux-desktop/compositor/compositor_surface_item.cpp
++++ b/linux-desktop/compositor/compositor_surface_item.cpp
+@@ -333,6 +333,10 @@
+     }
+ };
+ CompositorSurfaceItem::~CompositorSurfaceItem() { delete m_gpuProvider; }
++bool CompositorSurfaceItem::hasCurrentBuffer() const
++{
++    return view() && view()->currentBuffer().hasContent();
++}
+ void CompositorSurfaceItem::mirrorPopups()
+ {
+     // Popup positioning and input stay with the one XDG integration. Mirror

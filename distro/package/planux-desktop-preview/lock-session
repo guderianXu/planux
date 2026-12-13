@@ -6,6 +6,12 @@ if [ ! -f /etc/planux-lock-enabled ]; then
     echo 'Planux: configure a desktop account password before locking.' >&2
     exit 1
 fi
+if [ "${PLANUX_DESKTOP:-}" = plaos ]; then
+    exec /usr/libexec/planux-lock-native
+fi
 export QT_QUICK_BACKEND=software
 unset QSG_RHI_BACKEND
+if [ "$#" -eq 2 ] && [ "$1" = --wallpaper ]; then
+    exec /usr/bin/macos-desktop-lock-preview --session-lock --wallpaper "$2"
+fi
 exec /usr/bin/macos-desktop-lock-preview --session-lock

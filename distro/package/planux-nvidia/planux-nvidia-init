@@ -1,0 +1,35 @@
+#!/bin/dash
+# Run once as root before udev coldplug. Do not take over other vendors' cards.
+set -eu
+found=no
+for device in /sys/bus/pci/devices/*; do
+    [ -r "$device/vendor" ] && [ -r "$device/class" ] || continue
+    IFS= read -r vendor < "$device/vendor" || continue
+    [ "$vendor" = 0x10de ] || continue
+    IFS= read -r class < "$device/class" || continue
+    case "$class" in 0x03*) found=yes; break ;; esac
+done
+[ "$found" = yes ] || exit 0
+
+# Module insertion alone does not prove that a GPU was claimed.
+modprobe nvidia
+bound=no
+for device in /sys/bus/pci/devices/*; do
+    if [ "$device/driver" -ef /sys/bus/pci/drivers/nvidia ]; then bound=yes; break; fi
+done
+if [ "$bound" = no ]; then
+    echo 'Planux: NVIDIA did not bind a GPU' >&2
+    exit 1
+fi
+
+for info in /proc/driver/nvidia/gpus/*/information; do
+    [ -r "$info" ] || continue
+    while read -r field label minor; do
+        [ "$field $label" = 'Device Minor:' ] || continue
+        nvidia-modprobe -c 255 -c "$minor"
+    done < "$info"
+done
+modprobe nvidia-modeset
+nvidia-modprobe -m
+modprobe nvidia-drm modeset=1 fbdev=1
+modprobe nvidia-uvm && nvidia-modprobe -u -c 0

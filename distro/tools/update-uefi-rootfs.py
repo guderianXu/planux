@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Add the native modules, firmware, init, and optional private desktop data."""
+"""Add the native modules, firmware, and optional private desktop data."""
 
 import json
 from pathlib import Path
@@ -33,18 +33,6 @@ def install_tree(commands, source, target):
 
 def update(image, overlay, kernel_release):
     commands = []
-    for executable in ("sbin/init", "usr/bin/desktop-preview"):
-        source = overlay / executable
-        if not source.is_file():
-            raise FileNotFoundError(source)
-        target = f"/{executable}"
-        commands.extend([
-            f"rm {target}",
-            f"write {quote(source)} {target}",
-            f"set_inode_field {target} mode 0100755",
-            f"set_inode_field {target} uid 0",
-            f"set_inode_field {target} gid 0",
-        ])
     install_tree(commands, overlay / "lib/modules" / kernel_release, f"/lib/modules/{kernel_release}")
     for path in sorted((overlay / "lib/firmware").iterdir()):
         destination = f"/lib/firmware/{path.name}"

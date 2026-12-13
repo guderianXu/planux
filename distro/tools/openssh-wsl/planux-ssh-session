@@ -1,0 +1,12 @@
+#!/bin/dash
+# Hold a WSL session open for SSH when no Plaos window or terminal is open.
+set -eu
+for n in 1 2 3 4 5; do
+    if /bin/pidof sshd >/dev/null; then
+        while /bin/pidof sshd >/dev/null; do /bin/sleep 15; done
+        exit 0
+    fi
+    /bin/sleep 1
+done
+echo "OpenSSH did not start. Check /run/planux-sshd.log as root." >&2
+exit 1

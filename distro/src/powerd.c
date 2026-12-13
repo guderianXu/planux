@@ -22,7 +22,7 @@
 #define CHECK_SECONDS 10
 #define RETRY_SECONDS 60
 #define LOCK_TIMEOUT_MS 8000
-#define DESKTOP_LOCK_SOCKET "/run/planux-sway/sleep-lock.sock"
+#define DESKTOP_LOCK_SOCKET "/run/planux-session/sleep-lock.sock"
 #define BIT_WIDTH (sizeof(unsigned long) * CHAR_BIT)
 #define BIT_ARRAY(max) ((max) / BIT_WIDTH + 1)
 
@@ -48,9 +48,15 @@ static int trusted_compositor(int fd)
     char path[64];
     snprintf(path, sizeof(path), "/proc/%ld/exe", (long)peer.pid);
     struct stat running, installed;
-    return stat(path, &running) == 0 && stat("/usr/bin/sway", &installed) == 0 &&
-           installed.st_uid == 0 && !(installed.st_mode & 022) &&
-           running.st_dev == installed.st_dev && running.st_ino == installed.st_ino;
+    if (stat(path, &running) < 0) return 0;
+    const char *const compositors[] = {"/usr/bin/sway", "/usr/bin/macos-desktop-compositor"};
+    for (size_t i = 0; i < sizeof(compositors) / sizeof(compositors[0]); ++i) {
+        if (stat(compositors[i], &installed) == 0 && S_ISREG(installed.st_mode) &&
+            installed.st_uid == 0 && !(installed.st_mode & 022) &&
+            running.st_dev == installed.st_dev && running.st_ino == installed.st_ino)
+            return 1;
+    }
+    return 0;
 }
 
 static int request_lock(void)

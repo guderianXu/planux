@@ -30,11 +30,11 @@ Linux title bar. GTK themes only style toolkit-owned controls.
 +          <IconButton aria-label={t('shared.actions.close')} className="close" onClick={close}>
 +            <Close fontSize="inherit" />
 +          </IconButton>
-+          {/* Sway ignores xdg-shell minimize. The launcher restores hidden instances. */}
++          {/* Keep the surface in Sway's scratchpad for the Dock to restore. */}
 +          <IconButton
 +            aria-label={t('shared.window.minimize')}
 +            className="minimize"
-+            onClick={() => currentWindow.hide()}
++            onClick={minimize}
 +          >
 +            <Minimize fontSize="inherit" />
            </IconButton>

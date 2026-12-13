@@ -1,0 +1,119 @@
+Subject: [PATCH] Honor maximize and minimize for floating Wayland windows
+
+Planux uses floating application windows with client-side controls.
+Keep the desktop panel visible on maximize and use the existing
+scratchpad to hide and restore minimized windows.
+
+--- a/include/sway/tree/view.h
++++ b/include/sway/tree/view.h
+@@ -133,11 +133,13 @@
+ 
+ 	struct wlr_scene_tree *image_capture_tree;
+ 	char *tag;
++	struct wlr_box restore_geometry;
+ 
+ 	struct wl_listener commit;
+ 	struct wl_listener request_move;
+ 	struct wl_listener request_resize;
+ 	struct wl_listener request_maximize;
++	struct wl_listener request_minimize;
+ 	struct wl_listener request_fullscreen;
+ 	struct wl_listener set_title;
+ 	struct wl_listener set_app_id;
+--- a/sway/desktop/xdg_shell.c
++++ b/sway/desktop/xdg_shell.c
+@@ -15,6 +15,7 @@
+ #include "sway/output.h"
+ #include "sway/tree/arrange.h"
+ #include "sway/tree/container.h"
++#include "sway/tree/root.h"
+ #include "sway/tree/view.h"
+ #include "sway/tree/workspace.h"
+ #include "sway/xdg_decoration.h"
+@@ -389,7 +390,59 @@
+ 	if (!toplevel->base->surface->mapped) {
+ 		return;
+ 	}
+-	wlr_xdg_surface_schedule_configure(toplevel->base);
++	struct sway_container *container = xdg_shell_view->view.container;
++	struct sway_workspace *workspace = container->pending.workspace;
++	if (!workspace || !container_is_floating(container) ||
++			container->pending.fullscreen_mode != FULLSCREEN_NONE) {
++		wlr_xdg_surface_schedule_configure(toplevel->base);
++		return;
++	}
++
++	struct wlr_box *restore = &xdg_shell_view->restore_geometry;
++	struct wlr_box geometry;
++	if (toplevel->requested.maximized) {
++		if (wlr_box_empty(restore)) {
++			container_get_box(container, restore);
++		}
++		workspace_get_box(workspace, &geometry);
++		// The Plaos preview draws its 32-pixel top bar on the desktop surface.
++		const int panel_bottom = workspace->output->ly + 32;
++		if (geometry.y < panel_bottom && geometry.y + geometry.height > panel_bottom) {
++			geometry.height -= panel_bottom - geometry.y;
++			geometry.y = panel_bottom;
++		}
++	} else {
++		if (wlr_box_empty(restore)) {
++			wlr_xdg_surface_schedule_configure(toplevel->base);
++			return;
++		}
++		geometry = *restore;
++		*restore = (struct wlr_box){0};
++	}
++
++	container->pending.x = geometry.x;
++	container->pending.y = geometry.y;
++	container->pending.width = geometry.width;
++	container->pending.height = geometry.height;
++	wlr_xdg_toplevel_set_maximized(toplevel, toplevel->requested.maximized);
++	arrange_container(container);
++	transaction_commit_dirty();
++}
++
++static void handle_request_minimize(struct wl_listener *listener, void *data) {
++	struct sway_xdg_shell_view *xdg_shell_view =
++		wl_container_of(listener, xdg_shell_view, request_minimize);
++	struct sway_container *container = xdg_shell_view->view.container;
++	if (!container->pending.workspace || !container_is_floating(container)) {
++		return;
++	}
++
++	if (container->scratchpad) {
++		root_scratchpad_hide(container);
++	} else {
++		root_scratchpad_add_container(container, NULL);
++	}
++	transaction_commit_dirty();
+ }
+ 
+ static void handle_request_fullscreen(struct wl_listener *listener, void *data) {
+@@ -462,9 +515,11 @@
+ 	}
+ 
+ 	view_unmap(view);
++	xdg_shell_view->restore_geometry = (struct wlr_box){0};
+ 
+ 	wl_list_remove(&xdg_shell_view->new_popup.link);
+ 	wl_list_remove(&xdg_shell_view->request_maximize.link);
++	wl_list_remove(&xdg_shell_view->request_minimize.link);
+ 	wl_list_remove(&xdg_shell_view->request_fullscreen.link);
+ 	wl_list_remove(&xdg_shell_view->request_move.link);
+ 	wl_list_remove(&xdg_shell_view->request_resize.link);
+@@ -508,6 +563,13 @@
+ 	xdg_shell_view->request_maximize.notify = handle_request_maximize;
+ 	wl_signal_add(&toplevel->events.request_maximize,
+ 			&xdg_shell_view->request_maximize);
++	if (toplevel->requested.maximized) {
++		handle_request_maximize(&xdg_shell_view->request_maximize, NULL);
++	}
++
++	xdg_shell_view->request_minimize.notify = handle_request_minimize;
++	wl_signal_add(&toplevel->events.request_minimize,
++		&xdg_shell_view->request_minimize);
+ 
+ 	xdg_shell_view->request_fullscreen.notify = handle_request_fullscreen;
+ 	wl_signal_add(&toplevel->events.request_fullscreen,

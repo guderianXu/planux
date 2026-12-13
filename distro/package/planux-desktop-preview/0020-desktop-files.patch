@@ -1,0 +1,615 @@
+Use the real home desktop and remove unsupported cloud storage from Planux.
+
+diff --git a/linux-desktop/CMakeLists.txt b/linux-desktop/CMakeLists.txt
+index 6d675b9..cd3a4cc 100644
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -176,6 +176,7 @@ qt_add_executable(macos-desktop-shell
+     src/applications/kwin_wayland_backend.cpp
+     src/applications/kwin_wayland_backend.h
+     src/finder/finder_tabs.cpp src/finder/finder_tabs.h
++    src/finder/desktop_workspace.cpp
+     src/finder/finder_model.cpp
+     src/finder/finder_model.h
+     src/finder/file_manager_service.cpp src/finder/file_manager_service.h
+@@ -300,7 +301,7 @@ qt_add_qml_module(macos-desktop-shell
+         qml/MacosDesktop/DesktopSurface.qml
+         qml/MacosDesktop/WallpaperVideoLayer.qml
+         qml/MacosDesktop/DesktopContextMenu.qml
+-        qml/MacosDesktop/DesktopIcon.qml
++        qml/MacosDesktop/DesktopWorkspace.qml
+         qml/MacosDesktop/TopBar.qml
+         qml/MacosDesktop/StatusTrigger.qml
+         qml/MacosDesktop/StatusPopupFrame.qml
+@@ -438,7 +439,6 @@ qt_add_resources(macos-desktop-shell fixture_assets
+         data/fixtures/finder.json
+         data/fixtures/settings.json
+         data/fixtures/dock.json
+-        data/fixtures/desktop.json
+ )
+ 
+ qt_add_resources(macos-desktop-shell shader_assets
+diff --git a/linux-desktop/data/fixtures/desktop.json b/linux-desktop/data/fixtures/desktop.json
+index c76f841..b0d57dd 100644
+--- a/linux-desktop/data/fixtures/desktop.json
++++ b/linux-desktop/data/fixtures/desktop.json
+@@ -1,24 +1,5 @@
+ {
+   "fixture": "desktop",
+   "visible": true,
+-  "items": [
+-    {
+-      "id": "icloud-drive",
+-      "label": "iCloud Drive",
+-      "asset": "finder/iCloudDriveNode.png",
+-      "glyph": "☁"
+-    },
+-    {
+-      "id": "projects",
+-      "label": "项目",
+-      "asset": "finder/Expanded_Pile.png",
+-      "glyph": "▤"
+-    },
+-    {
+-      "id": "finder",
+-      "label": "Finder",
+-      "asset": "finder/Finder.png",
+-      "glyph": "⌘"
+-    }
+-  ]
++  "items": []
+ }
+diff --git a/linux-desktop/data/fixtures/settings.json b/linux-desktop/data/fixtures/settings.json
+index 6afb3a5..80e8cae 100644
+--- a/linux-desktop/data/fixtures/settings.json
++++ b/linux-desktop/data/fixtures/settings.json
+@@ -3,5 +3,5 @@
+   "selectedPane": "通用",
+   "searchText": "",
+   "suggestions": ["通用", "显示器", "声音", "网络", "电池"],
+-  "sidebar": ["Wi‑Fi", "蓝牙", "网络", "VPN", "电池", "通用", "无障碍", "聚焦", "墙纸", "外观", "显示器", "桌面与程序坞", "Apple 智能与 Siri", "通知", "声音", "专注模式", "屏幕使用时间", "锁定屏幕", "隐私与安全性", "触控 ID 与密码", "用户与群组", "互联网账户", "游戏中心", "iCloud", "钱包与 Apple Pay", "共享", "键盘", "鼠标", "触控板", "游戏控制器", "打印机与扫描仪"]
++  "sidebar": ["Wi‑Fi", "蓝牙", "网络", "VPN", "电池", "通用", "无障碍", "聚焦", "墙纸", "外观", "显示器", "桌面与程序坞", "Apple 智能与 Siri", "通知", "声音", "专注模式", "屏幕使用时间", "锁定屏幕", "隐私与安全性", "触控 ID 与密码", "用户与群组", "互联网账户", "游戏中心", "钱包与 Apple Pay", "共享", "键盘", "鼠标", "触控板", "游戏控制器", "打印机与扫描仪"]
+ }
+diff --git a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+index daff51e..7a6cbb6 100644
+--- a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
++++ b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+@@ -64,7 +64,6 @@ Item {
+     readonly property bool contextMenuOpen: desktopMenu.opened || dock.menuItem.opened
+     property string activeApplicationName: "访达"
+     property bool showBuiltinMenus: true
+-    signal desktopItemOpenRequested(string label)
+     signal widgetGalleryRequested()
+     property var widgetModel: null
+     property bool widgetsVisible: true
+@@ -199,10 +198,7 @@ Item {
+         } else {
+             rects.push({x: 0, y: height - dock.height, width: width, height: dock.height})
+         }
+-        for (var i = 0; i < desktopItemRepeater.count; ++i) {
+-            var item = desktopItemRepeater.itemAt(i)
+-            appendRect(item)
+-        }
++        if (workspace) workspace.reserveIcons(rects)
+         return rects
+     }
+     function refreshWidgetViewport() {
+@@ -218,7 +214,6 @@ Item {
+     onWidthChanged: refreshWidgetViewport()
+     onHeightChanged: refreshWidgetViewport()
+     onWidgetModelChanged: refreshWidgetViewport()
+-    onDesktopItemsChanged: refreshWidgetViewport()
+     Connections {
+         target: dock
+         function onWidthChanged() { desktop.requestWidgetViewportRefresh() }
+@@ -250,123 +245,10 @@ Item {
+     readonly property Item desktopMenuItem: desktopMenu
+     readonly property Item dockMenuItem: dock.menuItem
+     readonly property Item dockSubMenuItem: dock.subMenuItem
+-    property var desktopItems: desktopFixture && desktopFixture.items ? desktopFixture.items : []
+-    property string selectedDesktopItem: ""
+-    property var selectedDesktopItems: []
+-    property string contextTargetLabel: ""
+-    property real marqueeStartX: 0
+-    property real marqueeStartY: 0
+-    property real marqueeCurrentX: 0
+-    property real marqueeCurrentY: 0
+-    property bool marqueeCandidate: false
+-    property bool marqueeActive: false
+-    property bool suppressBackgroundClick: false
+-    readonly property real marqueeLeft: Math.min(marqueeStartX, marqueeCurrentX)
+-    readonly property real marqueeTop: Math.min(marqueeStartY, marqueeCurrentY)
+-    readonly property real marqueeRight: Math.max(marqueeStartX, marqueeCurrentX)
+-    readonly property real marqueeBottom: Math.max(marqueeStartY, marqueeCurrentY)
+-
+     function dismissWindowMenu(){topBar.dismissWindowMenu()}
+     function dismissTerminalMenu() { topBar.dismissTerminalMenu() }
+     function dismissMonitorMenu() { topBar.dismissMonitorMenu() }
+ 
+-    function clearDesktopSelection() {
+-        selectedDesktopItems = []
+-        selectedDesktopItem = ""
+-        contextTargetLabel = ""
+-        desktopMenu.close()
+-    }
+-
+-    function setDesktopSelection(labels) {
+-        var normalized = []
+-        for (var i = 0; i < labels.length; ++i) {
+-            var label = String(labels[i] || "")
+-            if (label !== "" && normalized.indexOf(label) === -1) normalized.push(label)
+-        }
+-        selectedDesktopItems = normalized
+-        selectedDesktopItem = normalized.length > 0 ? normalized[0] : ""
+-        contextTargetLabel = normalized.length === 1 ? normalized[0] : ""
+-    }
+-
+-    function selectDesktopItem(label) {
+-        setDesktopSelection([label])
+-        contextTargetLabel = label
+-    }
+-
+-    function beginMarquee(pointerX, pointerY) {
+-        marqueeStartX = pointerX
+-        marqueeStartY = pointerY
+-        marqueeCurrentX = pointerX
+-        marqueeCurrentY = pointerY
+-        marqueeCandidate = true
+-        marqueeActive = false
+-        suppressBackgroundClick = false
+-        clearDesktopSelection()
+-    }
+-
+-    function marqueeIntersects(itemX, itemY, itemWidth, itemHeight) {
+-        return marqueeLeft < itemX + itemWidth && marqueeRight > itemX
+-            && marqueeTop < itemY + itemHeight && marqueeBottom > itemY
+-    }
+-
+-    function selectItemsInMarquee() {
+-        var labels = []
+-        for (var i = 0; i < desktopItemRepeater.count; ++i) {
+-            var item = desktopItemRepeater.itemAt(i)
+-            if (item && item.visible && marqueeIntersects(item.x, item.y, item.width, item.height)) {
+-                labels.push(desktopItems[i].label || desktopItems[i].title || "")
+-            }
+-        }
+-        setDesktopSelection(labels)
+-    }
+-
+-    function updateMarquee(pointerX, pointerY) {
+-        if (!marqueeCandidate) return
+-        marqueeCurrentX = pointerX
+-        marqueeCurrentY = pointerY
+-        if (!marqueeActive && (Math.abs(marqueeCurrentX - marqueeStartX) >= 6 || Math.abs(marqueeCurrentY - marqueeStartY) >= 6)) {
+-            marqueeActive = true
+-        }
+-        if (marqueeActive) selectItemsInMarquee()
+-    }
+-
+-    function finishMarquee() {
+-        if (!marqueeCandidate) return false
+-        if (marqueeActive) {
+-            selectItemsInMarquee()
+-            marqueeActive = false
+-            suppressBackgroundClick = true
+-        }
+-        marqueeCandidate = false
+-        return suppressBackgroundClick
+-    }
+-
+-    function cancelMarquee() {
+-        marqueeCandidate = false
+-        marqueeActive = false
+-        suppressBackgroundClick = false
+-    }
+-
+-    function openDesktopContext(pointerX, pointerY, label) {
+-        contextTargetLabel = label || ""
+-        desktopMenu.actions = contextTargetLabel === "" ? [
+-            { "id": "new-folder", "label": "新建文件夹" },
+-            { "id": "add-widget", "label": "添加小组件…" },
+-            { "separator": true },
+-            { "id": "sort-name", "label": "按名称整理" },
+-            { "id": "sort-kind", "label": "按种类整理" },
+-            { "separator": true },
+-            { "id": "show-options", "label": "显示选项…" }
+-        ] : [
+-            { "id": "open", "label": "打开" },
+-            { "id": "rename", "label": "重新命名" },
+-            { "separator": true },
+-            { "id": "get-info", "label": "显示简介" },
+-            { "id": "move-to-trash", "label": "移到废纸篓" }
+-        ]
+-        desktopMenu.openAt(pointerX, pointerY)
+-    }
+-
+     Connections {
+         target: inputRouter
+         function onPointerEvent(surface, kind, button, clickCount, position) {
+@@ -421,57 +303,6 @@ Item {
+                 when: wallpaperPlayback.item !== null
+             }
+         }
+-        Rectangle {
+-            id: marqueeRect
+-            objectName: "marqueeRect"
+-            x: desktop.marqueeLeft
+-            y: desktop.marqueeTop
+-            width: Math.max(0, desktop.marqueeRight - desktop.marqueeLeft)
+-            height: Math.max(0, desktop.marqueeBottom - desktop.marqueeTop)
+-            visible: desktop.marqueeActive
+-            z: 2
+-            color: "#2b82ff38"
+-            border.color: "#66aaff"
+-            border.width: 1
+-        }
+-        MouseArea {
+-            id: desktopPointer
+-            anchors.fill: parent
+-            acceptedButtons: Qt.LeftButton | Qt.RightButton
+-            z: 1
+-            onPressed: function(mouse) {
+-                inputRouter.publishSurfaceEvent("desktop", mouse.button, true, 1, mouse.x, mouse.y)
+-                if (inputRouter.isContextButton(mouse.button)) {
+-                    desktop.cancelMarquee()
+-                    desktop.clearDesktopSelection()
+-                    desktop.openDesktopContext(mouse.x, mouse.y, "")
+-                } else if (inputRouter.isPrimaryButton(mouse.button)) {
+-                    desktop.desktopActivated()
+-                    desktop.beginMarquee(mouse.x, mouse.y)
+-                }
+-            }
+-            onPositionChanged: function(mouse) {
+-                if ((mouse.buttons & Qt.LeftButton) !== 0) desktop.updateMarquee(mouse.x, mouse.y)
+-            }
+-            onReleased: function(mouse) {
+-                if (inputRouter.isPrimaryButton(mouse.button)) desktop.finishMarquee()
+-            }
+-            onClicked: function(mouse) {
+-                inputRouter.publishSurfaceEvent("desktop", mouse.button, false, 1, mouse.x, mouse.y)
+-                if (inputRouter.isPrimaryButton(mouse.button)) {
+-                    if (desktop.suppressBackgroundClick) desktop.suppressBackgroundClick = false
+-                    else desktop.clearDesktopSelection()
+-                }
+-            }
+-            onDoubleClicked: function(mouse) {
+-                if (inputRouter.isPrimaryButton(mouse.button)) {
+-                    inputRouter.publishSurfaceEvent("desktop", mouse.button, false, 2, mouse.x, mouse.y)
+-                    desktop.cancelMarquee()
+-                    desktop.clearDesktopSelection()
+-                }
+-            }
+-            onCanceled: desktop.cancelMarquee()
+-        }
+     }
+ 
+     Timer {
+@@ -519,35 +350,26 @@ Item {
+             }
+         }
+     }
+-    Repeater {
+-        id: desktopItemRepeater
+-        model: desktop.desktopItems
+-        delegate: DesktopIcon {
+-            // macOS keeps desktop items in a right-edge column.  Fixture
+-            // coordinates remain supported for evidence captures, while the
+-            // normal session derives placement from the current logical size
+-            // so 720p and 1080p use the same visual rhythm.
+-            x: modelData.x !== undefined ? modelData.x : Math.max(18, desktop.width - width - 28)
+-            y: modelData.y !== undefined ? modelData.y : 76 + index * 112
+-            z: 10
+-            surface: desktop
+-            label: modelData.label || modelData.title || ""
+-            glyph: modelData.glyph || "●"
+-            assetPath: modelData.asset || ""
+-            selected: desktop.selectedDesktopItems.indexOf(label) !== -1 || desktop.selectedDesktopItem === label
+-            onSelectedChangedByUser: function(value) { desktop.selectDesktopItem(value) }
+-            onContextRequested: function(value, pointX, pointY) { desktop.openDesktopContext(pointX, pointY, value) }
+-            onOpenRequested: function(value) { desktop.desktopItemOpenRequested(value) }
+-        }
++    DesktopWorkspace {
++        id: workspace
++        anchors.fill: parent
++        z: 10
++        controller: desktopFiles
++        menu: desktopMenu
++        topInset: topBar.height
++        bottomInset: dock.dockPosition === "BOTTOM" ? dock.height : 0
++        leftInset: dock.dockPosition === "LEFT" ? dock.tileSize + dock.crossInsets + dock.edgeGap + 24 : 0
++        rightInset: dock.dockPosition === "RIGHT" ? dock.tileSize + dock.crossInsets + dock.edgeGap + 24 : 0
++        onActivated: desktop.desktopActivated()
++        onOpenFolder: function(path) { desktop.finderPathRequested(path, false) }
++        onOpenText: function(path) { desktop.textEditorWindowRequested(path) }
++        onWidgetsRequested: desktop.widgetGalleryRequested()
++        onLayoutChanged: desktop.requestWidgetViewportRefresh()
+     }
+     DesktopContextMenu {
+         id: desktopMenu
+         parent: desktop.waylandPanelMode ? desktop.panelHost.contentItem : desktop
+-        menuKind: contextTargetLabel === "" ? "desktop" : "desktop-item"
+-        onActionTriggered: function(action) {
+-            if (action === "open" && desktop.contextTargetLabel !== "") desktop.desktopItemOpenRequested(desktop.contextTargetLabel)
+-            else if (action === "add-widget") desktop.widgetGalleryRequested()
+-        }
++        onActionTriggered: function(action) { workspace.invoke(action) }
+     }
+     TopBar {
+         id: topBar
+diff --git a/linux-desktop/qml/MacosDesktop/FinderContent.qml b/linux-desktop/qml/MacosDesktop/FinderContent.qml
+index 9123523..33c9775 100644
+--- a/linux-desktop/qml/MacosDesktop/FinderContent.qml
++++ b/linux-desktop/qml/MacosDesktop/FinderContent.qml
+@@ -474,6 +474,21 @@ Item {
+         color: ThemeTokens.mutedText
+         font.pixelSize: 13
+     }
++    DropArea {
++        anchors.fill: parent
++        anchors.topMargin: content.headerHeight
++        anchors.bottomMargin: content.footerHeight
++        z: 4
++        onEntered: function(event) {
++            event.accepted = event.hasUrls && !!content.modelObject && content.modelObject.canCreateFolder
++                && !content.modelObject.operationBusy && !!(event.supportedActions & Qt.CopyAction)
++        }
++        onDropped: function(event) {
++            if (desktopFiles.copyDrop(content.modelObject, event.urls, content.modelObject.currentPath))
++                event.accept(Qt.CopyAction)
++            else event.accepted = false
++        }
++    }
+     MouseArea {
+         id: contentPointer
+         anchors.fill: parent
+diff --git a/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml b/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
+index fb36c03..b109964 100644
+--- a/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
+@@ -112,7 +112,7 @@ Item {
+             "锁定屏幕":"lock-screen", "共享":"sharing", "屏幕使用时间":"screen-time", "游戏中心":"game-center",
+             "窗口与工作区":"window-workspace", "桌面与程序坞":"desktop", "Apple 智能与 Siri":"siri",
+             "控制中心":"menu-bar", "屏幕保护程序":"wallpaper", "隐私与安全性":"privacy", "触控 ID 与密码":"touch-id",
+-            "iCloud":"icloud", "钱包与 Apple Pay":"wallet", "键盘":"keyboard", "鼠标":"mouse", "触控板":"trackpad",
++            "钱包与 Apple Pay":"wallet", "键盘":"keyboard", "鼠标":"mouse", "触控板":"trackpad",
+             "游戏控制器":"game-controller", "打印机与扫描仪":"printer-scanner"}
+         return names[kind] || "general"
+     }
+@@ -290,10 +290,6 @@ Item {
+             section("触控 ID",[link("添加指纹…","touch-add","touch-id")]),
+             section("使用触控 ID 来",[unavailableToggle("解锁电脑"),unavailableToggle("Apple Pay"),unavailableToggle("在商店中购买"),unavailableToggle("自动填充密码"),unavailableToggle("快速切换用户")]),
+             section("密码",[link("更改密码…","password-change","","更改用于登录这台电脑的密码。")])]
+-        if (kind === "iCloud") return [
+-            section("",[link("登录…","icloud-signin","icloud","登录账户以使用 iCloud。")]),
+-            section("存储到 iCloud",[link("照片","icloud-photos","icloud"),link("iCloud 云盘","icloud-drive","icloud"),link("密码与钥匙串","icloud-passwords","icloud"),link("备忘录","icloud-notes","icloud"),link("信息","icloud-messages","icloud"),link("邮件","icloud-mail","icloud")]),
+-            section("",[link("查看全部","icloud-all"),link("iCloud 备份","icloud-backup"),link("管理储存空间…","icloud-storage")])]
+         if (kind === "钱包与 Apple Pay") return [section("付款卡",[],"", "添加卡片以使用 Apple Pay"),section("",[link("添加卡片…","wallet-add","wallet"),link("付款详细信息","wallet-details"),link("关于 Apple Pay 与隐私…","wallet-privacy")])]
+         if (kind === "键盘") return [
+             section("",[unavailableSlider("键重复速率"),unavailableSlider("重复前延迟")]),
+@@ -357,7 +353,6 @@ Item {
+         if (route === "printer-add") return [section("添加打印机",[],"打印机发现和添加尚未提供。","没有可显示的设备列表")]
+         if (route === "wallet-add") return [section("",[],"卡片添加和付款功能尚未提供。","无法在这里添加卡片")]
+         if (route === "password-change") return [section("",[],"密码修改尚未提供。此页面不会更改你的登录密码。","无法在这里更改密码")]
+-        if (route.indexOf("icloud-") === 0) return [section("",[],"此服务尚未提供。","没有可显示的账户内容")]
+         if (route.indexOf("game-") === 0) return [section("",[],"Game Center 账户与社交功能尚未提供。","没有可显示的账户内容")]
+         return [section("",[],"此设置尚未提供。","暂时没有可配置的项目")]
+     }
+@@ -399,12 +394,12 @@ Item {
+     }
+     function description() {
+         var values = {"聚焦":"选择搜索结果中包含的内容，并管理搜索隐私。", "VPN":"使用虚拟专用网络连接到专用网络。",
+-            "无障碍":"自定视觉、听觉、动作交互和语音辅助功能。", "iCloud":"在设备之间保持照片、文件和其他内容同步。",
++            "无障碍":"自定视觉、听觉、动作交互和语音辅助功能。",
+             "钱包与 Apple Pay":"在支持的设备上管理付款卡和付款信息。", "游戏中心":"个人资料、好友和游戏活动。",
+             "Apple 智能与 Siri":"管理智能功能、Siri 以及语音相关设置。", "触控 ID 与密码":"使用指纹和密码保护这台电脑。"}
+         return values[kind] || ""
+     }
+-    function showHero() { return ["无障碍","iCloud","钱包与 Apple Pay","游戏中心","触控 ID 与密码","游戏控制器","打印机与扫描仪"].indexOf(kind) !== -1 }
++    function showHero() { return ["无障碍","钱包与 Apple Pay","游戏中心","触控 ID 与密码","游戏控制器","打印机与扫描仪"].indexOf(kind) !== -1 }
+ 
+     Rectangle { anchors.fill: parent; color: ThemeTokens.windowBackground }
+     Flickable {
+diff --git a/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml b/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml
+index 638502b..d192b69 100644
+--- a/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml
+@@ -25,7 +25,7 @@ Item {
+     readonly property string legacySource: chooseSource([asset])
+     readonly property bool nativeTile: nativeSource !== ""
+     readonly property bool legacyTile: {
+-        var names = "|bluetooth|accessibility|display|desktop|siri|notifications|sound|focus|screen-time|privacy|game-center|icloud|wallet|wallpaper|keyboard|"
++        var names = "|bluetooth|accessibility|display|desktop|siri|notifications|sound|focus|screen-time|privacy|game-center|wallet|wallpaper|keyboard|"
+         var modules = "|wifi|battery|airdrop|screen-mirroring|now-playing|user-switcher|keyboard-brightness|vpn|timer|music-recognition|hearing-accessibility|energy|"
+         return names.indexOf("|" + key + "|") !== -1 || (String(asset).indexOf("/modules/") !== -1 && modules.indexOf("|" + key + "|") !== -1)
+     }
+diff --git a/linux-desktop/qml/MacosDesktop/SettingsPane.qml b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+index b1346fa..98f8e64 100644
+--- a/linux-desktop/qml/MacosDesktop/SettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+@@ -53,7 +53,7 @@ Item {
+         || pane.title === "锁定屏幕"
+         || pane.title === "游戏中心" || pane.title === "隐私与安全性"
+         || pane.title === "Apple 智能与 Siri" || pane.title === "触控 ID 与密码"
+-        || pane.title === "iCloud" || pane.title === "钱包与 Apple Pay" || pane.title === "键盘"
++        || pane.title === "钱包与 Apple Pay" || pane.title === "键盘"
+         || pane.title === "鼠标" || pane.title === "游戏控制器" || pane.title === "打印机与扫描仪"
+     property color paneBackground: ThemeTokens.windowBackground
+ 
+diff --git a/linux-desktop/qml/MacosDesktop/SettingsSection.qml b/linux-desktop/qml/MacosDesktop/SettingsSection.qml
+index 42fa581..1f76e89 100644
+--- a/linux-desktop/qml/MacosDesktop/SettingsSection.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsSection.qml
+@@ -32,7 +32,7 @@ Column {
+ 
+     function primary(button) { return typeof inputRouter !== "undefined" ? inputRouter.isPrimaryButton(button) : button === Qt.LeftButton }
+     function assetOwnsBackground(asset) {
+-        var names = "|bluetooth|display|focus|accessibility|desktop|privacy|siri|game-center|keyboard|icloud|wallet|notifications|sound|screen-time|wallpaper|"
++        var names = "|bluetooth|display|focus|accessibility|desktop|privacy|siri|game-center|keyboard|wallet|notifications|sound|screen-time|wallpaper|"
+         var key = String(asset || "").split("/").pop().replace(/\.(png|svg)$/, "")
+         return names.indexOf("|" + key + "|") !== -1
+     }
+diff --git a/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml b/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
+index e1c0f5f..b068025 100644
+--- a/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
+@@ -46,7 +46,7 @@ Item {
+             ["通用", "无障碍", "菜单栏", "聚焦", "墙纸", "外观", "显示器", "桌面与程序坞", "Apple 智能与 Siri"],
+             ["通知", "声音", "专注模式", "屏幕使用时间"],
+             ["锁定屏幕", "隐私与安全性", "触控 ID 与密码", "用户与群组"],
+-            ["互联网账户", "游戏中心", "iCloud", "钱包与 Apple Pay"],
++            ["互联网账户", "游戏中心", "钱包与 Apple Pay"],
+             ["键盘", "鼠标", "触控板", "游戏控制器", "打印机与扫描仪"]
+         ]
+     }
+@@ -97,13 +97,13 @@ Item {
+             if (nativeIcon !== undefined && String(nativeIcon).indexOf("fallback") === -1)
+                 return "settings/general-native/general.png"
+         }
+-        var icons = {"Wi‑Fi":"wifi", "蓝牙":"bluetooth", "网络":"network", "VPN":"vpn", "电池":"battery", "菜单栏":"menu-bar", "通用":"general", "无障碍":"accessibility", "聚焦":"spotlight", "墙纸":"wallpaper", "外观":"appearance", "Apple 智能与 Siri":"siri", "显示器":"display", "桌面与程序坞":"desktop", "声音":"sound", "通知":"notifications", "专注模式":"focus", "屏幕使用时间":"screen-time", "锁定屏幕":"lock-screen", "隐私与安全性":"privacy", "触控 ID 与密码":"touch-id", "用户与群组":"users-groups", "互联网账户":"internet-accounts", "游戏中心":"game-center", "共享":"sharing", "iCloud":"icloud", "钱包与 Apple Pay":"wallet", "键盘":"keyboard", "鼠标":"mouse", "触控板":"trackpad", "游戏控制器":"game-controller", "打印机与扫描仪":"printer-scanner"}
++        var icons = {"Wi‑Fi":"wifi", "蓝牙":"bluetooth", "网络":"network", "VPN":"vpn", "电池":"battery", "菜单栏":"menu-bar", "通用":"general", "无障碍":"accessibility", "聚焦":"spotlight", "墙纸":"wallpaper", "外观":"appearance", "Apple 智能与 Siri":"siri", "显示器":"display", "桌面与程序坞":"desktop", "声音":"sound", "通知":"notifications", "专注模式":"focus", "屏幕使用时间":"screen-time", "锁定屏幕":"lock-screen", "隐私与安全性":"privacy", "触控 ID 与密码":"touch-id", "用户与群组":"users-groups", "互联网账户":"internet-accounts", "游戏中心":"game-center", "共享":"sharing", "钱包与 Apple Pay":"wallet", "键盘":"keyboard", "鼠标":"mouse", "触控板":"trackpad", "游戏控制器":"game-controller", "打印机与扫描仪":"printer-scanner"}
+         return icons[label] ? "settings/icons/" + icons[label] + ".png" : ""
+     }
+ 
+     function iconColorFor(label) {
+         label = sidebar.canonicalRoute(label)
+-        var colors = {"Wi‑Fi":"#3d8cf5", "蓝牙":"#3478f6", "网络":"#398fe5", "VPN":"#5b8eea", "电池":"#56bd6f", "通用":"#8d8f98", "无障碍":"#4f8ee7", "聚焦":"#6d788c", "墙纸":"#4eb9e3", "外观":"#202126", "Apple 智能与 Siri":"#8e91a0", "显示器":"#4c99f5", "桌面与程序坞":"#7d8be8", "声音":"#e39a43", "通知":"#f06d5e", "专注模式":"#6d6eea", "屏幕使用时间":"#8e91a0", "锁定屏幕":"#7a8797", "隐私与安全性":"#7a8797", "触控 ID 与密码":"#e06c96", "用户与群组":"#4a91ed", "互联网账户":"#4b9ae8", "游戏中心":"#e29b42", "共享":"#8c93a0", "iCloud":"#8c93a0", "钱包与 Apple Pay":"#8c93a0", "键盘":"#8c93a0", "鼠标":"#8c93a0", "触控板":"#8c93a0", "游戏控制器":"#8c93a0", "打印机与扫描仪":"#8c93a0"}
++        var colors = {"Wi‑Fi":"#3d8cf5", "蓝牙":"#3478f6", "网络":"#398fe5", "VPN":"#5b8eea", "电池":"#56bd6f", "通用":"#8d8f98", "无障碍":"#4f8ee7", "聚焦":"#6d788c", "墙纸":"#4eb9e3", "外观":"#202126", "Apple 智能与 Siri":"#8e91a0", "显示器":"#4c99f5", "桌面与程序坞":"#7d8be8", "声音":"#e39a43", "通知":"#f06d5e", "专注模式":"#6d6eea", "屏幕使用时间":"#8e91a0", "锁定屏幕":"#7a8797", "隐私与安全性":"#7a8797", "触控 ID 与密码":"#e06c96", "用户与群组":"#4a91ed", "互联网账户":"#4b9ae8", "游戏中心":"#e29b42", "共享":"#8c93a0", "钱包与 Apple Pay":"#8c93a0", "键盘":"#8c93a0", "鼠标":"#8c93a0", "触控板":"#8c93a0", "游戏控制器":"#8c93a0", "打印机与扫描仪":"#8c93a0"}
+         return colors[label] || "#8c93a0"
+     }
+ 
+@@ -214,7 +214,7 @@ Item {
+                 Item { width: parent.width; height: 12 }
+                 Repeater { model: ["锁定屏幕", "隐私与安全性", "触控 ID 与密码", "用户与群组"]; delegate: sidebarRowComponent }
+                 Item { width: parent.width; height: 12 }
+-                Repeater { model: ["互联网账户", "游戏中心", "iCloud", "钱包与 Apple Pay"]; delegate: sidebarRowComponent }
++                Repeater { model: ["互联网账户", "游戏中心", "钱包与 Apple Pay"]; delegate: sidebarRowComponent }
+                 Item { width: parent.width; height: 12 }
+                 Repeater { model: ["键盘", "鼠标", "触控板", "游戏控制器", "打印机与扫描仪"]; delegate: sidebarRowComponent }
+             }
+diff --git a/linux-desktop/src/finder/finder_model.cpp b/linux-desktop/src/finder/finder_model.cpp
+index 1e829a8..e45787e 100644
+--- a/linux-desktop/src/finder/finder_model.cpp
++++ b/linux-desktop/src/finder/finder_model.cpp
+@@ -181,8 +181,8 @@ QVariantMap listingMetadata(const QFileInfo &info) {
+ 
+ }
+ 
+-FinderModel::FinderModel(QObject *parent)
+-    : QAbstractListModel(parent) {
++FinderModel::FinderModel(QObject *parent, const QString &fixedDirectory)
++    : QAbstractListModel(parent), fixedDirectory_(fixedDirectory) {
+     trashTimer_.setSingleShot(true);
+     connect(&trashTimer_,&QTimer::timeout,this,[this]{
+         if (!trashQueue_.isEmpty() && !trashIoBusy_) beginTrashIo(trashQueue_.first(), false);
+@@ -217,6 +217,10 @@ FinderModel::FinderModel(QObject *parent)
+         connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, &FinderModel::readClipboard);
+         readClipboard();
+     }
++    if (!fixedDirectory_.isEmpty()) {
++        setPath(fixedDirectory_, false);
++        return;
++    }
+     QString root = qEnvironmentVariable("MACOS_FINDER_ROOT").trimmed();
+     if (root.isEmpty()) root = QDir::homePath();
+     if (!setPath(root, false)) setPath(QDir::homePath(), false);
+@@ -569,6 +573,10 @@ bool FinderModel::setPath(const QString &path, bool addHistory) {
+     QString message;
+     if (!validInputPath(path, &message)) return setError(message);
+     const QString target = normalizedPath(path);
++    if (!fixedDirectory_.isEmpty() && target != fixedDirectory_) {
++        emit directoryRequested(target);
++        return true;
++    }
+     if(!asynchronous()) {
+         const QFileInfo info(target);
+         if(!info.isDir()||!info.isReadable())return setError(QStringLiteral("无法打开目录：%1").arg(target));
+@@ -1139,7 +1147,7 @@ bool FinderModel::createFolder() {
+     return succeed(QStringLiteral("已新建文件夹 %1").arg(name));
+ }
+ 
+-QString FinderModel::desktopPath() const { return QStandardPaths::writableLocation(QStandardPaths::DesktopLocation); }
++QString FinderModel::desktopPath() const { return QDir::home().filePath("Desktop"); }
+ QString FinderModel::downloadsPath() const { return QStandardPaths::writableLocation(QStandardPaths::DownloadLocation); }
+ bool FinderModel::openTrash() {
+     const QString root=trashRoot();
+diff --git a/linux-desktop/src/finder/finder_model.h b/linux-desktop/src/finder/finder_model.h
+index 464d1af..f612977 100644
+--- a/linux-desktop/src/finder/finder_model.h
++++ b/linux-desktop/src/finder/finder_model.h
+@@ -70,7 +70,8 @@ public:
+     };
+     Q_ENUM(Roles)
+ 
+-    explicit FinderModel(QObject *parent = nullptr);
++    // A nonempty absolute fixedDirectory redirects navigation to the owner.
++    explicit FinderModel(QObject *parent = nullptr, const QString &fixedDirectory = {});
+     ~FinderModel() override;
+     /** Set an optional view predicate without changing the directory snapshot.
+      * Call on the model thread. In GUI mode the value-only predicate runs on
+@@ -89,6 +90,8 @@ public:
+     Q_INVOKABLE void selectPaths(const QStringList &paths);
+     Q_INVOKABLE void selectAll();
+     Q_INVOKABLE bool isSelected(const QString &path) const { return selectedPaths_.contains(path); }
++    // Immutable name-to-row snapshot for the unfiltered desktop view.
++    QHash<QString,int> directoryIndex() const { return directoryIndex_; }
+     Q_INVOKABLE QString pathAt(int index) const;
+     Q_INVOKABLE int indexForPath(const QString &path) const;
+     Q_INVOKABLE bool copySelection();
+@@ -260,10 +263,12 @@ signals:
+     void testModeChanged();
+     void openRequested(const QUrl &url);
+     void textEditRequested(const QString &path);
++    void directoryRequested(const QString &path);
+     void operationFailed(const QString &message);
+     void operationSucceeded(const QString &message);
+ 
+ private:
++    const QString fixedDirectory_;
+     EntryFilter entryFilter_;
+     LatestListingTask<QVariantMap> informationTask_{BoundedTaskPool::Lane::Filesystem};
+     quint64 informationSequence_ = 0;
+diff --git a/linux-desktop/src/main.cpp b/linux-desktop/src/main.cpp
+index 116cdcb..e7a72e4 100644
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -25,6 +25,7 @@
+ #include "wayland_shell.h"
+ #include "finder/finder_thumbnail.h"
+ #include "finder/finder_model.h"
++#include "finder/desktop_workspace.h"
+ #include "finder/file_manager_service.h"
+ #include "finder/file_chooser_portal.h"
+ #include "finder/bounded_task_pool.h"
+@@ -135,7 +136,6 @@ int main(int argc, char **argv) {
+         QStringLiteral("settings/Settings.png"),
+         QStringLiteral("controlcenter/wifi.menu.network.png"),
+         QStringLiteral("controlcenter/ControlCenter.png"),
+-        QStringLiteral("finder/iCloudDriveNode.png"),
+         QStringLiteral("finder/Expanded_Pile.png"),
+         QStringLiteral("wallpaper/macos-forest-hires.png"),
+         QStringLiteral("wallpaper/macos-forest.png"),
+@@ -180,7 +180,6 @@ int main(int argc, char **argv) {
+         QStringLiteral("settings/icons/internet-accounts.png"),
+         QStringLiteral("settings/icons/game-center.png"),
+         QStringLiteral("settings/icons/sharing.png"),
+-        QStringLiteral("settings/icons/icloud.png"),
+         QStringLiteral("settings/icons/wallet.png"),
+         QStringLiteral("settings/icons/keyboard.png"),
+         QStringLiteral("settings/icons/mouse.png"),
+@@ -351,6 +350,7 @@ int main(int argc, char **argv) {
+     applicationModel.setWaylandSession(waylandSession);
+     applicationModel.setQtCompositorSession(qtCompositorSession);
+     FinderModel finderModel;
++    DesktopWorkspace desktopFiles;
+     TextEditorPreferences textEditorPreferences;
+     ActivityMonitorModel activityMonitorModel;
+     ActivityMonitorPreferences activityMonitorPreferences;
+@@ -440,7 +440,7 @@ int main(int argc, char **argv) {
+     engine.rootContext()->setContextProperty(QStringLiteral("finderFixture"), fixtureStore.load(QStringLiteral("finder")));
+     engine.rootContext()->setContextProperty(QStringLiteral("settingsFixture"), fixtureStore.load(QStringLiteral("settings")));
+     engine.rootContext()->setContextProperty(QStringLiteral("dockFixture"), fixtureStore.load(QStringLiteral("dock")));
+-    engine.rootContext()->setContextProperty(QStringLiteral("desktopFixture"), fixtureStore.load(QStringLiteral("desktop")));
++    engine.rootContext()->setContextProperty(QStringLiteral("desktopFiles"), &desktopFiles);
+     engine.rootContext()->setContextProperty(QStringLiteral("glassFallback"),
+                                                qEnvironmentVariableIntValue("MACOS_GLASS_FALLBACK") == 1);
+     // Development-only preset through the SAME shared Settings preview model;

@@ -1,21 +1,65 @@
 config BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW
-	bool "Planux desktop preview"
+	bool "Planux desktop and native Plaos compositor"
 	depends on BR2_INSTALL_LIBSTDCPP
 	depends on BR2_PACKAGE_QT6DECLARATIVE_QUICK
 	depends on BR2_PACKAGE_QT6WAYLAND
 	depends on BR2_PACKAGE_WESTON_DRM
+	depends on BR2_PACKAGE_HAS_UDEV && BR2_PACKAGE_HAS_LIBGBM
+	depends on BR2_PACKAGE_HAS_LIBUDEV && BR2_USE_MMU && BR2_TOOLCHAIN_HAS_THREADS
+	depends on BR2_PACKAGE_XORG7
 	depends on BR2_ENABLE_LOCALE
 	depends on BR2_USE_WCHAR
 	depends on !BR2_STATIC_LIBS
 	select BR2_PACKAGE_LINUX_PAM
+	select BR2_PACKAGE_PYTHON3
+	select BR2_PACKAGE_QT6BASE_PNG
+	select BR2_PACKAGE_QT6BASE_CONCURRENT
+	select BR2_PACKAGE_QT6BASE_WIDGETS
+	select BR2_PACKAGE_PLANUX_LIBRIME
+	select BR2_PACKAGE_PLANUX_RIME_DATA
+	select BR2_PACKAGE_QT6BASE_JPEG
+	select BR2_PACKAGE_QT6BASE_GIF
+	select BR2_PACKAGE_LIBARCHIVE
+	select BR2_PACKAGE_ZLIB
+	select BR2_PACKAGE_QT6WAYLAND_COMPOSITOR
+	select BR2_PACKAGE_XCB_UTIL_WM
+	select BR2_PACKAGE_LCMS2
+	select BR2_PACKAGE_LIBINPUT
+	select BR2_PACKAGE_SEATD
+	select BR2_PACKAGE_SEATD_DAEMON
+	select BR2_PACKAGE_JQ
 	select BR2_PACKAGE_PLANUX_VTERM
 	select BR2_PACKAGE_PLANUX_CJK_FONT
+	select BR2_PACKAGE_PLANUX_INTER
 	help
-	  Build the pinned Linux desktop Shell for a nested Qt preview
-	  window inside the Weston development session.
+	  Build the pinned Plaos Shell, native Qt Wayland compositor and
+	  DRM platform plugin. Enable the Planux session for graphical login.
 
 config BR2_PACKAGE_PLANUX_VTERM
 	bool
 
 config BR2_PACKAGE_PLANUX_CJK_FONT
+	bool
+
+config BR2_PACKAGE_PLANUX_INTER
+	bool
+
+config BR2_PACKAGE_PLANUX_LIBRIME
+	bool
+	select BR2_PACKAGE_BOOST
+	select BR2_PACKAGE_BOOST_REGEX
+	select BR2_PACKAGE_LEVELDB
+	select BR2_PACKAGE_YAML_CPP
+	select BR2_PACKAGE_PLANUX_MARISA
+	select BR2_PACKAGE_PLANUX_OPENCC
+	select BR2_PACKAGE_XORGPROTO
+
+config BR2_PACKAGE_PLANUX_OPENCC
+	bool
+	select BR2_PACKAGE_PLANUX_MARISA
+
+config BR2_PACKAGE_PLANUX_MARISA
+	bool
+
+config BR2_PACKAGE_PLANUX_RIME_DATA
 	bool

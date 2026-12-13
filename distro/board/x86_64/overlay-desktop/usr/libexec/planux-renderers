@@ -1,0 +1,107 @@
+# Match connectors and render nodes on the same card. A spare DRM device
+# (including simpledrm) must not disqualify a working display.
+card_ready() {
+    card=$1
+    [ -r "$card/device/vendor" ] || return 1
+    IFS= read -r vendor < "$card/device/vendor" || return 1
+    case "$vendor" in
+        0x10de) drivers=nvidia ;;
+        0x1002) drivers=amdgpu ;;
+        0x8086) drivers='i915 xe' ;;
+        *) return 1 ;;
+    esac
+    driver=
+    for candidate in $drivers; do
+        if [ "$card/device/driver" -ef "/sys/bus/pci/drivers/$candidate" ]; then
+            driver=$candidate
+            break
+        fi
+    done
+    case "$driver" in
+        '') return 1 ;;
+        amdgpu) icd=radeon ;;
+        i915|xe) icd=intel ;;
+        *) icd=$driver ;;
+    esac
+    for node in "$card"/device/drm/renderD[0-9]*; do
+        [ -d "$node" ] && [ -r "/dev/dri/${node##*/}" ] && [ -w "/dev/dri/${node##*/}" ] || continue
+        for connector in "$card"-*/status; do
+            [ -r "$connector" ] || continue
+            if IFS= read -r link < "$connector" && [ "$link" = connected ]; then
+                render_node="/dev/dri/${node##*/}"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+
+display_ready() {
+    for card in /sys/class/drm/card[0-9]*; do
+        [ -f "$card/dev" ] && card_ready "$card" || continue
+        if [ -n "$display" ]; then
+            # Multiple actively driven displays need the compositor's own routing.
+            display=
+            selected_driver=multi
+            return 0
+        fi
+        display=${card##*/}
+        selected_driver=$driver
+        selected_icd=$icd
+        selected_node=$render_node
+    done
+    [ -n "$display" ] || return 1
+    export PLANUX_RENDER_NODE="$selected_node"
+}
+
+renderer_preference() {
+    requested=${PLANUX_RENDERER:-auto}
+    if [ -r /etc/planux-renderer ]; then
+        IFS= read -r requested < /etc/planux-renderer || :
+    fi
+    set -f
+    for argument in $cmdline; do
+        case "$argument" in planux.render=*) requested=${argument#planux.render=} ;; esac
+    done
+    set +f
+}
+
+select_renderers() {
+    renderer_preference
+    display=
+    unset PLANUX_RENDER_NODE
+    renderers=pixman
+    reason=selected-software
+    case "$requested" in
+        auto)
+            reason=auto-software
+            if display_ready; then
+                reason=auto-$selected_driver
+                renderers="$1 pixman"
+                # The compositor tests device support on its actual DRM fd.
+                if [ "$selected_driver" = multi ] || [ -s "/usr/share/vulkan/icd.d/${selected_icd}_icd.json" ]; then
+                    renderers="vulkan $renderers"
+                fi
+            fi ;;
+        gpu) renderers="vulkan $1 pixman"; reason=gpu-requested ;;
+        software) ;;
+        *) echo 'Planux: invalid renderer preference, using software' >&2
+           requested=software ;;
+    esac
+    export PLANUX_RENDERER_REQUESTED="$requested"
+    export PLANUX_RENDERER_REASON="$reason"
+}
+
+# A stuck graphics initialization may ignore SIGTERM. Reap each failed
+# process before giving the next backend access to the same resources.
+stop_renderer() {
+    if kill "$1" 2>/dev/null; then
+        grace=0
+        while kill -0 "$1" 2>/dev/null && [ "$grace" -lt 10 ]; do
+            sleep 0.1
+            grace=$((grace + 1))
+        done
+        if [ "$grace" -eq 10 ]; then kill -KILL "$1" 2>/dev/null || :; fi
+    fi
+    wait "$1" 2>/dev/null || :
+}

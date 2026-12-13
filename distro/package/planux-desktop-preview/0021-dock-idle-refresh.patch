@@ -1,0 +1,20 @@
+Use SettingsServiceQuery notifications for in-session writes, with a slow
+fallback for out-of-process edits and shorter retries for unavailable reads.
+
+--- a/linux-desktop/qml/MacosDesktop/Dock.qml
++++ b/linux-desktop/qml/MacosDesktop/Dock.qml
+@@ -1691,8 +1691,11 @@
+     Timer {
+         id: dockStateTimer
+-        interval: 450
++        // RuntimeServices refreshes active readers after each write.
++        // A hidden reader also gets a fresh snapshot on reactivation.
++        interval: dockSettingsReader.state.available === true ? 30000 : 3000
+         repeat: true
+-        // A slow read must finish before another poll can supersede it.
+-        running: dockSettingsReader.query !== null && dockSettingsReader.state.busy !== true
++        running: dockSettingsReader.query !== null && dockSettingsReader.visible
++            && dockSettingsReader.active && dockSettingsReader.state.busy !== true
++            && dockSettingsReader.state.stale !== true
+         onTriggered: dockSettingsReader.refresh()
+     }

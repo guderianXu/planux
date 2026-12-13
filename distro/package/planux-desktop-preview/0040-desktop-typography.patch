@@ -1,0 +1,460 @@
+Use the Planux desktop type scale and native rendering for shell text.
+
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -44,6 +44,7 @@
+ 
+ #include <QDir>
+ #include <QGuiApplication>
++#include "../planux_typography.h"
+ #include <QQmlContext>
+ #include <QQmlApplicationEngine>
+ #include <QUrl>
+@@ -93,6 +94,7 @@
+             qputenv("QSG_RENDER_LOOP", "basic");
+     }
+     QGuiApplication app(argc, argv);
++    PlanuxFrame::configureTypography();
+ #ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
+     const SessionEvents::ShellWaylandFailure waylandFailure(app);
+ #endif
+--- a/linux-desktop/compositor/main.cpp
++++ b/linux-desktop/compositor/main.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include <QCoreApplication>
+ #include <QGuiApplication>
++#include "../planux_typography.h"
+ #include <QQuickWindow>
+ #include <QSGRendererInterface>
+ 
+@@ -29,6 +30,7 @@
+         QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts, true);
+     }
+     QGuiApplication application(argc, argv);
++    PlanuxFrame::configureTypography();
+     application.setApplicationName(QStringLiteral("macos-desktop-compositor"));
+     application.setOrganizationName(QStringLiteral("MacOSDesktopResearch"));
+     DesktopDiagnostics::ProbeRuntime diagnostics(DesktopDiagnostics::Role::Compositor);
+--- a/linux-desktop/lock-preview/main.cpp
++++ b/linux-desktop/lock-preview/main.cpp
+@@ -1,6 +1,7 @@
+ #include <QCommandLineParser>
+ #include <QFileInfo>
+ #include <QGuiApplication>
++#include "../planux_typography.h"
+ #include <QQuickStyle>
+ #include <QQuickItem>
+ #include <QQuickView>
+@@ -25,6 +26,7 @@
+         qputenv("QT_WAYLAND_SHELL_INTEGRATION", "planux-session-lock");
+ 
+     QGuiApplication app(argc, argv);
++    PlanuxFrame::configureTypography();
+     QGuiApplication::setApplicationName(QStringLiteral("macos-desktop-lock-preview"));
+     QQuickStyle::setStyle(QStringLiteral("Basic"));
+ 
+--- a/linux-desktop/qml/MacosDesktop/TypographyTokens.qml
++++ b/linux-desktop/qml/MacosDesktop/TypographyTokens.qml
+@@ -1,27 +1,27 @@
+ // qmllint disable unqualified
+ import QtQml
++import MacosDesktop.WindowControls
+ 
+ QtObject {
+     readonly property string evidenceId: "finder-settings-26A434"
+-    readonly property string family: "Sans Serif"
++    readonly property string family: Qt.application.font.family
+     readonly property int titleSize: 22
+-    readonly property int bodySize: 14
+-    readonly property int detailSize: 12
+-    readonly property int captionSize: 11
++    readonly property int bodySize: WindowStyle.bodySize
++    readonly property int detailSize: WindowStyle.detailSize
++    readonly property int captionSize: WindowStyle.captionSize
+ 
+-    // Finder 26A434 runtime reference. Linux uses the configured Sans Serif
+-    // fallback, not an undeclared dependency on Apple's private fonts.
++    // Semantic roles share the desktop type scale.
+     readonly property int finderTitleSize: 15
+-    readonly property int finderBodySize: 13
+-    readonly property int finderSidebarSize: 14
+-    readonly property int finderSectionSize: 11
+-    readonly property int finderColumnSize: 12
+-    readonly property int finderCaptionSize: 11
++    readonly property int finderBodySize: bodySize
++    readonly property int finderSidebarSize: bodySize
++    readonly property int finderSectionSize: captionSize
++    readonly property int finderColumnSize: detailSize
++    readonly property int finderCaptionSize: captionSize
+ 
+     // System Settings roles, calibrated against the 26A434 runtime capture.
+     readonly property int settingsTitleSize: 15
+     readonly property int settingsAccountSize: 15
+-    readonly property int settingsBodySize: 13
+-    readonly property int settingsDetailSize: 12
+-    readonly property int settingsCaptionSize: 11
++    readonly property int settingsBodySize: bodySize
++    readonly property int settingsDetailSize: detailSize
++    readonly property int settingsCaptionSize: captionSize
+ }
+--- a/linux-desktop/qml/MacosDesktop/TopBar.qml
++++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+@@ -942,7 +942,7 @@
+             width: appTitle.implicitWidth + (bar.ordinaryWindowMenus ? 12 : 0); height: 22
+             Rectangle { anchors.fill: parent; radius: 4
+                 color: ordinaryMenu.visible && bar.ordinaryMenuTitle === "app" ? "#45ffffff" : "transparent" }
+-            Text { id:appTitle; anchors.centerIn:parent; text:bar.activeApplicationName; color:"#f5f7fb";font.pixelSize:12;font.bold:true }
++            Text { id:appTitle; anchors.centerIn:parent; text:bar.activeApplicationName; color:"#f5f7fb";font.pixelSize:WindowStyle.detailSize;font.weight:Font.DemiBold }
+             MouseArea {
+                 objectName: "builtinGlobalMenu-app"
+                 anchors.fill: parent
+@@ -978,7 +978,7 @@
+                 onYChanged: bar.scheduleInputRegionLayout()
+                 onWidthChanged: bar.scheduleInputRegionLayout()
+                 onHeightChanged: bar.scheduleInputRegionLayout()
+-                Text { id:menuLabel;anchors.centerIn:parent;text:parent.titleText;color:"#e2e7f1";font.pixelSize:12 }
++                Text { id:menuLabel;anchors.centerIn:parent;text:parent.titleText;color:"#e2e7f1";font.pixelSize:WindowStyle.detailSize }
+                 MouseArea {
+                     objectName: bar.nativeContext ? "externalGlobalMenu-" + String(modelData.id) : (bar.terminalMenus ? "terminalGlobalMenu-" : bar.ordinaryWindowMenus
+                                  ? "builtinGlobalMenu-" : "activityGlobalMenu-") + modelData
+@@ -1326,7 +1326,7 @@
+             Accessible.role: Accessible.StaticText
+             Accessible.name: bar.clockText()
+             color: "#f6f8fd"
+-            font.pixelSize: 13
++            font.pixelSize: WindowStyle.detailSize
+             anchors.verticalCenter: parent.verticalCenter
+         }
+     }
+--- a/linux-desktop/qml/MacosDesktop/Dock.qml
++++ b/linux-desktop/qml/MacosDesktop/Dock.qml
+@@ -1023,9 +1023,7 @@
+             text: nameTooltip.label
+             elide: Text.ElideRight
+             color: ThemeTokens.isDark ? "#ffffff" : "#242424"
+-            // The installed CJK font covers Dock labels without cold fallback matching.
+-            font.family: "Noto Sans CJK SC"
+-            font.pixelSize: 13
++            font.pixelSize: 14
+         }
+     }
+ 
+--- a/linux-desktop/qml/MacosDesktop/DesktopContextMenu.qml
++++ b/linux-desktop/qml/MacosDesktop/DesktopContextMenu.qml
+@@ -326,7 +326,7 @@
+                     textFormat: menu.dockStyle ? Text.PlainText : Text.AutoText
+                     elide: menu.dockStyle && modelData.record ? Text.ElideMiddle : Text.ElideRight
+                     color: parent.labelColor
+-                    font.pixelSize: menu.dockStyle ? 14 : 13
++                    font.pixelSize: metrics.font.pixelSize
+                     visible: modelData.separator !== true
+                 }
+                 Text {
+--- a/linux-desktop/qml/MacosDesktop/AppleMenuItem.qml
++++ b/linux-desktop/qml/MacosDesktop/AppleMenuItem.qml
+@@ -1,5 +1,6 @@
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ import MacosDesktop 1.0
+ 
+ Item {
+@@ -52,7 +53,7 @@
+         anchors.verticalCenter: parent.verticalCenter
+         text: row.text; elide: Text.ElideRight
+         color: !row.enabled ? ThemeTokens.tertiaryText : row.highlighted ? "white" : ThemeTokens.textStrong
+-        font.pixelSize: 13
++        font.pixelSize: WindowStyle.bodySize
+     }
+     MouseArea {
+         anchors.fill: parent
+--- a/linux-desktop/qml/MacosDesktop/BentoCell.qml
++++ b/linux-desktop/qml/MacosDesktop/BentoCell.qml
+@@ -1,5 +1,6 @@
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ 
+ Item {
+     id: cell
+@@ -56,7 +57,7 @@
+         anchors.topMargin: 11
+         text: cell.title
+         color: "#f4f7fb"
+-        font.pixelSize: cell.kind === "small" ? 11 : 13
++        font.pixelSize: cell.kind === "small" ? WindowStyle.captionSize : WindowStyle.bodySize
+         font.bold: true
+         elide: Text.ElideRight
+         width: parent.width - 24
+@@ -88,7 +89,7 @@
+         anchors.bottomMargin: 10
+         text: cell.unavailable ? "不可用" : cell.value
+         color: cell.unavailable ? "#99a3b4" : "#d0d7e2"
+-        font.pixelSize: 11
++        font.pixelSize: WindowStyle.captionSize
+         elide: Text.ElideRight
+         width: parent.width - 24
+     }
+--- a/linux-desktop/qml/MacosDesktop/ControlCenterScene.qml
++++ b/linux-desktop/qml/MacosDesktop/ControlCenterScene.qml
+@@ -1,5 +1,6 @@
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ import MacosDesktop 1.0
+ 
+ FocusScope {
+@@ -88,7 +89,7 @@
+                 width: parent.width
+                 text: scene.privacyIndicatorText
+                 color: "#f6f8fc"
+-                font.pixelSize: 12
++                font.pixelSize: WindowStyle.detailSize
+                 elide: Text.ElideRight
+                 horizontalAlignment: Text.AlignHCenter
+             }
+@@ -97,7 +98,7 @@
+                 width: parent.width
+                 text: "控制中心 · 状态不可用"
+                 color: "#f6f8fc"
+-                font.pixelSize: 12
++                font.pixelSize: WindowStyle.detailSize
+                 wrapMode: Text.Wrap
+             }
+             BentoGrid {
+@@ -129,7 +130,7 @@
+                     anchors.centerIn: parent
+                     text: "编辑控制"
+                     color: "#f4f7fb"
+-                    font.pixelSize: 12
++                    font.pixelSize: WindowStyle.detailSize
+                     font.bold: true
+                 }
+             }
+--- a/linux-desktop/qml/MacosDesktop/NotificationCenter.qml
++++ b/linux-desktop/qml/MacosDesktop/NotificationCenter.qml
+@@ -1,6 +1,7 @@
+ // Linux notification presentation, not a reconstruction of Apple's notification center.
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ import MacosDesktop 1.0
+ 
+ Item {
+@@ -36,7 +37,7 @@
+         Keys.onSpacePressed: activated()
+         border.width: activeFocus ? 1 : 0
+         border.color: ThemeTokens.textStrong
+-        Text { id: caption; anchors.centerIn: parent; width: parent.width - 16; text: button.label; textFormat: Text.PlainText; elide: Text.ElideRight; color: ThemeTokens.textStrong; font.pixelSize: 12 }
++        Text { id: caption; anchors.centerIn: parent; width: parent.width - 16; text: button.label; textFormat: Text.PlainText; elide: Text.ElideRight; color: ThemeTokens.textStrong; font.pixelSize: WindowStyle.detailSize }
+         MouseArea {
+             id: pointer
+             anchors.fill: parent
+@@ -73,11 +74,11 @@
+                         x: 12; y: 12; width: parent.width - 24; spacing: 6
+                         Row {
+                             width: parent.width
+-                            Text { width: parent.width - closeButton.width - 8; text: card.modelData.appName; textFormat: Text.PlainText; color: ThemeTokens.mutedText; font.pixelSize: 12; elide: Text.ElideRight }
++                            Text { width: parent.width - closeButton.width - 8; text: card.modelData.appName; textFormat: Text.PlainText; color: ThemeTokens.mutedText; font.pixelSize: WindowStyle.detailSize; elide: Text.ElideRight }
+                             ActionButton { id: closeButton; objectName: "notification-close-" + card.modelData.notificationId; label: "关闭"; onActivated: center.service.dismiss(card.modelData.notificationId) }
+                         }
+-                        Text { width: parent.width; text: card.modelData.previewsHidden === true ? "收到一条通知" : card.modelData.summary; textFormat: Text.PlainText; color: ThemeTokens.textStrong; font.pixelSize: 13; font.bold: true; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight }
+-                        Text { width: parent.width; visible: text.length > 0; text: card.modelData.body; textFormat: Text.PlainText; color: ThemeTokens.textStrong; font.pixelSize: 12; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight }
++                        Text { width: parent.width; text: card.modelData.previewsHidden === true ? "收到一条通知" : card.modelData.summary; textFormat: Text.PlainText; color: ThemeTokens.textStrong; font.pixelSize: WindowStyle.bodySize; font.weight: Font.DemiBold; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight }
++                        Text { width: parent.width; visible: text.length > 0; text: card.modelData.body; textFormat: Text.PlainText; color: ThemeTokens.textStrong; font.pixelSize: WindowStyle.bodySize; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight }
+                         Flow {
+                             width: parent.width; spacing: 6
+                             Repeater {
+--- a/linux-desktop/qml/MacosDesktop/StatusNotifierMenu.qml
++++ b/linux-desktop/qml/MacosDesktop/StatusNotifierMenu.qml
+@@ -1,4 +1,5 @@
+ import QtQuick
++import MacosDesktop.WindowControls
+ import QtQuick.Controls
+ 
+ FocusScope {
+@@ -260,7 +261,7 @@
+                             anchors.verticalCenter: parent.verticalCenter
+                             text: String(entry.modelData.label || "").replace(/_/g, "")
+                             color: entry.selected ? "white" : ThemeTokens.textStrong
+-                            font.pixelSize: 13
++                            font.pixelSize: WindowStyle.bodySize
+                             elide: Text.ElideRight
+                         }
+                         Text {
+--- a/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml
+@@ -103,7 +103,7 @@
+                     }
+                     Button {
+                         width: 58; height: 28; text: "保存"
+-                        font.pixelSize: 13
++                        font.pixelSize: WindowStyle.bodySize
+                         enabled: document.modified && document.writable && !document.busy
+                         onClicked: document.save()
+                     }
+@@ -170,7 +170,7 @@
+                         readOnly: document.busy || !document.writable
+                         persistentSelection: true
+                         wrapMode: textEditorPreferences.wordWrap ? TextEdit.Wrap : TextEdit.NoWrap
+-                        font.family: textEditorPreferences.monospace ? "Monospace" : "Sans Serif"
++                        font.family: textEditorPreferences.monospace ? "Monospace" : Qt.application.font.family
+                         font.pixelSize: textEditorPreferences.fontSize
+                         color: ThemeTokens.textStrong
+                         selectionColor: ThemeTokens.accent
+@@ -204,14 +204,14 @@
+                     objectName: "textEditorCursorInfo"
+                     text: document.busy ? "正在处理…" : "行 " + metrics.cursorLine + "，列 " + metrics.cursorColumn
+                         + " · " + metrics.characterCount + " 字符" + (metrics.selectedCount ? " · 选中 " + metrics.selectedCount : "")
+-                    font.pixelSize: 11; color: ThemeTokens.mutedText
++                    font.pixelSize: WindowStyle.captionSize; color: ThemeTokens.mutedText
+                     elide: Text.ElideRight
+                 }
+                 Text {
+                     id: formatInfo
+                     anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter
+                     text: document.encoding + " · " + document.lineEnding + (document.writable ? "" : " · 只读") + (document.modified ? " · 已编辑" : "")
+-                    font.pixelSize: 11; color: ThemeTokens.mutedText
++                    font.pixelSize: WindowStyle.captionSize; color: ThemeTokens.mutedText
+                 }
+             }
+         }
+@@ -227,7 +227,7 @@
+         width: Math.min(460, editor.width - 32)
+         title: "要保存对“" + editor.fileName + "”的更改吗？"
+         closePolicy: Popup.CloseOnEscape
+-        contentItem: Label { text: "如果不保存，所做的更改将会丢失。"; color: ThemeTokens.textStrong; padding: 12; font.pixelSize: 13 }
++        contentItem: Label { text: "如果不保存，所做的更改将会丢失。"; color: ThemeTokens.textStrong; padding: 12; font.pixelSize: WindowStyle.bodySize }
+         footer: DialogButtonBox {
+             Button { text: "不保存"; DialogButtonBox.buttonRole: DialogButtonBox.DestructiveRole; onClicked: { closePrompt.decided = true; closePrompt.close(); editor.closeFixture() } }
+             Button { text: "取消"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole; onClicked: closePrompt.close() }
+@@ -252,14 +252,14 @@
+             CheckBox { text: "使用等宽字体"; checked: textEditorPreferences.monospace; onClicked: textEditorPreferences.monospace = checked }
+             RowLayout {
+                 Layout.fillWidth: true
+-                Label { text: "文字大小"; font.pixelSize: 13; color: ThemeTokens.textStrong; Layout.fillWidth: true }
++                Label { text: "文字大小"; font.pixelSize: WindowStyle.bodySize; color: ThemeTokens.textStrong; Layout.fillWidth: true }
+                 SpinBox { from: 10; to: 28; value: textEditorPreferences.fontSize; editable: true; onValueModified: textEditorPreferences.fontSize = value }
+             }
+             Label {
+                 text: "设置即时应用于所有文稿，并在下次打开时保留。"
+                 Layout.fillWidth: true
+                 wrapMode: Text.Wrap
+-                font.pixelSize: 11; color: ThemeTokens.mutedText
++                font.pixelSize: WindowStyle.captionSize; color: ThemeTokens.mutedText
+                 topPadding: 8
+             }
+         }
+--- a/linux-desktop/src/finder/text_editor_preferences.cpp
++++ b/linux-desktop/src/finder/text_editor_preferences.cpp
+@@ -8,7 +8,7 @@
+     wrap_ = settings.value("textEditor/wordWrap", true).toBool();
+     status_ = settings.value("textEditor/showStatusBar", true).toBool();
+     monospace_ = settings.value("textEditor/monospace", true).toBool();
+-    size_ = qBound(10, settings.value("textEditor/fontSize", 14).toInt(), 28);
++    size_ = qBound(10, settings.value("textEditor/fontSize", 15).toInt(), 28);
+ }
+ void TextEditorPreferences::save(const QString &key, const QVariant &value) {
+     QSettings().setValue("textEditor/" + key, value);
+--- a/linux-desktop/qml/MacosDesktop/ActivityMonitorWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/ActivityMonitorWindow.qml
+@@ -396,7 +396,7 @@
+                 Column {
+                     x: 94; y: (WindowStyle.toolbarHeight - height) / 2; width: monitor.narrow?160:148; spacing: 1
+                     Text { text:"活动监视器";font.pixelSize:WindowStyle.titleSize;font.weight:WindowStyle.titleWeight;color:ThemeTokens.textStrong }
+-                    Text { objectName:"activityScopeLabel";text:monitor.model.scope==="user"?"我的进程":"所有进程";font.pixelSize:11;color:ThemeTokens.mutedText }
++                    Text { objectName:"activityScopeLabel";text:monitor.model.scope==="user"?"我的进程":"所有进程";font.pixelSize:WindowStyle.captionSize;color:ThemeTokens.mutedText }
+                 }
+                 Row {
+                     x: monitor.narrow?276:246; y:(WindowStyle.toolbarHeight-height)/2; spacing:2
+@@ -424,13 +424,13 @@
+                     Text { x:11;anchors.verticalCenter:parent.verticalCenter;text:"⌕";font.pixelSize:20;color:ThemeTokens.mutedText }
+                     TextInput {
+                         id:search;objectName:"activitySearch";x:33;width:parent.width-60;anchors.verticalCenter:parent.verticalCenter
+-                        font.pixelSize:12;color:ThemeTokens.textStrong;selectByMouse:true;clip:true;activeFocusOnTab:true
++                        font.pixelSize:WindowStyle.detailSize;color:ThemeTokens.textStrong;selectByMouse:true;clip:true;activeFocusOnTab:true
+                         text:monitor.model.searchText
+                         onTextEdited: monitor.model.searchText=text
+                         Keys.onEscapePressed: {text="";monitor.model.searchText=""}
+                         Accessible.name:"搜索进程"
+                     }
+-                    Text { x:33;anchors.verticalCenter:parent.verticalCenter;text:"搜索";color:ThemeTokens.mutedText;font.pixelSize:12;visible:search.text==="" }
++                    Text { x:33;anchors.verticalCenter:parent.verticalCenter;text:"搜索";color:ThemeTokens.mutedText;font.pixelSize:WindowStyle.detailSize;visible:search.text==="" }
+                     ActivityMonitorButton { objectName:"activityClearSearch";anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter;width:27;height:27;text:"×";flat:true;visible:search.text!=="";helpText:"清除搜索";onClicked:{search.text="";monitor.model.searchText=""} }
+                 }
+             }
+@@ -443,7 +443,7 @@
+                     id: notice
+                     width:parent.width;height:monitor.selectedTab==="memory"?42:(monitor.selectedTab==="energy"||monitor.selectedTab==="network"?30:0)
+                     visible:height>0;color:ThemeTokens.sidebarBackground
+-                    Text { anchors.fill:parent;anchors.leftMargin:14;anchors.rightMargin:14;verticalAlignment:Text.AlignVCenter;font.pixelSize:11;color:ThemeTokens.mutedText;text:monitor.selectedTab==="memory"?"Linux PSI avg10：最近 10 秒内部分任务停顿（some）及所有非空闲任务同时停顿（full）的时间百分比；不可用时显示内存使用率。":monitor.selectedTab==="energy"?"进程能耗评分不可用，显示 CPU 活动。":"不估算逐进程流量；表格显示实际支持的物理网络接口。";wrapMode:monitor.selectedTab==="memory"?Text.Wrap:Text.NoWrap;elide:monitor.selectedTab==="memory"?Text.ElideNone:Text.ElideRight }
++                    Text { anchors.fill:parent;anchors.leftMargin:14;anchors.rightMargin:14;verticalAlignment:Text.AlignVCenter;font.pixelSize:WindowStyle.captionSize;color:ThemeTokens.mutedText;text:monitor.selectedTab==="memory"?"Linux PSI avg10：最近 10 秒内部分任务停顿（some）及所有非空闲任务同时停顿（full）的时间百分比；不可用时显示内存使用率。":monitor.selectedTab==="energy"?"进程能耗评分不可用，显示 CPU 活动。":"不估算逐进程流量；表格显示实际支持的物理网络接口。";wrapMode:monitor.selectedTab==="memory"?Text.Wrap:Text.NoWrap;elide:monitor.selectedTab==="memory"?Text.ElideNone:Text.ElideRight }
+                 }
+                 Flickable {
+                     id:tableViewport
+@@ -462,7 +462,7 @@
+                                 property var spec:modelData
+                                 Rectangle { anchors.bottom:parent.bottom;width:parent.width;height:1;color:ThemeTokens.divider }
+                                 Rectangle { anchors.right:parent.right;y:8;width:1;height:14;color:ThemeTokens.divider }
+-                                Text { x:index===0?27:8;width:parent.width-x-10;anchors.verticalCenter:parent.verticalCenter;property var sort:monitor.selectedTab==="network"?(monitor.tabSorts.network||monitor.defaultSort("network")):({key:monitor.model.sortKey,descending:monitor.model.sortDescending});text:spec.title+(sort.key===spec.key?(sort.descending?"  ﹀":"  ﹁"):"");font.pixelSize:12;font.weight:Font.DemiBold;color:ThemeTokens.textStrong;horizontalAlignment:index===0||spec.key==="userName"?Text.AlignLeft:Text.AlignRight;elide:Text.ElideRight }
++                                Text { x:index===0?27:8;width:parent.width-x-10;anchors.verticalCenter:parent.verticalCenter;property var sort:monitor.selectedTab==="network"?(monitor.tabSorts.network||monitor.defaultSort("network")):({key:monitor.model.sortKey,descending:monitor.model.sortDescending});text:spec.title+(sort.key===spec.key?(sort.descending?"  ﹀":"  ﹁"):"");font.pixelSize:WindowStyle.detailSize;font.weight:Font.DemiBold;color:ThemeTokens.textStrong;horizontalAlignment:index===0||spec.key==="userName"?Text.AlignLeft:Text.AlignRight;elide:Text.ElideRight }
+                                 ToolTip.visible: headerMouse.containsMouse && !!spec.help
+                                 ToolTip.text: spec.help || ""
+                                 ToolTip.delay: 500
+@@ -548,7 +548,7 @@
+                                     model:monitor.columns
+                                     Item {
+                                         width:monitor.columnWidth(index);height:24
+-                                        Text { x:modelData.key==="name"&&monitor.selectedTab!=="network"?27:8;width:parent.width-x-12;anchors.verticalCenter:parent.verticalCenter;text:monitor.cellText(row.record,modelData.key);textFormat:Text.PlainText;font.pixelSize:11;font.family:index===0||modelData.key==="userName"?Qt.application.font.family:"monospace";color:monitor.selectedKey===row.identity&&row.identity!==""?ThemeTokens.selectedText:ThemeTokens.textStrong;horizontalAlignment:index===0||modelData.key==="userName"?Text.AlignLeft:Text.AlignRight;elide:Text.ElideRight }
++                                        Text { x:modelData.key==="name"&&monitor.selectedTab!=="network"?27:8;width:parent.width-x-12;anchors.verticalCenter:parent.verticalCenter;text:monitor.cellText(row.record,modelData.key);textFormat:Text.PlainText;font.pixelSize:WindowStyle.captionSize;font.family:index===0||modelData.key==="userName"?Qt.application.font.family:"monospace";color:monitor.selectedKey===row.identity&&row.identity!==""?ThemeTokens.selectedText:ThemeTokens.textStrong;horizontalAlignment:index===0||modelData.key==="userName"?Text.AlignLeft:Text.AlignRight;elide:Text.ElideRight }
+                                     }
+                                 }
+                             }
+@@ -572,7 +572,7 @@
+                             }
+                         }
+                         ScrollBar.vertical:ScrollBar { policy:ScrollBar.AsNeeded }
+-                        Text { anchors.centerIn:parent;text:monitor.model.busy?(monitor.selectedTab==="network"?"正在读取网络接口…":"正在读取进程…"):(monitor.selectedTab==="network"?"没有可用的受支持网络接口":"没有匹配的进程");visible:processList.count===0;color:ThemeTokens.mutedText;font.pixelSize:13 }
++                        Text { anchors.centerIn:parent;text:monitor.model.busy?(monitor.selectedTab==="network"?"正在读取网络接口…":"正在读取进程…"):(monitor.selectedTab==="network"?"没有可用的受支持网络接口":"没有匹配的进程");visible:processList.count===0;color:ThemeTokens.mutedText;font.pixelSize:WindowStyle.bodySize }
+                     }
+                     ScrollBar.horizontal:ScrollBar { policy:ScrollBar.AsNeeded }
+                 }
+@@ -581,7 +581,7 @@
+                     anchors.left:parent.left;anchors.right:parent.right;anchors.bottom:footer.top
+                     height:monitor.feedback!==""?34:0;visible:height>0
+                     Rectangle { anchors.fill:parent;color:ThemeTokens.surfaceElevated }
+-                    Text { x:14;width:parent.width-48;anchors.verticalCenter:parent.verticalCenter;text:monitor.feedback;textFormat:Text.PlainText;elide:Text.ElideRight;color:monitor.feedbackError?ThemeTokens.errorText:ThemeTokens.text;font.pixelSize:12 }
++                    Text { x:14;width:parent.width-48;anchors.verticalCenter:parent.verticalCenter;text:monitor.feedback;textFormat:Text.PlainText;elide:Text.ElideRight;color:monitor.feedbackError?ThemeTokens.errorText:ThemeTokens.text;font.pixelSize:WindowStyle.detailSize }
+                     ActivityMonitorButton { anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter;flat:true;text:"×";width:32;onClicked:monitor.feedback="" }
+                 }
+                 Item {
+@@ -621,7 +621,7 @@
+                         Item {
+                             id:leftRowsArea
+                             x:monitor.selectedTab==="memory"?parent.width/3:0;y:0;width:parent.width/3;height:parent.height
+-                            Column { x:10;y:9;width:parent.width-20;spacing:3;Repeater { model:summaryBox.leftRows;Row { width:parent.width;height:17;Text { width:parent.width*.59;text:modelData.label;font.pixelSize:11;color:ThemeTokens.text;elide:Text.ElideRight }Text { width:parent.width*.41;text:modelData.value;font.pixelSize:11;color:modelData.color||ThemeTokens.textStrong;horizontalAlignment:Text.AlignRight;elide:Text.ElideRight } } } }
++                            Column { x:10;y:9;width:parent.width-20;spacing:3;Repeater { model:summaryBox.leftRows;Row { width:parent.width;height:17;Text { width:parent.width*.59;text:modelData.label;font.pixelSize:WindowStyle.captionSize;color:ThemeTokens.text;elide:Text.ElideRight }Text { width:parent.width*.41;text:modelData.value;font.pixelSize:WindowStyle.captionSize;color:modelData.color||ThemeTokens.textStrong;horizontalAlignment:Text.AlignRight;elide:Text.ElideRight } } } }
+                         }
+                         ActivityMonitorChart {
+                             id:activityHistoryChart;objectName:"activityHistoryChart"
+@@ -635,7 +635,7 @@
+                             title:monitor.selectedTab==="memory"?(monitor.chartStats.linuxMemoryPsiAvailable===true?"内存压力 (PSI)":"内存使用率（PSI 不可用）"):monitor.selectedTab==="disk"?"磁盘吞吐":monitor.selectedTab==="network"?"整机网络流量":monitor.selectedTab==="energy"?"CPU活动趋势":"CPU负载";unit:monitor.selectedTab==="cpu"||monitor.selectedTab==="memory"?"%":monitor.selectedTab==="disk"||monitor.selectedTab==="network"?"B/s":"不可用";fixedMaximum:monitor.selectedTab==="cpu"?100:monitor.selectedTab==="memory"?(monitor.chartStats.linuxMemoryPsiAvailable===true?10:100):0;mirrored:monitor.selectedTab==="disk"||monitor.selectedTab==="network";doubleClickHint:monitor.selectedTab==="cpu"?"双击查看 CPU 历史记录":"";series:monitor.selectedTab==="energy"?[]:monitor.selectedTab==="memory"?(monitor.chartStats.linuxMemoryPsiAvailable===true?[{key:"linuxMemoryPsiSomeAvg10Percent",color:"#4faf59",fill:true},{key:"linuxMemoryPsiFullAvg10Percent",color:"#ed6660",fill:false}]:[{ratio:true,color:"#4faf59",fill:true}]):monitor.selectedTab==="disk"?[{key:"diskReadBytesPerSecond",color:"#37b9ed",fill:true},{key:"diskWriteBytesPerSecond",color:"#ed6660",fill:true}]:monitor.selectedTab==="network"?[{key:"networkReceiveBytesPerSecond",color:"#37b9ed",fill:true},{key:"networkSendBytesPerSecond",color:"#ed6660",fill:true}]:[{cpuOuter:true,color:"#37b9ed",fill:true},{key:"cpuSystemPercent",color:"#ed6660",fill:true}];onPrimaryDoubleClicked:if(monitor.selectedTab==="cpu")monitor.openCpuHistory() }
+                         Item {
+                             id:rightRowsArea;x:parent.width*2/3;y:0;width:parent.width/3;height:parent.height
+-                            Column { x:10;y:9;width:parent.width-20;spacing:3;Repeater { model:summaryBox.rightRows;Row { width:parent.width;height:17;Text { width:parent.width*.52;text:modelData.label;font.pixelSize:11;color:modelData.color||ThemeTokens.text;elide:Text.ElideRight }Text { width:parent.width*.48;text:modelData.value;font.pixelSize:11;color:modelData.color||ThemeTokens.textStrong;horizontalAlignment:Text.AlignRight;elide:Text.ElideRight } } } }
++                            Column { x:10;y:9;width:parent.width-20;spacing:3;Repeater { model:summaryBox.rightRows;Row { width:parent.width;height:17;Text { width:parent.width*.52;text:modelData.label;font.pixelSize:WindowStyle.captionSize;color:modelData.color||ThemeTokens.text;elide:Text.ElideRight }Text { width:parent.width*.48;text:modelData.value;font.pixelSize:WindowStyle.captionSize;color:modelData.color||ThemeTokens.textStrong;horizontalAlignment:Text.AlignRight;elide:Text.ElideRight } } } }
+                         }
+                     }
+                 }
+@@ -668,8 +668,8 @@
+         background:Rectangle { color:ThemeTokens.windowBackground;radius:14;border.color:ThemeTokens.border }
+         contentItem:Item {
+             Text { x:20;y:22;width:parent.width-40;text:"确定要退出此进程吗？";font.pixelSize:17;font.weight:Font.DemiBold;color:ThemeTokens.textStrong }
+-            Text { x:20;y:62;width:parent.width-40;text:stopDialog.targetName;textFormat:Text.PlainText;font.pixelSize:13;color:ThemeTokens.textStrong;elide:Text.ElideRight }
+-            Text { x:20;y:91;width:parent.width-40;text:"退出会发送正常退出请求。强制退出可能导致未保存的数据丢失。";font.pixelSize:12;color:ThemeTokens.mutedText;wrapMode:Text.Wrap }
++            Text { x:20;y:62;width:parent.width-40;text:stopDialog.targetName;textFormat:Text.PlainText;font.pixelSize:WindowStyle.bodySize;color:ThemeTokens.textStrong;elide:Text.ElideRight }
++            Text { x:20;y:91;width:parent.width-40;text:"退出会发送正常退出请求。强制退出可能导致未保存的数据丢失。";font.pixelSize:WindowStyle.detailSize;color:ThemeTokens.mutedText;wrapMode:Text.Wrap }
+             Row {
+                 anchors.right:parent.right;anchors.rightMargin:16;anchors.bottom:parent.bottom;anchors.bottomMargin:16;spacing:8
+                 ActivityMonitorButton { objectName:"activityCancelStop";text:"取消";onClicked:stopDialog.close() }

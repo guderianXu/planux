@@ -1,0 +1,775 @@
+--- a/linux-desktop/native-session/drm_output.h
++++ b/linux-desktop/native-session/drm_output.h
+@@ -50,6 +50,13 @@
+             if (peer->m_devicePath != m_devicePath) return true;
+         return false;
+     }
++    QSize storageSize() const { return m_storage.isValid() ? m_storage : m_geometry.size(); }
++    bool planGroup(const QString &, const QByteArray &, PlanuxDisplay::Plan *, QString *);
++    bool installGroup(const PlanuxDisplay::Plan &, QString *);
++    void retireGroup();
++    bool blankForChange();
++    void beginChange() { m_changing = true; }
++    QVariantList scanoutMap();
+     QVector<QRect> viewports() const;
+     QJsonArray outputStatus();
+     bool usesDevice(uint major, uint minor) const;
+@@ -57,7 +64,7 @@
+                     uint32_t offset, uint64_t modifier);
+     void unshareFrame(uint32_t source, bool usable);
+     bool paintLock(int dots, const QString &message, bool verify);
+-    bool canQueueFrame() const { return !m_planuxLocked && !m_scanoutSealed && !m_paused && !m_quiescing && m_modeSet && m_pendingBuffer < 0 && !m_externalPending; }
++    bool canQueueFrame() const { return !m_changing && !m_planuxLocked && !m_scanoutSealed && !m_paused && !m_quiescing && m_modeSet && m_pendingBuffer < 0 && !m_externalPending; }
+     quint64 queuedFrames() const { return m_queuedFrames; }
+     quint64 copiedBytes() const { return m_copiedBytes; }
+     quint64 cursorUploads() const { return m_cursorUploads; }
+@@ -133,6 +140,8 @@
+     QVector<DrmOutput *> m_peers;
+     QString m_renderCard, m_renderNode;
+     PlanuxDisplay::Head m_route;
++    QSize m_storage;
++    bool m_changing = false;
+     bool m_follower = false;
+     bool m_externalScanout = false;
+     int m_eventFd = -1;
+--- a/linux-desktop/native-session/drm_output.cpp
++++ b/linux-desktop/native-session/drm_output.cpp
+@@ -376,7 +376,7 @@
+ {
+     const auto uploads = m_cursorUploads;
+     const auto moves = m_cursorMoves;
+-    const bool ok = m_peers.isEmpty()
++    const bool ok = !m_route.connector
+         ? showLocalCursor(image, position, hotspot, shapeChanged, error)
+         : routeCursor(image, position, hotspot, shapeChanged, error);
+     if (uploads != m_cursorUploads || moves != m_cursorMoves)
+@@ -504,12 +504,15 @@
+     const bool scanoutCompatible = image.format() == QImage::Format_ARGB32
+         || image.format() == QImage::Format_ARGB32_Premultiplied;
+     QImage converted = scanoutCompatible ? image : image.convertToFormat(QImage::Format_ARGB32);
+-    if (!m_peers.isEmpty()) {
++    if (!m_peers.isEmpty() || m_route.rotation ||
++        (m_route.scan.isValid() && m_route.scan.size() != m_route.rect.size())) {
+         if (!copyPeers(converted, next)) {
+             if (error) *error = QStringLiteral("incomplete raster canvas");
+             return false;
+         }
+-        converted = converted.copy(m_route.rect);
++        converted = PlanuxDisplay::raster(converted, m_route);
++        if (converted.isNull()) return false;
++        forceFull = true;
+     }
+     const int width = qMin(converted.width(), int(m_mode.hdisplay));
+     const int height = qMin(converted.height(), int(m_mode.vdisplay));
+@@ -670,6 +673,7 @@
+     if (m_scanoutSealed && m_device.fd >= 0 && !m_disabledScanoutObserved)
+         return error ? (*error = QStringLiteral("sealed DRM output has no disable readback"), false) : false;
+     if (m_scanoutSealed) return true; // Never perform a legacy modeset behind the blackout.
++    if (m_changing) return blankForChange();
+     if (m_device.fd < 0 || !m_modeSet)
+         return true;
+     m_quiescing = true;
+@@ -767,7 +771,7 @@
+         }
+         if (external && head != this && !head->m_externalScanout) {
+             uint32_t connector = head->m_connector;
+-            const auto origin = head->m_route.rect.topLeft();
++            const auto origin = (head->m_route.scan.isValid() ? head->m_route.scan : head->m_route.rect).topLeft();
+             if (drmModeSetCrtc(fd, head->m_crtc, fb, origin.x(), origin.y(), &connector, 1, &head->m_mode)) {
+                 retirePendingFlip();
+                 if (error) *error = QStringLiteral("secondary Vulkan modeset failed");
+--- a/linux-desktop/native-session/vulkan_output_platform.cpp
++++ b/linux-desktop/native-session/vulkan_output_platform.cpp
+@@ -481,7 +481,7 @@
+             return false;
+         }
+         ++m_generation;
+-        const QSize size = m_integration->vulkanOutputSize();
++        const QSize size = m_integration->scanoutGroup()->storageSize();
+         const int fd = m_integration->vulkanRenderFd();
+         if (size.isEmpty() || fd < 0) { setError(error, errorSize, "scanout output or render fd unavailable"); return false; }
+         // FB/GEM IDs belong to an open DRM file, not to a numeric fd. Keep one
+--- a/linux-desktop/native-session/input_backend.h
++++ b/linux-desktop/native-session/input_backend.h
+@@ -34,7 +34,7 @@
+                 QString *error);
+     bool addDevice(LogindBridge *bridge, uint major, uint minor, QString *error);
+     void setTargetWindow(QWindow *window);
+-    void setViewports(const QVector<QRect> &views) { m_views = views; }
++    void setViewports(const QVector<QRect> &views);
+     void setNativeLock(PlanuxNativeLock *lock) { m_lock = lock; }
+     void resetLockInput() { resetInputState(false); }
+     void setCursor(MacosLinuxCursor *cursor);
+@@ -90,6 +90,7 @@
+ 
+ private:
+     QVector<QRect> m_views;
++    QPointF m_gapMotion;
+     PlanuxNativeLock *m_lock = nullptr;
+     friend class InputBackendTestAccess;
+     struct DeviceFd {
+--- a/linux-desktop/native-session/input_backend.cpp
++++ b/linux-desktop/native-session/input_backend.cpp
+@@ -643,6 +643,17 @@
+     }
+ }
+ 
++void InputBackend::setViewports(const QVector<QRect> &views)
++{
++    m_views = views;
++    QRect bounds;
++    for (const auto &view : views) bounds |= view;
++    m_screenSize = bounds.size();
++    m_gapMotion = {};
++    m_pointer = PlanuxDisplay::clamp(m_pointer, views);
++    if (m_cursor) m_cursor->setPos(m_pointer.toPoint());
++}
++
+ void InputBackend::deliverPointerMotion(QPointF delta, QPointF unaccelerated,
+                                         quint64 timestampUsec, bool relative)
+ {
+@@ -652,11 +663,17 @@
+         return PlanuxDisplay::clamp(QPointF(std::clamp(point.x(), 0.0, double(std::max(0, m_screenSize.width() - 1))),
+                        std::clamp(point.y(), 0.0, double(std::max(0, m_screenSize.height() - 1)))), m_views);
+     };
+-    motion.next = clampToOutput(motion.next);
++    // Accumulate movement through gaps, while the visible pointer stays on a head.
++    const QPointF unbounded = motion.next + (relative ? m_gapMotion : QPointF());
++    const QPointF bounded(std::clamp(unbounded.x(), 0., double(qMax(0, m_screenSize.width()-1))),
++                          std::clamp(unbounded.y(), 0., double(qMax(0, m_screenSize.height()-1))));
++    motion.next = clampToOutput(bounded);
++    const QPointF projected = motion.next;
+     ++m_motionEvents;
+     emit motionCountChanged();
+     QCoreApplication::sendEvent(m_targetWindow, &motion);
+     if (motion.locked || !m_targetWindow) return;
++    m_gapMotion = relative && motion.next == projected ? bounded - projected : QPointF();
+     m_pointer = clampToOutput(motion.next);
+     if (m_cursor) m_cursor->setPos(m_pointer.toPoint());
+     QWindowSystemInterface::handleMouseEvent(m_targetWindow, m_pointer, m_pointer,
+--- a/linux-desktop/native-session/platform_integration.h
++++ b/linux-desktop/native-session/platform_integration.h
+@@ -73,6 +73,13 @@
+     QString controlledLogindSessionPath() const;
+ private:
+     friend class MacosLinuxIntegrationTestAccess;
++    void watchDisplays();
++    void publishDisplays();
++    bool reloadDisplays(bool waking);
++    QByteArray m_displayState, m_displayProfile;
++    QPointer<QWindow> m_displayWindow;
++    bool m_waitingDisplays = false;
++    bool m_reloading = false;
+     void publishInitializedDevices();
+     void ensureCallbackContext();
+     void connectDeviceSignals();
+--- a/linux-desktop/native-session/platform_integration.cpp
++++ b/linux-desktop/native-session/platform_integration.cpp
+@@ -114,10 +114,7 @@
+     if (!context) return;
+     if (!inputReady) { failSession(error); return; }
+     m_input->setCursor(static_cast<MacosLinuxCursor *>(m_screen->cursor()));
+-    m_input->setViewports(m_output->viewports());
+-    QVariantList displays;
+-    for (const auto &rect : m_output->viewports()) displays.append(rect);
+-    if (qApp) qApp->setProperty("planuxDisplays", displays);
++    publishDisplays();
+     if (qgetenv("PLANUX_DESKTOP") == "plaos") {
+         m_lock.reset(new PlanuxNativeLock({
+             [this](bool locked) {
+@@ -138,6 +135,7 @@
+             [this] { failSession(QStringLiteral("cannot verify native lock output")); }
+         }));
+         m_input->setNativeLock(m_lock.data());
++        watchDisplays();
+     }
+     publishInitializedDevices();
+ }
+@@ -346,7 +344,7 @@
+ void MacosLinuxIntegration::tryResumeDevices()
+ {
+     const QPointer<QObject> context(m_callbackContext.data());
+-    if (!context || m_initializing || !m_logind) return;
++    if (!context || m_initializing || !m_logind || m_reloading) return;
+     const QPointer<LogindBridge> owner(m_logind.data());
+     const quint64 epoch = owner->deviceEpoch();
+     const bool sealed = m_output && m_output->scanoutSealed();
+@@ -375,6 +373,13 @@
+         m_output->forcePause();
+     }
+     QString error;
++    if (!sealed && m_lock && m_output && m_output->paused() &&
++        (m_waitingDisplays || PlanuxDisplay::fingerprint() != m_displayState)) {
++        if (!reloadDisplays(true) || m_waitingDisplays) return;
++        // New leases advance deviceEpoch. Re-enter with the new epoch.
++        QTimer::singleShot(0, context.data(), [this] { tryResumeDevices(); });
++        return;
++    }
+     if (m_output && m_output->paused()) {
+         const bool resumed = m_output->resume(m_logind.data(), &error);
+         if (!current()) return;
+@@ -411,7 +416,10 @@
+ }
+ void MacosLinuxIntegration::windowRequestActivate(QWindow *window)
+ {
+-    if (m_input && (!m_output || !m_output->scanoutSealed())) m_input->setTargetWindow(window);
++    if (m_input && (!m_output || !m_output->scanoutSealed())) {
++        m_displayWindow = window;
++        m_input->setTargetWindow(window);
++    }
+ }
+ 
+ void MacosLinuxIntegration::writeState(const QString &state, const QString &failureReason)
+@@ -595,7 +603,18 @@
+ int MacosLinuxIntegration::vulkanRenderFd() const { if (m_vulkanRenderFd < 0) { const QString path = vulkanRenderNodePath(); if (path.isEmpty()) return -1; m_vulkanRenderFd = ::open(path.toLocal8Bit().constData(), O_RDWR | O_CLOEXEC); } return m_vulkanRenderFd; }
+ void MacosLinuxIntegration::closeVulkanRenderFd() const { if (m_vulkanRenderFd >= 0) { ::close(m_vulkanRenderFd); m_vulkanRenderFd = -1; } }
+ int MacosLinuxIntegration::vulkanScanoutFd() const { return m_output ? m_output->deviceFd() : -1; }
+-bool MacosLinuxIntegration::queueVulkanFramebuffer(uint32_t fb, uint64_t token, QString *error) { return m_output && m_output->queueExternalFramebuffer(fb, token, error); }
++bool MacosLinuxIntegration::queueVulkanFramebuffer(uint32_t fb, uint64_t token, QString *error)
++{
++    if (!m_output) return false;
++    if (m_output->queueExternalFramebuffer(fb, token, error)) return true;
++    // Unplug may beat udev and invalidate an in-flight modeset. Pause and
++    // advance the allocator generation before the failed submission unwinds.
++    // Never acknowledge it as a presented frame.
++    if (m_lock && !m_reloading && !m_failed && !m_output->paused() &&
++        !m_output->scanoutSealed() && PlanuxDisplay::fingerprint() != m_displayState)
++        reloadDisplays(false);
++    return false;
++}
+ bool MacosLinuxIntegration::waitVulkanFramebuffer(QString *error) { return m_output && m_output->waitExternalFramebuffer(error); }
+ bool MacosLinuxIntegration::restoreSafeFramebufferAndWait(QString *error) { return m_output && m_output->restoreSafeFramebuffer(error); }
+ bool MacosLinuxIntegration::supportsVulkanFormatModifier(uint32_t format, uint64_t modifier) const { return m_output && m_output->supportsFormatModifier(format, modifier); }
+--- a/linux-desktop/native-session/CMakeLists.txt
++++ b/linux-desktop/native-session/CMakeLists.txt
+@@ -26,7 +26,7 @@
+     platform_backing_store.cpp platform_backing_store.h
+     platform_cursor.cpp platform_cursor.h
+     logind_bridge.cpp logind_bridge.h seat_session.cpp
+-    native_lock.cpp native_lock.h lock_output.cpp display_group.cpp display_layout.h
++    native_lock.cpp native_lock.h lock_output.cpp display_group.cpp display_layout.h display_monitor.cpp
+     drm_output.cpp drm_output.h
+     drm_scanout_blackout.cpp drm_scanout_blackout.h
+     queued_frame_state.h timing_telemetry.h
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -87,6 +87,8 @@
+     quint64 generation = 0;
+     bool capture = false, portal = false;
+     QByteArray outputLut;
++    QVariantList views;
++    bool mapped = false;
+     bool outputColorApplied = false;
+     bool outputColorFailed = false;
+     QImage portalImage;
+@@ -775,6 +777,7 @@
+     // A display profile can lift the black point. Protection uses the
+     // compositor's opaque clear without the ordinary output color pass.
+     if (!m_captureSecurityRevoked) reply->outputLut = m_colorProfile.lut;
++    if (m_nativeOutput) reply->views = qApp->property("planuxScanouts").toList();
+     if (m_output) m_output->frameStarted();
+     // Target allocation and QRhi beginFrame can themselves wait in the driver.
+     // Prepare them asynchronously; GUI is blocked only for Qt's scene sync.
+@@ -782,13 +785,19 @@
+         Rendering::BlockingDeadline deadline;
+         const auto targetStart = monotonicNs();
+         if (!m_nativeOutput || createNativeTarget(m_acquiredFrame, &reply->error)) {
+-            if (!reply->outputLut.isEmpty()) {
++            if (!reply->outputLut.isEmpty() || !reply->views.isEmpty()) {
+                 if (!m_outputColorPass) m_outputColorPass = std::make_unique<OutputColor::Pass>();
+-                reply->outputColorApplied = m_outputColorPass->prepare(m_rhi, m_target, m_depthStencil, reply->outputLut);
+-                reply->outputColorFailed = !reply->outputColorApplied;
+-                if (!reply->outputColorApplied) m_outputColorPass.reset();
++                reply->mapped = m_outputColorPass->prepare(m_rhi, m_target, m_depthStencil,
++                    reply->outputLut, m_size, reply->views);
++                reply->outputColorApplied = reply->mapped && !reply->outputLut.isEmpty();
++                reply->outputColorFailed = !reply->mapped && !reply->outputLut.isEmpty();
++                if (!reply->mapped) {
++                    m_outputColorPass.reset();
++                    if (!reply->views.isEmpty())
++                        reply->error = QStringLiteral("Vulkan display transform failed");
++                }
+             }
+-            auto *sceneTarget = reply->outputColorApplied ? m_outputColorPass->sceneTarget() : m_target;
++            auto *sceneTarget = reply->mapped ? m_outputColorPass->sceneTarget() : m_target;
+             m_window->setRenderTarget(QQuickRenderTarget::fromRhiRenderTarget(sceneTarget));
+             m_renderControl->beginFrame();
+             m_renderFrameOpen = m_renderControl->commandBuffer() != nullptr;
+@@ -833,7 +842,7 @@
+         const auto recordStart = monotonicNs();
+         m_renderControl->render();
+         auto *commands = m_renderControl->commandBuffer();
+-        if (reply->outputColorApplied) m_outputColorPass->record(commands, m_target);
++        if (reply->mapped) m_outputColorPass->record(commands, m_target);
+         reply->recordNs = monotonicNs() - recordStart;
+         QRhiReadbackResult readback, portalReadback;
+         if (reply->capture || reply->portal) {
+@@ -841,7 +850,7 @@
+             if (reply->capture) updates->readBackTexture(QRhiReadbackDescription(m_texture), &readback);
+             // Screenshots must still be portable sRGB, independent of this display.
+             if (reply->portal) {
+-                auto *source = reply->outputColorApplied ? m_outputColorPass->sceneTexture() : m_texture;
++                auto *source = reply->mapped ? m_outputColorPass->sceneTexture() : m_texture;
+                 updates->readBackTexture(QRhiReadbackDescription(source), &portalReadback);
+             }
+             commands->resourceUpdate(updates);
+@@ -868,7 +877,7 @@
+                 reply->image = ReadbackImage::take(std::move(readback.data), readback.pixelSize, format);
+             if (reply->portal) {
+                 reply->portalImage = ReadbackImage::take(std::move(portalReadback.data), portalReadback.pixelSize,
+-                    reply->outputColorApplied ? QImage::Format_RGBA8888 : format);
++                    reply->mapped ? QImage::Format_RGBA8888 : format);
+             }
+         }
+         // Lifetime is protected by shutdown's render-worker drain. Once posted,
+@@ -1318,6 +1327,15 @@
+             self->fail(QStringLiteral("native Vulkan resume configuration is unavailable"));
+             return;
+         }
++        const auto *out = self->m_outputContract->output_size(self->m_outputContract->platform);
++        if (!out || !out->width || !out->height) {
++            self->fail(QStringLiteral("invalid resized display canvas"));
++            return;
++        }
++        self->m_size = QSize(int(out->width), int(out->height));
++        self->m_deadline.setRefreshMilliHz(out->refresh_millihz);
++        self->m_window->resize(self->m_size);
++        self->m_window->contentItem()->setSize(self->m_size);
+         QString error;
+         if (!self->configureNativeDevice(&error)) {
+             self->m_paused = true;
+--- a/linux-desktop/compositor/output_color_pass.h
++++ b/linux-desktop/compositor/output_color_pass.h
+@@ -2,6 +2,7 @@
+ 
+ #include <QByteArray>
+ #include <QSize>
++#include <QVariant>
+ #include <memory>
+ 
+ class QRhi;
+@@ -29,7 +30,8 @@
+      * format. Borrows a single-sample depth attachment of size. Returns false
+      * on resource or shader failure, allowing normal direct composition.
+      */
+-    bool prepare(QRhi *rhi, QRhiTextureRenderTarget *finalTarget, QRhiRenderBuffer *depth, const QByteArray &lut);
++    bool prepare(QRhi *rhi, QRhiTextureRenderTarget *finalTarget, QRhiRenderBuffer *depth, const QByteArray &lut,
++                 QSize logical = {}, const QVariantList &views = {});
+     /** Return an sRGB scene target after prepare() succeeds. No ownership transfer. */
+     QRhiTextureRenderTarget *sceneTarget() const;
+     /** Return the original sRGB scene texture for screenshot readback. */
+--- a/linux-desktop/compositor/output_color_pass.cpp
++++ b/linux-desktop/compositor/output_color_pass.cpp
+@@ -18,12 +18,19 @@
+ 
+ struct Pass::Resources
+ {
++    std::unique_ptr<QRhiRenderBuffer> logicalDepth;
++    std::unique_ptr<QRhiBuffer> mapping;
++    QByteArray rectangles;
++    int count = 0;
++    bool hasLut = false;
++    QVariantList views;
+     std::unique_ptr<QRhiTexture> scene, lut;
+     std::unique_ptr<QRhiRenderPassDescriptor> scenePass, outputPass;
+     std::unique_ptr<QRhiTextureRenderTarget> sceneTarget;
+     std::unique_ptr<QRhiSampler> sceneSampler, lutSampler;
+     std::unique_ptr<QRhiShaderResourceBindings> bindings;
+     std::unique_ptr<QRhiGraphicsPipeline> pipeline;
++    QRhi *device = nullptr;
+     QRhiRenderBuffer *depth = nullptr;
+     QByteArray pendingUpload;
+ };
+@@ -31,20 +38,49 @@
+ Pass::Pass() = default;
+ Pass::~Pass() = default;
+ 
+-bool Pass::prepare(QRhi *rhi, QRhiTextureRenderTarget *finalTarget, QRhiRenderBuffer *depth, const QByteArray &lut)
++bool Pass::prepare(QRhi *rhi, QRhiTextureRenderTarget *finalTarget, QRhiRenderBuffer *depth, const QByteArray &lut, QSize logical, const QVariantList &views)
+ {
+-    const QSize size = finalTarget->pixelSize();
++    const QSize pixels = finalTarget->pixelSize();
++    const QSize size = logical.isValid() ? logical : pixels;
++    if (views.size() > 64) return false;
+     if (m_resources && m_resources->scene->pixelSize() == size && m_resources->depth == depth
++        && m_resources->views == views && m_resources->hasLut == !lut.isEmpty()
+         && m_resources->outputPass->isCompatible(finalTarget->renderPassDescriptor())) {
+         return true;
+     }
+     m_resources.reset();
+     auto next = std::make_unique<Resources>();
++    next->device = rhi;
+     next->depth = depth;
+-    next->pendingUpload = lut;
++    next->views = views;
++    next->hasLut = !lut.isEmpty();
++    next->pendingUpload = next->hasLut ? lut : QByteArray(4, char(0));
++    if (size != pixels) {
++        next->logicalDepth.reset(rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, size, 1));
++        if (!next->logicalDepth->create()) return false;
++        depth = next->logicalDepth.get();
++    }
++    // std140: logical pixel rect, normalized scanout rect, clockwise quarter turns.
++    next->mapping.reset(rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::UniformBuffer, 64 * 48));
++    if (!next->mapping->create()) return false;
++    auto append = [&](QRect src, QRect dst, int rotation) {
++        const float rect[12] = {
++            float(src.x()), float(src.y()), float(src.width()), float(src.height()),
++            float(dst.x())/pixels.width(), float(dst.y())/pixels.height(),
++            float(dst.width())/pixels.width(), float(dst.height())/pixels.height(),
++            float(rotation/90), 0, 0, 0};
++        next->rectangles.append(reinterpret_cast<const char *>(rect), sizeof(rect));
++        ++next->count;
++    };
++    if (views.isEmpty()) append(QRect(QPoint(), size), QRect(QPoint(), pixels), 0);
++    for (const auto &value : views) {
++        const auto view = value.toMap();
++        append(view["source"].toRect(), view["target"].toRect(), view["rotation"].toInt());
++    }
+     next->scene.reset(rhi->newTexture(QRhiTexture::RGBA8, size, 1,
+         QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+-    next->lut.reset(rhi->newTexture(QRhiTexture::RGBA16F, QSize(CubeEdge * CubeEdge, CubeEdge)));
++    next->lut.reset(next->hasLut ? rhi->newTexture(QRhiTexture::RGBA16F, QSize(CubeEdge * CubeEdge, CubeEdge))
++                                 : rhi->newTexture(QRhiTexture::RGBA8, QSize(1,1)));
+     if (!next->scene->create() || !next->lut->create()) return false;
+     next->sceneTarget.reset(rhi->newTextureRenderTarget(
+         QRhiTextureRenderTargetDescription(QRhiColorAttachment(next->scene.get()), depth)));
+@@ -52,7 +88,7 @@
+     next->sceneTarget->setRenderPassDescriptor(next->scenePass.get());
+     if (!next->sceneTarget->create()) return false;
+ 
+-    next->sceneSampler.reset(rhi->newSampler(QRhiSampler::Nearest, QRhiSampler::Nearest, QRhiSampler::None,
++    next->sceneSampler.reset(rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
+         QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
+     next->lutSampler.reset(rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
+         QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
+@@ -64,6 +100,8 @@
+             next->scene.get(), next->sceneSampler.get()),
+         QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage,
+             next->lut.get(), next->lutSampler.get()),
++        QRhiShaderResourceBinding::uniformBuffer(2, QRhiShaderResourceBinding::VertexStage,
++            next->mapping.get()),
+     });
+     if (!next->bindings->create()) return false;
+ 
+@@ -96,7 +134,8 @@
+     auto &resources = *m_resources;
+     QRhiResourceUpdateBatch *updates = nullptr;
+     if (!resources.pendingUpload.isEmpty()) {
+-        updates = finalTarget->rhi()->nextResourceUpdateBatch();
++        updates = resources.device->nextResourceUpdateBatch();
++        updates->uploadStaticBuffer(resources.mapping.get(), 0, resources.rectangles.size(), resources.rectangles.constData());
+         updates->uploadTexture(resources.lut.get(),
+             QRhiTextureUploadDescription({QRhiTextureUploadEntry(0, 0, QRhiTextureSubresourceUploadDescription(resources.pendingUpload))}));
+         resources.pendingUpload.clear();
+@@ -106,7 +145,7 @@
+     commands->setGraphicsPipeline(resources.pipeline.get());
+     commands->setViewport({0, 0, float(size.width()), float(size.height())});
+     commands->setShaderResources(resources.bindings.get());
+-    commands->draw(3);
++    commands->draw(6, resources.count);
+     commands->endPass();
+ }
+ 
+--- a/linux-desktop/compositor/shaders/output-color.vert
++++ b/linux-desktop/compositor/shaders/output-color.vert
+@@ -1,10 +1,19 @@
+ #version 440
+-
+ layout(location = 0) out vec2 coord;
+-
++layout(location = 1) flat out vec4 limits;
++struct View { vec4 src; vec4 dst; vec4 turns; };
++layout(std140, binding = 2) uniform Layout { View views[64]; };
+ void main()
+ {
+-    // Vulkan framebuffer and sampled color attachment both start at top left.
+-    coord = vec2(float((gl_VertexIndex << 1) & 2), float(gl_VertexIndex & 2));
+-    gl_Position = vec4(coord * 2.0 - 1.0, 0.0, 1.0);
++    const vec2 corners[6] = vec2[](vec2(0,0), vec2(1,0), vec2(1,1),
++                                    vec2(0,0), vec2(1,1), vec2(0,1));
++    View view = views[gl_InstanceIndex];
++    vec2 uv = corners[gl_VertexIndex];
++    gl_Position = vec4((view.dst.xy + uv * view.dst.zw) * 2.0 - 1.0, 0.0, 1.0);
++    int turns = int(view.turns.x);
++    if (turns == 1) uv = vec2(uv.y, 1.0 - uv.x);
++    if (turns == 2) uv = 1.0 - uv;
++    if (turns == 3) uv = vec2(1.0 - uv.y, uv.x);
++    coord = view.src.xy + uv * view.src.zw;
++    limits = vec4(view.src.xy + 0.5, view.src.xy + view.src.zw - 0.5);
+ }
+--- a/linux-desktop/compositor/shaders/output-color.frag
++++ b/linux-desktop/compositor/shaders/output-color.frag
+@@ -1,6 +1,7 @@
+ #version 440
+ 
+ layout(location = 0) in vec2 coord;
++layout(location = 1) flat in vec4 limits;
+ layout(location = 0) out vec4 color;
+ layout(binding = 0) uniform sampler2D scene;
+ layout(binding = 1) uniform sampler2D displayLut;
+@@ -9,7 +10,9 @@
+ {
+     // Must match the atlas layout in OutputColor::load.
+     float edge = float(textureSize(displayLut, 0).y);
+-    vec4 pixel = texture(scene, coord);
++    vec2 samplePos = clamp(coord, limits.xy, limits.zw) / vec2(textureSize(scene, 0));
++    vec4 pixel = texture(scene, samplePos);
++    if (edge < 2.0) { color = pixel; return; }
+     vec3 cell = clamp(pixel.rgb, 0.0, 1.0) * (edge - 1.0);
+     float low = floor(cell.b);
+     float high = min(low + 1.0, edge - 1.0);
+--- a/linux-desktop/compositor/compositor_scene.cpp
++++ b/linux-desktop/compositor/compositor_scene.cpp
+@@ -201,6 +201,12 @@
+ 
+ bool CompositorScene::eventFilter(QObject *watched, QEvent *event)
+ {
++    if (event->type() == QEvent::DynamicPropertyChange &&
++        static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName() == "planuxDisplays" &&
++        !m_shutdown && m_registry && m_window) {
++        m_registry->setOutputGeometry(QRect(QPoint(), m_window->size()), nullptr);
++        synchronizeOutput();
++    }
+     if (event->type() == QEvent::DevicePixelRatioChange) synchronizeOutput();
+     // Observe the position before Qt Quick routes hover to the topmost item.
+     // Both the fullscreen title bar and the Shell can then reveal at the edge.
+--- a/linux-desktop/compositor/compositor_registry.h
++++ b/linux-desktop/compositor/compositor_registry.h
+@@ -393,6 +393,7 @@
+     int m_nextStackingOrder = 0;
+     QString m_activeWindowId;
+     quint64 m_stateRevision = 0;
++    QVariantList m_displayRects;
+     QRect m_outputGeometry{0, 0, 1280, 800};
+     QRect m_workAreaGeometry{0, 0, 1280, 800};
+     int m_fullscreenMenuTopInset = 0;
+--- a/linux-desktop/compositor/compositor_registry.cpp
++++ b/linux-desktop/compositor/compositor_registry.cpp
+@@ -301,7 +301,13 @@
+     return activate(window, &reason);
+ }
+ 
+-static QRect displayForWindow(const CompositorWindow &window, const QRect &canvas)
++static QRect primaryRect(const QRect &canvas)
++{
++    const auto rect = qApp->property("planuxDisplays").toList().value(0).toRect();
++    return rect.isValid() && canvas.contains(rect) ? rect : canvas;
++}
++
++static QRect displayForRect(const QRect &geometry, const QRect &canvas)
+ {
+     QRect chosen = canvas;
+     qint64 largest = -1;
+@@ -309,7 +315,7 @@
+     for (const auto &value : displays) {
+         const auto rect = value.toRect();
+         if (!rect.isValid() || !canvas.contains(rect)) continue;
+-        const auto overlap = window.displayGeometry().intersected(rect);
++        const auto overlap = geometry.intersected(rect);
+         const auto area = qint64(overlap.width()) * overlap.height();
+         if (area > largest) { chosen = rect; largest = area; }
+     }
+@@ -318,8 +324,8 @@
+ 
+ QRect CompositorRegistry::clientWorkArea(const CompositorWindow *window) const
+ {
+-    QRect area = displayForWindow(*window, m_outputGeometry);
+-    if (area.topLeft() == m_outputGeometry.topLeft() && m_workAreaGeometry.isValid()) {
++    QRect area = displayForRect(window->displayGeometry(), m_outputGeometry);
++    if (area == primaryRect(m_outputGeometry) && m_workAreaGeometry.isValid()) {
+         area = area.marginsRemoved(QMargins(m_workAreaGeometry.left() - m_outputGeometry.left(),
+             m_workAreaGeometry.top() - m_outputGeometry.top(),
+             m_outputGeometry.right() - m_workAreaGeometry.right(),
+@@ -332,8 +338,8 @@
+ {
+     // EWMH fullscreen covers the whole monitor. Wine can leave fullscreen
+     // again if the configured X11 rectangle excludes the shell's menu band.
+-    const QRect monitor = displayForWindow(window, m_outputGeometry);
+-    if (window.isX11() || monitor.left() != m_outputGeometry.left()) return monitor;
++    const QRect monitor = displayForRect(window.displayGeometry(), m_outputGeometry);
++    if (window.isX11() || monitor != primaryRect(m_outputGeometry)) return monitor;
+     return monitor.adjusted(0, m_fullscreenMenuTopInset, 0, 0);
+ }
+ 
+@@ -465,7 +471,9 @@
+     auto *window = qobject_cast<CompositorWindow *>(object);
+     if (!window || !m_liveWindows.contains(window) || !geometry.isValid()
+         || window->animationRunning() || window->maximized() || window->fullscreen()) return false;
+-    const QRect placed = InteractiveWindowGeometry::constrain(geometry, clientWorkArea(window));
++    // A vertical arrangement must allow the title bar to cross the old head's edge.
++    const QRect placed = InteractiveWindowGeometry::constrain(geometry,
++        m_displayRects.size() > 1 ? m_outputGeometry : clientWorkArea(window));
+     if (!placed.isValid()) return false;
+     if (window->normalGeometry() == placed && window->displayGeometry() == placed)
+         return true;
+@@ -2041,7 +2049,10 @@
+ 
+ QVariantMap CompositorRegistry::snapshot() const
+ {
++    const QRect primary = primaryRect(m_outputGeometry);
+     return QVariantMap{
++        {QStringLiteral("primaryDisplay"), QVariantMap{{"x",primary.x()}, {"y",primary.y()},
++            {"width",primary.width()}, {"height",primary.height()}}},
+         {QStringLiteral("event"), QStringLiteral("windowsChanged")},
+         {QStringLiteral("stateRevision"), m_stateRevision},
+         {QStringLiteral("windows"), m_windows},
+@@ -2524,13 +2535,25 @@
+         if (reason) *reason = QStringLiteral("invalid-output-geometry");
+         return false;
+     }
+-    if (m_outputGeometry == geometry) return true;
++    const auto displays = qApp->property("planuxDisplays").toList();
++    if (m_outputGeometry == geometry && m_displayRects == displays) return true;
++    m_displayRects = displays;
+     if (m_spaceGestureActive) abortSpaceGesture();
+     if (m_overviewGestureActive) abortOverviewGesture();
+     cancelOverviewKeyboard();
++    if (m_workAreaGeometry.isValid()) {
++        const auto margins = QMargins(m_workAreaGeometry.left() - m_outputGeometry.left(),
++            m_workAreaGeometry.top() - m_outputGeometry.top(), m_outputGeometry.right() - m_workAreaGeometry.right(),
++            m_outputGeometry.bottom() - m_workAreaGeometry.bottom());
++        m_workAreaGeometry = geometry.marginsRemoved(margins);
++    }
+     m_outputGeometry = geometry;
+-    if (!m_workAreaGeometry.isValid() || !m_outputGeometry.contains(m_workAreaGeometry))
+-        m_workAreaGeometry = geometry;
++    if (!m_workAreaGeometry.isValid() || !geometry.contains(m_workAreaGeometry)) m_workAreaGeometry = geometry;
++    auto recover = [&](const QRect &rect) {
++        if (!rect.isValid()) return rect;
++        const auto monitor = displayForRect(rect, geometry);
++        return OutputLayout::recoverWindow(rect, monitor);
++    };
+     for (CompositorWindow *window : std::as_const(m_liveWindows)) {
+         if (!window) continue;
+         window->setOutputGeometry(m_outputGeometry);
+@@ -2538,10 +2561,14 @@
+             && window->shellRole() != QStringLiteral("panel")) {
+             // Recover persistent geometries too: client commits, unmaximize
+             // and fullscreen exit must not resurrect the removed output.
+-            window->setNormalGeometry(OutputLayout::recoverWindow(window->normalGeometry(), m_outputGeometry));
+-            window->setRestoreGeometry(OutputLayout::recoverWindow(window->restoreGeometry(), m_outputGeometry));
++            window->setNormalGeometry(recover(window->normalGeometry()));
++            window->setRestoreGeometry(recover(window->restoreGeometry()));
+             if (!window->fullscreen() && !window->maximized())
+-                window->setDisplayGeometry(OutputLayout::recoverWindow(window->displayGeometry(), m_outputGeometry));
++                window->setDisplayGeometry(recover(window->displayGeometry()));
++        } else {
++            window->setNormalGeometry(geometry);
++            window->setDisplayGeometry(geometry);
++            window->sendConfigureForState();
+         }
+         if (window->fullscreen()) {
+             window->setDisplayGeometry(fullscreenDisplayGeometry(*window));
+--- a/linux-desktop/src/applications/qt_compositor_backend.h
++++ b/linux-desktop/src/applications/qt_compositor_backend.h
+@@ -46,6 +46,7 @@
+     QString currentSpaceId() const { return m_currentSpaceId; }
+     bool currentSpaceFullscreen() const { return m_currentSpaceFullscreen; }
+     bool overviewVisible() const { return m_overviewVisible; }
++    QRect primaryDisplay() const { return m_primaryDisplay; }
+     QRect workAreaGeometry() const { return m_workAreaGeometry; }
+     /** Last confirmed compositor menu inset in logical pixels.
+      * No parameters, I/O, side effects or exceptions; owner-thread access.
+@@ -241,6 +242,7 @@
+     QString m_currentSpaceId;
+     bool m_currentSpaceFullscreen = false;
+     bool m_overviewVisible = false;
++    QRect m_primaryDisplay;
+     QRect m_workAreaGeometry;
+     int m_fullscreenMenuTopInset=0;
+     QRect m_workAreaRequested;
+--- a/linux-desktop/src/applications/qt_compositor_backend.cpp
++++ b/linux-desktop/src/applications/qt_compositor_backend.cpp
+@@ -545,6 +545,9 @@
+     m_currentSpaceFullscreen = object.value(QStringLiteral("currentSpaceFullscreen")).toBool(false);
+     m_fullscreenMenuTopInset=qBound(0,object.value(QStringLiteral("fullscreenMenuTopInset")).toInt(),32767);
+     m_overviewVisible = object.value(QStringLiteral("overviewVisible")).toBool(false);
++    const QJsonObject primary = object.value(QStringLiteral("primaryDisplay")).toObject();
++    m_primaryDisplay = QRect(primary["x"].toInt(), primary["y"].toInt(),
++                             primary["width"].toInt(), primary["height"].toInt());
+     const QJsonObject workArea = object.value(QStringLiteral("workAreaGeometry")).toObject();
+     m_workAreaGeometry = QRect(workArea.value(QStringLiteral("x")).toInt(), workArea.value(QStringLiteral("y")).toInt(),
+                                workArea.value(QStringLiteral("width")).toInt(), workArea.value(QStringLiteral("height")).toInt());
+--- a/linux-desktop/src/wayland_shell.h
++++ b/linux-desktop/src/wayland_shell.h
+@@ -29,6 +29,7 @@
+     Q_PROPERTY(QString currentSpaceId READ currentSpaceId NOTIFY changed)
+     Q_PROPERTY(bool currentSpaceFullscreen READ currentSpaceFullscreen NOTIFY changed)
+     Q_PROPERTY(bool overviewVisible READ overviewVisible NOTIFY changed)
++    Q_PROPERTY(QRect primaryDisplay READ primaryDisplay NOTIFY changed)
+     Q_PROPERTY(QRect workAreaGeometry READ workAreaGeometry NOTIFY changed)
+     Q_PROPERTY(int fullscreenMenuTopInset READ fullscreenMenuTopInset NOTIFY changed)
+ #endif
+@@ -47,6 +48,7 @@
+     QString currentSpaceId() const;
+     bool currentSpaceFullscreen() const;
+     bool overviewVisible() const;
++    QRect primaryDisplay() const;
+     QRect workAreaGeometry() const;
+     /** Read confirmed fullscreen reservation from the owned compositor.
+      * No parameters, I/O, side effects or exceptions; owner-thread access.
+--- a/linux-desktop/src/wayland_shell.cpp
++++ b/linux-desktop/src/wayland_shell.cpp
+@@ -186,6 +186,7 @@
+ QString WaylandShell::currentSpaceId() const { return m_qtCompositor ? m_qtCompositor->currentSpaceId() : QString(); }
+ bool WaylandShell::currentSpaceFullscreen() const { return m_qtCompositor && m_qtCompositor->currentSpaceFullscreen(); }
+ bool WaylandShell::overviewVisible() const { return m_qtCompositor && m_qtCompositor->overviewVisible(); }
++QRect WaylandShell::primaryDisplay() const { return m_qtCompositor ? m_qtCompositor->primaryDisplay() : QRect(); }
+ QRect WaylandShell::workAreaGeometry() const { return m_qtCompositor ? m_qtCompositor->workAreaGeometry() : QRect(); }
+ int WaylandShell::fullscreenMenuTopInset() const { return m_qtCompositor ? m_qtCompositor->fullscreenMenuTopInset() : 0; }
+ #endif
+--- a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
++++ b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+@@ -236,13 +236,17 @@
+     // is not inferred from the reference evidence.
+     property var panelHost: null
+     readonly property bool waylandPanelMode: panelHost !== null
+-    readonly property bool hasPrimarySize: waylandPanelMode && typeof planuxPrimarySize !== "undefined"
+-        && planuxPrimarySize.width > 0 && planuxPrimarySize.height > 0
+-    readonly property real primaryWidth: hasPrimarySize ? Math.min(width, planuxPrimarySize.width) : width
+-    readonly property real primaryHeight: hasPrimarySize ? Math.min(height, planuxPrimarySize.height) : height
++    property rect primaryDisplay: Qt.rect(0, 0, 0, 0)
++    readonly property bool hasPrimarySize: waylandPanelMode && primaryDisplay.width > 0 && primaryDisplay.height > 0
++    readonly property real primaryX: hasPrimarySize ? primaryDisplay.x : 0
++    readonly property real primaryY: hasPrimarySize ? primaryDisplay.y : 0
++    readonly property real primaryWidth: hasPrimarySize ? primaryDisplay.width : width
++    readonly property real primaryHeight: hasPrimarySize ? primaryDisplay.height : height
+     Item {
+         id: primaryPanel
+         parent: desktop.waylandPanelMode ? desktop.panelHost.contentItem : desktop
++        x: desktop.primaryX
++        y: desktop.primaryY
+         width: desktop.primaryWidth
+         height: desktop.primaryHeight
+         z: 30
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -1091,6 +1091,11 @@
+     }
+     DesktopSurface {
+         id: desktopSurface
++        primaryDisplay: root.standaloneSession && root.shellController && root.shellController.primaryDisplay
++            && root.shellController.primaryDisplay.width > 0 ? root.shellController.primaryDisplay
++            : (typeof planuxPrimarySize !== "undefined" ? Qt.rect(0, 0, planuxPrimarySize.width, planuxPrimarySize.height)
++                                                       : Qt.rect(0, 0, 0, 0))
++        onPrimaryDisplayChanged: if (root.waylandMode) root.scheduleAnimatedPanelUpdate()
+         anchors.fill: parent
+         panelHost: waylandMode ? waylandPanel : null
+         previewStateObject: dockPreviewState
+@@ -1321,12 +1326,12 @@
+         notificationController: root.standaloneSession ? linuxServices : null
+         bluetoothController: root.bluetoothController
+         inputRouter: root.notificationInputRouter
+-        bottomInset: Math.max(0, y + height - desktopSurface.primaryHeight + root.controlCenterBottomReserve)
++        bottomInset: Math.max(0, y - desktopSurface.primaryY + height - desktopSurface.primaryHeight + root.controlCenterBottomReserve)
+         parent: root.waylandMode ? waylandPanel.contentItem : root.contentItem
+         width: Math.min(656, desktopSurface.primaryWidth - 16)
+         height: Math.min(967, desktopSurface.primaryHeight - 16)
+-        x: Math.max(8, desktopSurface.primaryWidth - width - 18)
+-        y: Math.max(8, Math.min(40, desktopSurface.primaryHeight - height - 8))
++        x: desktopSurface.primaryX + Math.max(8, desktopSurface.primaryWidth - width - 18)
++        y: desktopSurface.primaryY + Math.max(8, Math.min(40, desktopSurface.primaryHeight - height - 8))
+         z: 100
+         fixtureModules: root.controlCenterModules
+         // Cross-QQuickWindow sampling is invalid on Wayland. Keep the

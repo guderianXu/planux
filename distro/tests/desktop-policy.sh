@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Host-only tests. Run no builder, install no files into a target.
+set -euo pipefail
+src=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+
+# Exercise the same parser that decides whether PID 1 starts the greeter.
+gcc -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -I"$src/src" \
+    "$src/src/power.c" "$src/src/proxy.c" -x c - -o "$tmp/boot" <<'EOF'
+#define main planux_init
+#include "init.c"
+#undef main
+int main(int argc, char **argv) {
+    if (argc != 3 && argc != 4) return 1;
+    const char *selected = desktop_session(argv[1], argc == 3);
+    return strcmp(selected ? selected : "console", argv[2]);
+}
+EOF
+"$tmp/boot" '' plaos
+"$tmp/boot" 'quiet planux.desktop=unknown' plaos
+"$tmp/boot" 'root=/dev/vda console=ttyS0' console no-desktop
+"$tmp/boot" 'quiet planux.sway=1' sway
+"$tmp/boot" 'planux.desktop=plaos planux.sway=1' plaos
+"$tmp/boot" 'planux.desktop=sway planux.desktop=weston' weston
+"$tmp/boot" 'planux.desktop=plaos planux.desktop=sway' sway
+"$tmp/boot" 'planux.sway=1 planux.desktop=unknown' sway
+
+# Isolate the launcher's dispatch from device setup, the real login and Weston.
+sed -n '/^# PID 1 makes/,/^esac$/p' "$src/board/x86_64/overlay-desktop/usr/bin/desktop-preview" |
+    sed "s@/usr/bin/planux-session@$tmp/login@" > "$tmp/dispatch"
+printf '%s\n' '#!/bin/dash' 'echo "$PLANUX_DESKTOP"' > "$tmp/login"
+chmod +x "$tmp/login"
+[[ $(dash -eu "$tmp/dispatch") == plaos ]]
+[[ $(dash -eu "$tmp/dispatch" plaos) == plaos ]]
+[[ $(dash -eu "$tmp/dispatch" sway) == sway ]]
+[[ -z $(dash -eu "$tmp/dispatch" weston) ]]
+if dash -eu "$tmp/dispatch" invalid; then exit 1; fi
+
+# Test the post-login selection without changing users or starting D-Bus.
+gcc -std=c11 -Wall -Wextra -Werror -I"$src/package/planux-session" \
+    -x c - -o "$tmp/runner" <<'EOF'
+#define main planux_start_session
+#include "start-session.c"
+#undef main
+int main(int argc, char **argv) {
+    puts(desktop_runner(argc > 1 ? argv[1] : NULL));
+    return 0;
+}
+EOF
+[[ $("$tmp/runner") == /usr/libexec/planux-run-plaos ]]
+[[ $("$tmp/runner" "$(dash -eu "$tmp/dispatch")") == /usr/libexec/planux-run-plaos ]]
+[[ $("$tmp/runner" "$(dash -eu "$tmp/dispatch" sway)") == /usr/libexec/planux-run-sway ]]
+
+# Compare the path/options calculations, stopping before any image operations.
+cp -r "$src/tools" "$tmp/"
+sed '/^desktop_submodule=/,$d' "$src/build-desktop.sh" > "$tmp/desktop"
+sed '/^work_dir=/,$d' "$src/build-uefi.sh" > "$tmp/uefi"
+echo 'echo "$output_dir:$release_dir"' >> "$tmp/desktop"
+echo 'echo "$desktop_build:$desktop_dir:$boot_options"' >> "$tmp/uefi"
+unset PLANUX_UEFI_SWAP_MIB PLANUX_UEFI_RENDERER PLANUX_DESKTOP_SWAY
+for iris in 0 1; do
+    export PLANUX_DESKTOP_INTEL_IRIS=$iris
+    desktop=$(bash "$tmp/desktop")
+    [[ $desktop == */output-desktop-glibc*-nvidia-only:*/desktop*-nvidia-0.2 ]]
+    [[ $(bash "$tmp/desktop" --sway 2>/dev/null) == "$desktop" ]]
+    [[ $(bash "$tmp/uefi") == "$desktop: planux.desktop=plaos" ]]
+    [[ $(bash "$tmp/uefi" --private-assets) == "$desktop: planux.desktop=plaos" ]]
+    [[ $(bash "$tmp/uefi" --weston) == "$desktop: planux.desktop=weston" ]]
+    [[ $(PLANUX_UEFI_RENDERER=software bash "$tmp/uefi") == "$desktop: planux.desktop=plaos planux.render=software" ]]
+    [[ $(PLANUX_UEFI_SWAP_MIB=2048 bash "$tmp/uefi") == "$desktop: planux.desktop=plaos resume=PARTUUID="*" resumewait" ]]
+    for session in sway plaos; do
+        [[ $(bash "$tmp/uefi" "--$session") == "$desktop: planux.desktop=$session" ]]
+        [[ $(PLANUX_UEFI_SWAP_MIB=2048 bash "$tmp/uefi" "--$session") == "$desktop: planux.desktop=$session resume=PARTUUID="*" resumewait" ]]
+    done
+    standalone=$(PLANUX_DESKTOP_SWAY=0 bash "$tmp/desktop")
+    if PLANUX_DESKTOP_SWAY=0 bash "$tmp/desktop" --sway 2>/dev/null; then exit 1; fi
+    [[ $standalone == */output-desktop-glibc*-no-sway-nvidia-only:*/desktop*-no-sway-nvidia-0.2 ]]
+    [[ $(PLANUX_DESKTOP_SWAY=0 bash "$tmp/uefi") == "$standalone: planux.desktop=plaos" ]]
+    if PLANUX_DESKTOP_SWAY=0 bash "$tmp/uefi" --sway 2>/dev/null; then exit 1; fi
+done
+if PLANUX_DESKTOP_SWAY=invalid bash "$tmp/desktop" 2>/dev/null; then exit 1; fi
+[[ $(PLANUX_DESKTOP_SWAY=0 bash -c 'source "$1"; echo "${desktop_app_checks[*]}"' _ "$src/tools/desktop-paths.sh") == --without-sway ]]
+if bash "$tmp/uefi" --plaos --sway 2>/dev/null; then exit 1; fi
+if bash "$tmp/uefi" --weston --sway 2>/dev/null; then exit 1; fi
+if PLANUX_UEFI_SWAP_MIB=2048 bash "$tmp/uefi" --weston 2>/dev/null; then exit 1; fi
+if PLANUX_UEFI_SWAP_MIB=0 bash "$tmp/uefi" 2>/dev/null; then exit 1; fi
+
+source "$src/tools/package-cache.sh"
+source_dir=$tmp/source
+output_dir=$tmp/out
+mkdir -p "$source_dir/src" "$output_dir"
+cp -R "$src"/{package,patches-desktop,window-style} "$source_dir/"
+cp "$src"/src/{Makefile,LICENSE,*.c,*.h} "$source_dir/src/"
+cp "$src/configs/planux_desktop.fragment" "$output_dir/.config"
+# Kconfig resolves these implicit dependencies in the desktop profile.
+printf '%s\n' BR2_PACKAGE_WLROOTS=y BR2_PACKAGE_VULKAN_LOADER=y \
+    BR2_PACKAGE_MESA3D_VULKAN_DRIVER=y BR2_PACKAGE_NCURSES=y \
+    BR2_PACKAGE_NCURSES_WCHAR=y \
+    BR2_PACKAGE_PYTHON3_CURSES=y BR2_PACKAGE_PYTHON3_ZLIB=y >> "$output_dir/.config"
+clash_ref=clash
+desktop_ref=plaos
+br=(record_clean)
+record_clean() { echo "$1" >> "$tmp/clean"; }
+refresh_desktop
+check_clean() {
+    : > "$tmp/clean"
+    refresh_desktop
+    diff -u <(printf '%s\n' "$@" | sed '/^$/d' | sort) <(sort "$tmp/clean")
+}
+check_clean
+# FFmpeg's VA-API configure switch follows libva, even with identical FFMPEG options.
+sed -i '/^BR2_PACKAGE_LIBVA=/d' "$output_dir/.config"
+echo BR2_PACKAGE_LIBVA=y >> "$output_dir/.config"
+check_clean ffmpeg-dirclean
+check_clean
+echo changed >> "$source_dir/package/planux-codex/planux-codex.mk"
+check_clean planux-codex-dirclean
+echo changed >> "$source_dir/package/planux-codex-desktop/Main.qml"
+check_clean planux-codex-desktop-dirclean
+echo changed >> "$source_dir/window-style/generate.py"
+check_clean planux-clash-verge-dirclean planux-desktop-preview-dirclean planux-firefox-dirclean planux-greeter-dirclean qt6wayland-dirclean host-qt6wayland-dirclean
+echo changed >> "$source_dir/patches-desktop/qt6wayland/test.patch"
+check_clean qt6wayland-dirclean host-qt6wayland-dirclean
+echo changed >> "$source_dir/src/init.c"
+check_clean planux-base-dirclean
+echo changed >> "$source_dir/package/planux-nvidia/install.py"
+check_clean planux-nvidia-dirclean
+desktop_ref=next
+check_clean planux-desktop-preview-dirclean planux-codex-desktop-dirclean
+sed -i '/^BR2_PACKAGE_\(PLANUX_SWAY\|WLROOTS\)=y$/d' "$output_dir/.config"
+echo changed >> "$source_dir/package/planux-sway/sway.config"
+echo changed >> "$source_dir/package/planux-session/start-session.c"
+check_clean planux-session-dirclean
+echo 'Session policy, shared desktop paths and component invalidation passed'

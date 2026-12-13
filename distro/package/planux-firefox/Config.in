@@ -1,0 +1,14 @@
+config BR2_PACKAGE_PLANUX_FIREFOX
+	bool "Firefox ESR"
+	depends on BR2_x86_64
+	depends on BR2_TOOLCHAIN_USES_GLIBC
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	depends on BR2_PACKAGE_LIBGTK3
+	depends on BR2_PACKAGE_WAYLAND
+	select BR2_PACKAGE_ALSA_LIB
+	select BR2_PACKAGE_FFMPEG # Native H.264 and AAC playback
+	select BR2_PACKAGE_ICU
+	select BR2_PACKAGE_SHARED_MIME_INFO
+	help
+	  Build Mozilla Firefox ESR from its source release and install it
+	  as the desktop browser. Its user profile lives in the user's home.

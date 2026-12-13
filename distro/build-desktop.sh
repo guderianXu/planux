@@ -10,21 +10,21 @@ buildroot_hash=34fb7bea8a213ffde39cc02e61703391560f26e0850f03138c722d0b09880f2b
 qt_version=6.12.0
 buildroot_archive="${cache_dir}/downloads/buildroot-${buildroot_version}.tar.xz"
 buildroot_dir="${cache_dir}/buildroot-${buildroot_version}"
-output_dir="${cache_dir}/output-desktop"
-release_dir="${source_dir}/release/desktop-0.2"
+source "${source_dir}/tools/desktop-paths.sh"
 if [[ ${1:-} == --sway ]]; then
-  release_dir="${source_dir}/release/desktop-sway-0.2"
+  if [[ $desktop_sway == 0 ]]; then
+    echo 'Cannot select --sway with PLANUX_DESKTOP_SWAY=0.' >&2
+    exit 2
+  fi
+  echo 'All sessions share one desktop build. Select --sway when building UEFI.' >&2
   shift
-fi
-iris=${PLANUX_DESKTOP_INTEL_IRIS:-0}
-if [[ ${iris} == 1 ]]; then
-  output_dir="${output_dir}-iris"
-  release_dir="${release_dir%-0.2}-iris-0.2"
 fi
 if (( $# != 0 )); then
   echo 'Usage: build-desktop.sh [--sway]' >&2
   exit 2
 fi
+output_dir="${cache_dir}/${desktop_output}"
+release_dir="${source_dir}/release/${desktop_release}"
 desktop_submodule=3rdparty/plaos
 desktop_checkout="${repo_dir}/${desktop_submodule}"
 if ! desktop_ref=$(git -C "${repo_dir}" rev-parse --verify ":${desktop_submodule}" 2>/dev/null) ||
@@ -71,33 +71,40 @@ if [[ ! -f ${PLANUX_CLASH_VERGE_SOURCE_DIR}/src-tauri/Cargo.toml ]]; then
 fi
 
 desktop_defconfig="${output_dir}/planux-desktop.defconfig"
-{
-  sed \
-    -e 's@^BR2_GLOBAL_PATCH_DIR=.*@BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_PLANUX_PATH)/patches $(BR2_EXTERNAL_PLANUX_PATH)/patches-desktop"@' \
-    -e 's@^BR2_ROOTFS_OVERLAY=.*@BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_PLANUX_PATH)/board/x86_64/overlay-c $(BR2_EXTERNAL_PLANUX_PATH)/board/x86_64/overlay-desktop"@' \
-    -e 's@^BR2_TARGET_ROOTFS_EXT2_SIZE=.*@BR2_TARGET_ROOTFS_EXT2_SIZE="2048M"@' \
-    -e 's@^BR2_TARGET_ROOTFS_EXT2_LABEL=.*@BR2_TARGET_ROOTFS_EXT2_LABEL="planux-desktop"@' \
-    "${source_dir}/configs/planux_c_x86_64_defconfig"
-  cat "${source_dir}/configs/planux_desktop.fragment"
-  if [[ ${iris} == 1 ]]; then
-    cat "${source_dir}/configs/planux_desktop_iris.fragment"
-  fi
-} > "${desktop_defconfig}"
+bash "${source_dir}/tools/desktop-config.sh" "$iris" > "${desktop_defconfig}"
 
 br=(make -C "${buildroot_dir}" O="${output_dir}" BR2_EXTERNAL="${source_dir}"
     QT6_VERSION_MAJOR="${qt_version%.*}" QT6_VERSION="${qt_version}")
 "${br[@]}" BR2_DEFCONFIG="${desktop_defconfig}" defconfig
-required=(BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAGE_QT6WAYLAND
-    BR2_PACKAGE_WESTON_DRM BR2_PACKAGE_PLANUX_SWAY BR2_PACKAGE_DASH BR2_PACKAGE_QT6BASE_VULKAN
+required=(BR2_TOOLCHAIN_USES_GLIBC BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAGE_QT6BASE_WIDGETS BR2_PACKAGE_QT6WAYLAND
+    BR2_PACKAGE_QT6WAYLAND_COMPOSITOR BR2_PACKAGE_QT6BASE_CONCURRENT
+    BR2_PACKAGE_LCMS2 BR2_PACKAGE_XCB_UTIL_WM BR2_PACKAGE_LIBINPUT BR2_PACKAGE_SEATD
+    BR2_PACKAGE_VULKAN_TOOLS
+    BR2_PACKAGE_WESTON_DRM BR2_PACKAGE_WESTON_VULKAN BR2_PACKAGE_MESA3D_VULKAN_DRIVER_AMD
+    BR2_PACKAGE_PLANUX_SESSION BR2_PACKAGE_DASH BR2_PACKAGE_QT6BASE_VULKAN
+    BR2_PACKAGE_SHADOW BR2_PACKAGE_LINUX_PAM BR2_PACKAGE_SEATD_DAEMON BR2_PACKAGE_DBUS
     BR2_PACKAGE_QT6BASE_OPENGL_ES2
     BR2_PACKAGE_PLANUX_GREETER BR2_PACKAGE_PLANUX_DESKTOP_MENU
-    BR2_PACKAGE_PLANUX_CODEX BR2_PACKAGE_PLANUX_CLASH_VERGE
+    BR2_PACKAGE_PLANUX_CODEX BR2_PACKAGE_PLANUX_CODEX_DESKTOP BR2_PACKAGE_PLANUX_BTOP BR2_PACKAGE_PLANUX_CLASH_VERGE BR2_PACKAGE_PLANUX_FIREFOX
     BR2_PACKAGE_LIBGTK3_X11 BR2_PACKAGE_WEBKITGTK_WAYLAND
     BR2_PACKAGE_WEBKITGTK_HTTPS BR2_PACKAGE_WEBKITGTK_SANDBOX
     BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_RADEONSI
-    BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_NOUVEAU BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_VIRGL)
+    BR2_PACKAGE_MESA3D_GALLIUM_VA BR2_PACKAGE_LIBVA BR2_PACKAGE_FFMPEG
+    BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SOFTPIPE
+    BR2_PACKAGE_PLANUX_NVIDIA BR2_PACKAGE_PLANUX_CUDA BR2_PACKAGE_PYTHON_NVITOP
+    BR2_PACKAGE_LIBGLVND_DISPATCH_EGL BR2_PACKAGE_LIBGLVND_DISPATCH_GL
+    BR2_PACKAGE_LIBGLVND_DISPATCH_GLES BR2_PACKAGE_MESA3D_GBM)
+if [[ $desktop_sway == 1 ]]; then
+  required+=(BR2_PACKAGE_PLANUX_SWAY BR2_PACKAGE_WLROOTS)
+else
+  if grep -Eq '^BR2_PACKAGE_(PLANUX_SWAY|WLROOTS)=y$' "${output_dir}/.config"; then
+    echo 'Sway or wlroots unexpectedly enabled in the standalone desktop.' >&2
+    exit 1
+  fi
+fi
 if [[ ${iris} == 1 ]]; then
   required+=(BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_CROCUS BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_IRIS)
+  required+=(BR2_PACKAGE_MESA3D_VULKAN_DRIVER_INTEL BR2_PACKAGE_INTEL_MEDIADRIVER)
 fi
 for option in "${required[@]}"; do
   grep -Fxq "${option}=y" "${output_dir}/.config" || {
@@ -106,53 +113,37 @@ for option in "${required[@]}"; do
   }
 done
 
-# Local package recipes and the pinned source are not tracked by Buildroot's
-# package stamps. Invalidate them when this integration changes.
-apps_stamp="${output_dir}/.planux-builtin-apps-config"
-apps_config=$(
-  {
-    printf '%s\n' "${clash_ref}"
-    find "${source_dir}/package/planux-codex" "${source_dir}/package/planux-clash-verge" \
-      -type f -print0 | sort -z | xargs -0 sha256sum
-  } | sha256sum
-)
-if [[ ! -f ${apps_stamp} || $(cat "${apps_stamp}") != "${apps_config}" ]]; then
-  "${br[@]}" planux-codex-dirclean planux-clash-verge-dirclean
-  printf '%s\n' "${apps_config}" > "${apps_stamp}"
-fi
+source "${source_dir}/tools/package-cache.sh"
+refresh_desktop
 
 # Buildroot does not invalidate cached packages when their feature sets change.
 graphics_stamp="${output_dir}/.planux-graphics-config"
-graphics_config=$(grep -E '^BR2_PACKAGE_(MESA3D|LIBDRM|WLROOTS|LIBEPOXY|LIBGTK3)' "${output_dir}/.config" | sha256sum)
+graphics_config=$(grep -E '^BR2_PACKAGE_(MESA3D|LIBDRM|LIBEPOXY)' "${output_dir}/.config" | sha256sum)
 if [[ ! -f ${graphics_stamp} || $(cat "${graphics_stamp}") != "${graphics_config}" ]]; then
-  "${br[@]}" libdrm-dirclean mesa3d-dirclean libepoxy-dirclean libgtk3-dirclean wlroots-dirclean
+  "${br[@]}" libdrm-dirclean mesa3d-dirclean libepoxy-dirclean
+  # Mesa regenerates these driver links but leaves disabled drivers behind.
+  if [[ -d ${output_dir}/target/usr/lib/dri ]]; then
+    find "${output_dir}/target/usr/lib/dri" -maxdepth 1 -type l -lname libdril_dri.so -delete
+  fi
   # A previous Mesa build without GLX removes all staging GL headers,
   # including xorgproto's, while its installed stamp remains valid.
   "${br[@]}" xorgproto-reinstall
   printf '%s\n' "${graphics_config}" > "${graphics_stamp}"
 fi
-# GTK enables Cairo's zlib/PDF support, which older desktop caches lack.
-cairo_stamp="${output_dir}/.planux-cairo-config"
-cairo_config=$(grep -E '^BR2_PACKAGE_CAIRO' "${output_dir}/.config" | sha256sum)
-if [[ ! -f ${cairo_stamp} || $(cat "${cairo_stamp}") != "${cairo_config}" ]]; then
-  "${br[@]}" cairo-dirclean
-  printf '%s\n' "${cairo_config}" > "${cairo_stamp}"
-fi
-# WebKit adds optional features to libraries already used by the desktop.
-# Their installed stamps alone do not notice the newly selected dependencies.
-runtime_stamp="${output_dir}/.planux-text-network-config"
-runtime_config=$(grep -E '^BR2_PACKAGE_(ICU|BROTLI|NGHTTP2|LIBPSL)' "${output_dir}/.config" | sha256sum)
-if [[ ! -f ${runtime_stamp} || $(cat "${runtime_stamp}") != "${runtime_config}" ]]; then
-  "${br[@]}" harfbuzz-dirclean libxml2-dirclean freetype-dirclean libcurl-dirclean
-  printf '%s\n' "${runtime_config}" > "${runtime_stamp}"
-fi
-"${br[@]}" planux-base-dirclean planux-desktop-preview-dirclean planux-sway-dirclean seatd-dirclean
+
 "${br[@]}" -j"${PLANUX_DESKTOP_JOBS:-$(nproc)}"
-python3 "${source_dir}/tools/check-builtin-apps.py" "${output_dir}/images/rootfs.ext4"
+if [[ $desktop_sway == 1 ]] && ! grep -qx '#define WLR_HAS_VULKAN_RENDERER 1' "${output_dir}"/staging/usr/include/wlroots-*/wlr/config.h; then
+  echo 'Missing wlroots Vulkan renderer' >&2
+  exit 1
+fi
+if [[ $iris == 1 ]]; then
+  test -s "${output_dir}/target/usr/share/vulkan/icd.d/intel_icd.json"
+fi
+python3 "${source_dir}/tools/check-builtin-apps.py" "${desktop_app_checks[@]}" "${output_dir}/images/rootfs.ext4"
 
 mkdir -p "${release_dir}"
 exec 9>"${release_dir}/.image.lock"
-flock -n 9 || { echo 'Stop the desktop VM before publishing the desktop image.' >&2; exit 1; }
+flock -n 9 || { echo 'The desktop release is in use by another build.' >&2; exit 1; }
 install -m 0644 "${output_dir}/images/bzImage" "${release_dir}/bzImage"
 cp --sparse=always "${output_dir}/images/rootfs.ext4" "${release_dir}/rootfs.ext4"
 install -m 0644 "${output_dir}/.config" "${release_dir}/buildroot.config"

@@ -1,0 +1,510 @@
+Use the built-in Plaos text-input-v3 engine and publish its mode to the shell.
+
+--- a/linux-desktop/input-method/qt-wayland-client/CMakeLists.txt
++++ b/linux-desktop/input-method/qt-wayland-client/CMakeLists.txt
+@@ -5,20 +5,12 @@
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_AUTOMOC ON)
+ 
+-set(QT_ROOT "/home/guderian/Qt/6.12.0/gcc_64" CACHE PATH "Pinned Qt installation")
+-list(PREPEND CMAKE_PREFIX_PATH "${QT_ROOT}")
+-
+ find_package(Qt6 6.12.0 EXACT REQUIRED COMPONENTS Core Gui Widgets Quick)
+ find_package(Qt6 6.12.0 EXACT REQUIRED COMPONENTS GuiPrivate WaylandClientPrivate)
+ 
+ add_library(macoslinux-wayland-input-context MODULE
+     src/qt_wayland_input_context.cpp
+     src/qt_wayland_input_context_plugin.cpp
+-)
+-
+-target_include_directories(macoslinux-wayland-input-context PRIVATE
+-    "${QT_ROOT}/include/QtGui/6.12.0/QtGui"
+-    "${QT_ROOT}/include/QtWaylandClient/6.12.0/QtWaylandClient"
+ )
+ 
+ target_link_libraries(macoslinux-wayland-input-context PRIVATE
+@@ -41,7 +33,7 @@
+ )
+ 
+ install(TARGETS macoslinux-wayland-input-context
+-    LIBRARY DESTINATION plugins/platforminputcontexts
++    LIBRARY DESTINATION lib/qt6/plugins/platforminputcontexts
+ )
+ 
+ include(CTest)
+--- a/linux-desktop/input-method/rime_helper.cpp
++++ b/linux-desktop/input-method/rime_helper.cpp
+@@ -397,35 +397,34 @@
+     traits.min_log_level = 2;
+     traits.log_dir = "";
+ 
+-    RimeSetup(&traits);
+-    RimeInitialize(&traits);
+     api_ = rime_get_api();
+     if (!api_) {
+         *error = QStringLiteral("rime_get_api returned no API");
+-        RimeFinalize();
+-        return false;
+-    }
++        return false;
++    }
++    asApi(api_)->setup(&traits);
++    asApi(api_)->initialize(&traits);
+ 
+     // Maintenance and deployment are deliberately done in this helper process,
+     // never in the compositor/render process. A false return means either a
+     // no-op or an already-running maintenance request, so use the explicit
+     // status as well and join whenever librime has work in flight.
+-    const Bool maintenanceStarted = RimeStartMaintenance(False);
+-    if (maintenanceStarted || RimeIsMaintenancing()) {
+-        RimeJoinMaintenanceThread();
++    const Bool maintenanceStarted = asApi(api_)->start_maintenance(False);
++    if (maintenanceStarted || asApi(api_)->is_maintenance_mode()) {
++        asApi(api_)->join_maintenance_thread();
+     }
+     RimeApi *rimeApi = asApi(api_);
+     if (!RIME_API_AVAILABLE(rimeApi, get_version) || !rimeApi->get_version() ||
+         !*rimeApi->get_version()) {
+         *error = QStringLiteral("librime did not provide a version");
+-        RimeFinalize();
++        asApi(api_)->finalize();
+         api_ = nullptr;
+         return false;
+     }
+     RimeSchemaList schemas = {};
+-    if (!RimeGetSchemaList(&schemas)) {
++    if (!rimeApi->get_schema_list(&schemas)) {
+         *error = QStringLiteral("Rime schema list is unavailable");
+-        RimeFinalize();
++        asApi(api_)->finalize();
+         api_ = nullptr;
+         return false;
+     }
+@@ -436,10 +435,10 @@
+             break;
+         }
+     }
+-    RimeFreeSchemaList(&schemas);
++    rimeApi->free_schema_list(&schemas);
+     if (schemaId_.isEmpty()) {
+         *error = QStringLiteral("pinyin_simp schema is unavailable");
+-        RimeFinalize();
++        asApi(api_)->finalize();
+         api_ = nullptr;
+         return false;
+     }
+@@ -462,7 +461,7 @@
+     }
+     sessions_.clear();
+     if (initialized_) {
+-        RimeFinalize();
++        asApi(api_)->finalize();
+     }
+     initialized_ = false;
+     api_ = nullptr;
+--- a/linux-desktop/compositor/compositor_control.h
++++ b/linux-desktop/compositor/compositor_control.h
+@@ -40,6 +40,7 @@
+     // Internal Core-to-owned-Shell event; this is not a caller command.
+     bool sendBrightnessShortcut(int delta);
+     void sendOpenApplications();
++    void setInputSource(const QString &source);
+     void captureOnce();
+     // Internal capture service used by the authenticated command adapter.
+     bool requestFrameCapture(CaptureGate::Completion completion);
+@@ -62,6 +63,7 @@
+     void setShellRefreshResult(const QString &result);
+ 
+ signals:
++    void inputModeRequested(bool chinese);
+     void authenticatedShell(qint64 pid);
+     void ownedShellDisconnected();
+     void ownedLogoutAccepted();
+@@ -91,6 +93,8 @@
+     void reply(QLocalSocket *socket, const QString &id, bool ok,
+                const QString &reason = {}, const QJsonObject &extra = {});
+     void sendSnapshot(QLocalSocket *socket);
++    void sendInputSource();
++    QString m_inputSource;
+     void broadcastSnapshot(const QVariantList &changes);
+     void handleLine(QLocalSocket *socket, const QByteArray &line);
+     bool isOwnedShell(ClientState *state) const;
+--- a/linux-desktop/compositor/compositor_control.cpp
++++ b/linux-desktop/compositor/compositor_control.cpp
+@@ -411,6 +411,23 @@
+     return true;
+ }
+ 
++void CompositorControl::setInputSource(const QString &source)
++{
++    if (m_inputSource == source) return;
++    m_inputSource = source;
++    sendInputSource();
++}
++
++void CompositorControl::sendInputSource()
++{
++    if (!ordinaryAccessAllowed() || !m_ownedShellSocket || m_inputSource.isEmpty()) return;
++    auto it = m_clients.find(m_ownedShellSocket);
++    if (it == m_clients.end() || !isOwnedShell(&it.value())) return;
++    const QJsonObject event{{"event", "inputSource"}, {"epoch", m_epoch}, {"source", m_inputSource}};
++    m_ownedShellSocket->write(QJsonDocument(event).toJson(QJsonDocument::Compact) + '\n');
++    m_ownedShellSocket->flush();
++}
++
+ void CompositorControl::sendOpenApplications()
+ {
+     if (!ordinaryAccessAllowed()) return;
+@@ -497,6 +514,7 @@
+         extra.insert(QStringLiteral("epoch"), m_epoch);
+         reply(socket, id, true, {}, extra);
+         if(!state.captureOnly)sendSnapshot(socket);
++        if (socket == m_ownedShellSocket) sendInputSource();
+         if (!state.observer && m_ownedShell && state.peerPid == m_ownedShell->processId())
+             emit authenticatedShell(state.peerPid);
+         return;
+@@ -567,6 +585,17 @@
+             ? m_registry->setOutputGeometry(rect, &reason)
+             : m_registry->setWorkAreaGeometry(rect, &reason, fullscreenMenuTopInset);
+         reply(socket, id, ok, ok ? QString() : reason);
++        return;
++    }
++    if (command == QStringLiteral("setInputSource")) {
++        const auto source = object.value("source").toString();
++        if ((source != "abc" && source != "pinyin") || m_inputSource.isEmpty()
++            || m_inputSource == "unavailable") {
++            reject(socket, id, QStringLiteral("input-source-unavailable"));
++            return;
++        }
++        emit inputModeRequested(source == "pinyin");
++        reply(socket, id, true);
+         return;
+     }
+     if (command == QStringLiteral("switchSpace")) {
+--- a/linux-desktop/compositor/compositor_application.cpp
++++ b/linux-desktop/compositor/compositor_application.cpp
+@@ -611,6 +611,17 @@
+     const bool standaloneSession = ownedShellExpected
+         && qEnvironmentVariable("MACOS_DESKTOP_SESSION_MODE") == QStringLiteral("standalone");
+     auto *control = new CompositorControl(registry, m_epoch, m_token, &compositor);
++    if (ime) {
++        // Send only the source, never composition text or surrounding text.
++        const auto publishSource = [control, ime] {
++            control->setInputSource(!ime->available() ? QStringLiteral("unavailable")
++                : ime->chineseModeEnabled() ? QStringLiteral("pinyin") : QStringLiteral("abc"));
++        };
++        connect(ime, &TextInputV3Adapter::availableChanged, control, publishSource);
++        connect(ime, &TextInputV3Adapter::chineseModeEnabledChanged, control, publishSource);
++        connect(control, &CompositorControl::inputModeRequested, ime, &TextInputV3Adapter::setChineseModeEnabled);
++        publishSource();
++    }
+     auto *coreShortcutFilter = new CoreShortcutFilter(registry, &compositor);
+     coreShortcutFilter->setOverviewShortcutBlocked([guarded=QPointer<CompositorScene>(scene)] {
+         return guarded && guarded->screenshotOverlay() && guarded->screenshotOverlay()->isActive();
+--- a/linux-desktop/src/applications/qt_compositor_backend.h
++++ b/linux-desktop/src/applications/qt_compositor_backend.h
+@@ -30,6 +30,7 @@
+     Q_PROPERTY(QVariantMap usageContext READ usageContext NOTIFY usageContextChanged)
+     Q_PROPERTY(QVariantList spaces READ spaces NOTIFY snapshotChanged)
+     Q_PROPERTY(QString currentSpaceId READ currentSpaceId NOTIFY snapshotChanged)
++    Q_PROPERTY(QString inputSource READ inputSource NOTIFY inputSourceChanged)
+     Q_PROPERTY(bool currentSpaceFullscreen READ currentSpaceFullscreen NOTIFY snapshotChanged)
+     Q_PROPERTY(bool overviewVisible READ overviewVisible NOTIFY snapshotChanged)
+     Q_PROPERTY(QRect workAreaGeometry READ workAreaGeometry NOTIFY snapshotChanged)
+@@ -86,6 +87,8 @@
+     bool setOutputGeometry(int x, int y, int width, int height);
+     Q_INVOKABLE bool setWorkAreaGeometry(int x, int y, int width, int height,
+                                          int fullscreenMenuTopInset = 0);
++    QString inputSource() const { return m_inputSource; }
++    Q_INVOKABLE bool selectInputSource(const QString &source);
+     Q_INVOKABLE bool switchSpace(const QString &spaceId);
+     Q_INVOKABLE bool switchSpaceRelative(int delta);
+     Q_INVOKABLE bool toggleOverview();
+@@ -101,6 +104,7 @@
+     void backendChanged();
+     // Emitted only for an authenticated server-pushed Core event.
+     void brightnessShortcut(int delta);
++    void inputSourceChanged();
+     void openApplicationsRequested();
+     void actionFailed(const QString &message);
+     void logoutAccepted();
+@@ -219,6 +223,7 @@
+     bool m_enabled = false;
+     bool m_standaloneSession = false;
+     bool m_supported = false;
++    QString m_inputSource;
+     bool m_authenticated = false;
+     bool m_helloSent = false;
+     QString m_message;
+--- a/linux-desktop/src/applications/qt_compositor_backend.cpp
++++ b/linux-desktop/src/applications/qt_compositor_backend.cpp
+@@ -163,6 +163,10 @@
+ void QtCompositorBackend::socketDisconnected()
+ {
+     m_authenticated = false;
++    if (!m_inputSource.isEmpty()) {
++        m_inputSource.clear();
++        emit inputSourceChanged();
++    }
+     m_helloSent = false;
+     m_outputGeometryPending = false;
+     m_outputGeometry = QRect();
+@@ -316,6 +320,16 @@
+ 
+ void QtCompositorBackend::handleObject(const QJsonObject &object)
+ {
++    if (object.value("event").toString() == "inputSource") {
++        if (!m_authenticated || object.value("epoch").toString() != m_epoch) return;
++        const auto source = object.value("source").toString();
++        if (source != "abc" && source != "pinyin" && source != "unavailable") return;
++        if (source != m_inputSource) {
++            m_inputSource = source;
++            emit inputSourceChanged();
++        }
++        return;
++    }
+     if (object.value(QStringLiteral("event")).toString() == QStringLiteral("openApplications")) {
+         if (m_standaloneSession && m_authenticated && object.value(QStringLiteral("epoch")).toString() == m_epoch)
+             emit openApplicationsRequested();
+@@ -1242,6 +1256,14 @@
+     return true;
+ }
+ 
++bool QtCompositorBackend::selectInputSource(const QString &source)
++{
++    if (m_inputSource.isEmpty() || m_inputSource == "unavailable"
++        || (source != "abc" && source != "pinyin")) return false;
++    return sendCommand(QStringLiteral("setInputSource"), {{"source", source}},
++                       QStringLiteral("input source change failed"));
++}
++
+ bool QtCompositorBackend::switchSpace(const QString &spaceId)
+ {
+     if (spaceId.trimmed().isEmpty()) return false;
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -45,6 +45,9 @@
+ 
+ #include <QDir>
+ #include <QGuiApplication>
++#ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
++#include "applications/qt_compositor_backend.h"
++#endif
+ #include "../planux_typography.h"
+ #include <QQmlContext>
+ #include <QQmlApplicationEngine>
+@@ -355,6 +358,10 @@
+     // Context models outlive the QML engine, including capture/normal exit.
+     TouchpadGestureSettings touchpadGestureSettings;
+     QQmlApplicationEngine engine;
++#ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
++    if (qtCompositorSession)
++        engine.rootContext()->setContextProperty(QStringLiteral("plaosInput"), windowModel.qtCompositorBackend());
++#endif
+     QVariantMap runningComponents;
+     if (standaloneShell) {
+         const auto identity = qgetenv("MACOS_DESKTOP_RUNNING_COMPONENTS");
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -308,6 +308,8 @@
+         qml/MacosDesktop/DesktopWorkspace.qml
+         qml/MacosDesktop/TopBar.qml
+         qml/MacosDesktop/StatusTrigger.qml
++        qml/MacosDesktop/InputSourceTrigger.qml
++        qml/MacosDesktop/InputSourcePopup.qml
+         qml/MacosDesktop/StatusPopupFrame.qml
+         qml/MacosDesktop/StatusNotifierTray.qml
+         qml/MacosDesktop/StatusNotifierMenu.qml
+--- a/linux-desktop/qml/MacosDesktop/TopBar.qml
++++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+@@ -581,6 +581,7 @@
+                 var trayPoint = statusNotifierTray.mapToItem(bar, trayRect.x, trayRect.y)
+                 rects.push(Qt.rect(trayPoint.x, trayPoint.y, trayRect.width, trayRect.height))
+             }
++            append(inputSourceTrigger)
+             append(wifiStatusTrigger)
+             append(batteryStatusTrigger)
+             append(controlCenterTrigger)
+@@ -1249,6 +1250,12 @@
+             onInputRectsChanged: bar.scheduleInputRegionLayout()
+             onContextRequested: function(row, anchor) { bar.trayMenuRequested(row, anchor) }
+         }
++        InputSourceTrigger {
++            id: inputSourceTrigger
++            controller: typeof plaosInput !== "undefined" ? plaosInput : null
++            active: bar.activeRightPopup === "input"
++            onTriggered: bar.rightPopupRequested("input", inputSourceTrigger)
++        }
+         StatusTrigger {
+             id: wifiStatusTrigger
+             objectName: "wifiStatusTrigger"
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -197,6 +197,7 @@
+     readonly property bool compositorPanelStateAvailable: root.shellController
+         && typeof root.shellController.stateFor === "function"
+     readonly property var activeRightPopupItem: activeRightPopup === "wifi" ? wifiStatusPopup
++        : activeRightPopup === "input" ? inputSourcePopup
+         : activeRightPopup === "battery" ? batteryStatusPopup
+         : activeRightPopup === "tray" ? statusNotifierMenu : null
+ 
+@@ -1281,6 +1282,14 @@
+             statusNotifierMenu.visible = false
+             if (root.activeRightPopup === "tray") root.closeRightPopup()
+         }
++    }
++    InputSourcePopup {
++        id: inputSourcePopup
++        parent: root.waylandMode ? waylandPanel.contentItem : root.contentItem
++        controller: typeof plaosInput !== "undefined" ? plaosInput : null
++        visible: root.activeRightPopup === "input"
++        z: 120
++        onCloseRequested: root.closeRightPopup()
+     }
+     WifiStatusPopup {
+         id: wifiStatusPopup
+--- /dev/null
++++ b/linux-desktop/qml/MacosDesktop/InputSourceTrigger.qml
+@@ -0,0 +1,27 @@
++import QtQuick
++
++StatusTrigger {
++    id: trigger
++    objectName: "inputSourceTrigger"
++    required property var controller
++    readonly property string source: controller ? controller.inputSource : ""
++    visible: source !== ""
++    width: 34
++    accessibleName: source === "pinyin" ? "输入法，简体拼音"
++                  : source === "abc" ? "输入法，ABC" : "拼音暂不可用"
++    Rectangle {
++        anchors.centerIn: parent
++        width: 22
++        height: 17
++        radius: 5
++        color: "#edf6f8fd"
++        Text {
++            objectName: "inputSourceLabel"
++            anchors.centerIn: parent
++            text: trigger.source === "pinyin" ? "拼" : trigger.source === "abc" ? "A" : "…"
++            font.pixelSize: 12
++            font.weight: Font.Bold
++            color: "#374253"
++        }
++    }
++}
+--- /dev/null
++++ b/linux-desktop/qml/MacosDesktop/InputSourcePopup.qml
+@@ -0,0 +1,112 @@
++import QtQuick
++import MacosDesktop.WindowControls
++
++FocusScope {
++    id: menu
++    objectName: "inputSourcePopup"
++    required property var controller
++    readonly property string source: controller ? controller.inputSource : ""
++    readonly property bool ready: source === "pinyin" || source === "abc"
++    property int highlight: -1
++    signal closeRequested()
++    width: 204
++    height: 76
++    Accessible.role: Accessible.PopupMenu
++    Accessible.name: "输入法"
++    onVisibleChanged: highlight = -1
++    onSourceChanged: if (!source && visible) closeRequested()
++
++    function choose(index) {
++        if (!ready) return
++        const next = index === 0 ? "abc" : "pinyin"
++        if (next === source || controller.selectInputSource(next))
++            closeRequested()
++    }
++    Keys.onPressed: function(event) {
++        if (event.key === Qt.Key_Escape) {
++            closeRequested()
++        } else if (ready && (event.key === Qt.Key_Down || event.key === Qt.Key_Up)) {
++            highlight = highlight < 0 ? (event.key === Qt.Key_Down ? 0 : 1) : 1 - highlight
++        } else if (ready && (event.key === Qt.Key_Enter || event.key === Qt.Key_Return
++                            || event.key === Qt.Key_Space)) {
++            choose(highlight < 0 ? (source === "abc" ? 0 : 1) : highlight)
++        } else {
++            return
++        }
++        event.accepted = true
++    }
++
++    Rectangle {
++        anchors.fill: parent
++        radius: 12
++        color: ThemeTokens.surfaceElevated
++        opacity: ThemeTokens.reduceTransparency ? 1 : 0.94
++        border.color: ThemeTokens.border
++    }
++    Text {
++        anchors.centerIn: parent
++        visible: !menu.ready
++        text: "拼音暂不可用"
++        color: ThemeTokens.textStrong
++        font.pixelSize: WindowStyle.detailSize
++    }
++    Column {
++        x: 6; y: 6
++        visible: menu.ready
++        Repeater {
++            model: ["ABC", "简体拼音"]
++            delegate: Rectangle {
++                id: row
++                required property int index
++                required property string modelData
++                readonly property bool selected: menu.source === (index === 0 ? "abc" : "pinyin")
++                readonly property bool highlighted: menu.highlight === index
++                readonly property color ink: highlighted ? "white" : ThemeTokens.textStrong
++                objectName: index === 0 ? "inputSourceABC" : "inputSourcePinyin"
++                width: menu.width - 12; height: 32; radius: 7
++                color: highlighted ? ThemeTokens.accent : "transparent"
++                Accessible.role: Accessible.MenuItem
++                Accessible.name: modelData
++                Accessible.checkable: true
++                Accessible.checked: selected
++                Accessible.onPressAction: menu.choose(index)
++                Text {
++                    x: 5
++                    anchors.verticalCenter: parent.verticalCenter
++                    visible: row.selected
++                    text: "✓"
++                    color: row.ink
++                    font.pixelSize: 14
++                    font.weight: Font.Bold
++                }
++                Rectangle {
++                    x: 25
++                    anchors.verticalCenter: parent.verticalCenter
++                    width: 22; height: 17; radius: 5
++                    color: row.ink
++                    Text {
++                        anchors.centerIn: parent
++                        text: row.index === 0 ? "A" : "拼"
++                        font.pixelSize: 12
++                        font.weight: Font.Bold
++                        color: row.highlighted ? ThemeTokens.accent : ThemeTokens.surfaceElevated
++                    }
++                }
++                Text {
++                    x: 58
++                    anchors.verticalCenter: parent.verticalCenter
++                    text: row.modelData
++                    font.pixelSize: WindowStyle.bodySize
++                    color: row.ink
++                }
++                MouseArea {
++                    anchors.fill: parent
++                    hoverEnabled: true
++                    onEntered: menu.highlight = row.index
++                    onExited: if (menu.highlight === row.index) menu.highlight = -1
++                    onClicked: menu.choose(row.index)
++                }
++            }
++        }
++    }
++}

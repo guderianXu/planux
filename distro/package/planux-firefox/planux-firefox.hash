@@ -1,0 +1,6 @@
+# Mozilla's SHA512SUMS for the source release.
+sha512  b6991b55e4a0bff7320ac5f3db1330ce63e274a9f77c6e7e623713ec05aca8d7433a9acdf3f6e12aa1b2878cd2d2b81e6fe78100a68a5384a2f327e8de5a02ce  firefox-153.8.0esr.source.tar.xz
+# WASI SDK release asset digest, published by the WebAssembly project.
+sha256  0ba8b5bfaeb2adf3f29bab5841d76cf5318ab8e1642ea195f88baba1abd47bce  wasi-sdk-33.0-x86_64-linux.tar.gz
+# License inventory from the verified source release.
+sha256  c236062699b8ef1a19aa5149da0d3a33ed26fd05fb10e40afb4d692571edd64e  toolkit/content/license.html

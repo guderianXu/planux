@@ -7,7 +7,10 @@ COMMANDS = ls cp cat mkdir rm pwd echo printf touch uname sleep true false suspe
 OBJECTS = commands.o common.o ls.o cp.o rm.o misc.o power.o doctor.o
 
 .PHONY: all clean install
-all: planux-cmd sh init planux-powerd wifi planux-dhcp-hook
+all: planux-cmd planux-bench sh init planux-powerd wifi planux-dhcp-hook
+
+planux-bench: bench.o power.o
+	$(CC) $(LDFLAGS) -o $@ $^
 
 planux-cmd: $(OBJECTS)
 	$(CC) $(LDFLAGS) -o $@ $(OBJECTS)
@@ -27,7 +30,7 @@ wifi: wifi.o
 planux-dhcp-hook: dhcp-hook.o
 	$(CC) $(LDFLAGS) -o $@ dhcp-hook.o
 
-init.o misc.o powerd.o power.o doctor.o: power.h
+init.o misc.o powerd.o power.o doctor.o bench.o: power.h
 commands.o doctor.o: common.h
 init.o proxy.o: proxy.h
 proxy.o: power.h
@@ -37,6 +40,7 @@ proxy.o: power.h
 
 install: all
 	install -D -m 0755 planux-cmd "$(DESTDIR)/bin/planux-cmd"
+	install -D -m 0755 planux-bench "$(DESTDIR)/bin/planux-bench"
 	install -D -m 0755 sh "$(DESTDIR)/bin/planux-sh"
 	install -D -m 0755 init "$(DESTDIR)/sbin/init"
 	install -D -m 0755 planux-powerd "$(DESTDIR)/sbin/planux-powerd"
@@ -49,4 +53,4 @@ install: all
 	done
 
 clean:
-	rm -f *.o planux-cmd sh init planux-powerd wifi planux-dhcp-hook
+	rm -f *.o planux-cmd planux-bench sh init planux-powerd wifi planux-dhcp-hook

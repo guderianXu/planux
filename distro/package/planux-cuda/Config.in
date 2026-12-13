@@ -1,0 +1,8 @@
+config BR2_PACKAGE_PLANUX_CUDA
+	bool "Planux CUDA Toolkit"
+	depends on BR2_PACKAGE_PLANUX_NVIDIA
+	depends on BR2_TOOLCHAIN_BUILDROOT_GLIBC
+	depends on BR2_PACKAGE_CLANG && BR2_PACKAGE_BINUTILS_TARGET
+	help
+	  Install the NVIDIA CUDA runtime, development tools and cuBLAS,
+	  with a native C++ compiler for nvcc.

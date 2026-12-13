@@ -10,7 +10,9 @@ PLANUX_CLASH_VERGE_SOURCE = Clash.Verge_$(PLANUX_CLASH_VERGE_VERSION)_amd64.deb
 PLANUX_CLASH_VERGE_LICENSE = GPL-3.0-only
 PLANUX_CLASH_VERGE_LICENSE_FILES = source/LICENSE
 PLANUX_CLASH_VERGE_DEPENDENCIES = host-pkgconf dbus libgtk3 webkitgtk gsettings-desktop-schemas procps-ng
-PLANUX_CLASH_VERGE_TRIPLE = x86_64-unknown-linux-musl
+PLANUX_CLASH_VERGE_TRIPLE = $(RUSTC_TARGET_NAME)
+PLANUX_CLASH_VERGE_CC_SUFFIX = $(subst -,_,$(PLANUX_CLASH_VERGE_TRIPLE))
+PLANUX_CLASH_VERGE_CARGO_TARGET = CARGO_TARGET_$(call UPPERCASE,$(PLANUX_CLASH_VERGE_CC_SUFFIX))
 PLANUX_CLASH_VERGE_PKGDIR := $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-clash-verge
 PLANUX_DESKTOP_TOOLS_PATH ?= $(HOME)/.cargo/bin:$(HOME)/.local/bin:/usr/local/bin:/usr/bin:/bin
 
@@ -19,6 +21,11 @@ define PLANUX_CLASH_VERGE_EXTRACT_CMDS
 	$(INSTALL) -d $(@D)/source
 	cp -a $(PLANUX_CLASH_VERGE_SOURCE_DIR)/. $(@D)/source/
 endef
+
+define PLANUX_CLASH_VERGE_WINDOW_STYLE
+	$(PLANUX_WINDOW_STYLE) web >> $(@D)/source/src/assets/styles/layout.scss
+endef
+PLANUX_CLASH_VERGE_POST_PATCH_HOOKS += PLANUX_CLASH_VERGE_WINDOW_STYLE
 
 define PLANUX_CLASH_VERGE_CONFIGURE_CMDS
 	$(INSTALL) -d $(@D)/source/src-tauri/sidecar $(@D)/source/src-tauri/resources
@@ -36,14 +43,13 @@ define PLANUX_CLASH_VERGE_BUILD_CMDS
 	cd $(@D)/source && \
 		$(TARGET_MAKE_ENV) env -u GIT_DIR PATH="$(PLANUX_DESKTOP_TOOLS_PATH):$(BR_PATH)" \
 		RUSTUP_TOOLCHAIN="$$(awk -F '\"' '/^channel =/ {print $$2}' rust-toolchain.toml)" \
-		CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER="$(TARGET_CC)" \
-		CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=-crt-static" \
+		$(PLANUX_CLASH_VERGE_CARGO_TARGET)_LINKER="$(TARGET_CC)" \
 		CARGO_NET_GIT_FETCH_WITH_CLI=true CARGO_PROFILE_RELEASE_LTO=false \
 		CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-		CC_x86_64_unknown_linux_musl="$(TARGET_CC)" \
-		CXX_x86_64_unknown_linux_musl="$(TARGET_CXX)" \
-		AR_x86_64_unknown_linux_musl="$(TARGET_AR)" \
-		PKG_CONFIG_x86_64_unknown_linux_musl="$(PKG_CONFIG_HOST_BINARY)" \
+		CC_$(PLANUX_CLASH_VERGE_CC_SUFFIX)="$(TARGET_CC)" \
+		CXX_$(PLANUX_CLASH_VERGE_CC_SUFFIX)="$(TARGET_CXX)" \
+		AR_$(PLANUX_CLASH_VERGE_CC_SUFFIX)="$(TARGET_AR)" \
+		PKG_CONFIG_$(PLANUX_CLASH_VERGE_CC_SUFFIX)="$(PKG_CONFIG_HOST_BINARY)" \
 		PKG_CONFIG_ALLOW_CROSS=1 \
 		TAURI_CONFIG='{"bundle":{"externalBin":["sidecar/verge-mihomo","sidecar/verge-mihomo-alpha"]}}' \
 		cargo build --locked --release --jobs $(PARALLEL_JOBS) \

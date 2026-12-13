@@ -1,0 +1,53 @@
+Subject: [PATCH] Clip Planux CSD content to the themed decoration outline
+
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -36,6 +36,7 @@
+ #include "gtkaccelgroupprivate.h"
+ #include "gtkbindings.h"
+ #include "gtkcsscornervalueprivate.h"
++#include "gtkroundedboxprivate.h"
+ #include "gtkcssiconthemevalueprivate.h"
+ #include "gtkcssrgbavalueprivate.h"
+ #include "gtkcssshadowsvalueprivate.h"
+@@ -10445,6 +10446,7 @@
+   GtkAllocation allocation;
+   GtkBorder window_border;
+   gint title_height;
++  gboolean clipped = FALSE;
+ 
+   context = gtk_widget_get_style_context (widget);
+ 
+@@ -10492,6 +10494,22 @@
+                                 allocation.height);
+             }
+ 
++          /* Keep the shadow outside the clip. Match the CSS radii that
++           * update_opaque_region already excludes from the opaque region. */
++          if (priv->use_client_shadow && priv->type == GTK_WINDOW_TOPLEVEL &&
++              g_strcmp0 (g_getenv ("PLANUX_WINDOW_DECORATIONS"), "1") == 0)
++            {
++              GtkRoundedBox box;
++              _gtk_rounded_box_init_rect (&box, window_border.left, window_border.top,
++                  MAX (0, allocation.width - window_border.left - window_border.right),
++                  MAX (0, allocation.height - window_border.top - window_border.bottom));
++              _gtk_rounded_box_apply_border_radius_for_style (&box,
++                  gtk_style_context_lookup_style (context), GTK_JUNCTION_NONE);
++              cairo_save (cr);
++              _gtk_rounded_box_path (&box, cr);
++              cairo_clip (cr);
++              clipped = TRUE;
++            }
+           gtk_style_context_restore (context);
+         }
+ 
+@@ -10525,6 +10543,9 @@
+ 
+   if (GTK_WIDGET_CLASS (gtk_window_parent_class)->draw)
+     ret = GTK_WIDGET_CLASS (gtk_window_parent_class)->draw (widget, cr);
++
++  if (clipped)
++    cairo_restore (cr);
+ 
+   return ret;
+ }

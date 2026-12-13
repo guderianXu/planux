@@ -1,0 +1,9 @@
+PYTHON_NVITOP_VERSION = 1.7.2
+PYTHON_NVITOP_SOURCE = nvitop-$(PYTHON_NVITOP_VERSION).tar.gz
+PYTHON_NVITOP_SITE = https://files.pythonhosted.org/packages/ff/6c/f336530c54bf30ed0e878b7838455a3a9ccdbf8eede12a78cd157140a366
+PYTHON_NVITOP_SETUP_TYPE = setuptools
+PYTHON_NVITOP_LICENSE = Apache-2.0 and GPL-3.0
+PYTHON_NVITOP_LICENSE_FILES = LICENSE COPYING
+PYTHON_NVITOP_DEPENDENCIES = python-nvidia-ml-py python-psutil
+
+$(eval $(python-package))

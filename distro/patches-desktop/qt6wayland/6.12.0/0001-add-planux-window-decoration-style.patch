@@ -1,0 +1,195 @@
+Subject: [PATCH] Add a Planux style to the Qt Wayland decoration plugin
+
+Reuse Qt's titlebar lifecycle, input handling and hit testing. The
+Planux key changes the appearance and the green button action.
+
+--- a/src/plugins/decorations/adwaita/adwaita.json
++++ b/src/plugins/decorations/adwaita/adwaita.json
+@@ -1,3 +1,3 @@
+ {
+-    "Keys": [ "adwaita", "gnome" ]
++    "Keys": [ "adwaita", "gnome", "planux" ]
+ }
+--- a/src/plugins/decorations/adwaita/main.cpp
++++ b/src/plugins/decorations/adwaita/main.cpp
+@@ -24,6 +24,8 @@
+ QWaylandAbstractDecoration *QWaylandAdwaitaDecorationPlugin::create(const QString &key, const QStringList &params)
+ {
+     Q_UNUSED(params);
++    if (!key.compare("planux"_L1, Qt::CaseInsensitive))
++        return new QWaylandAdwaitaDecoration(true);
+     if (!key.compare("adwaita"_L1, Qt::CaseInsensitive) ||
+         !key.compare("gnome"_L1, Qt::CaseInsensitive))
+         return new QWaylandAdwaitaDecoration();
+--- a/src/plugins/decorations/adwaita/qwaylandadwaitadecoration_p.h
++++ b/src/plugins/decorations/adwaita/qwaylandadwaitadecoration_p.h
+@@ -94,10 +94,11 @@
+         RestoreIcon
+     };
+ 
+-    QWaylandAdwaitaDecoration();
++    explicit QWaylandAdwaitaDecoration(bool planux = false);
+     virtual ~QWaylandAdwaitaDecoration() = default;
+ 
+ protected:
++    bool event(QEvent *event) override;
+     QMargins margins(MarginsType marginsType = Full) const override;
+     void paint(QPaintDevice *device) override;
+     bool handleMouse(QWaylandInputDevice *inputDevice, const QPointF &local, const QPointF &global,
+@@ -120,6 +121,8 @@
+     QRectF buttonRect(Button button) const;
+     // Draw given button type using SVG icon (when found) or fallback to QPixmap icon
+     void drawButton(Button button, QPainter *painter);
++    void drawPlanuxButton(Button button, QPainter *painter);
++    void activateGreenButton(Qt::KeyboardModifiers modifiers);
+ 
+     // Returns color for given type and button
+     QColor color(ColorType type, Button button = None);
+@@ -155,6 +158,7 @@
+     QMap<ButtonIcon, QString> m_icons;
+     std::unique_ptr<QFont> m_font;
+     Placement m_placement = Right;
++    const bool m_planux;
+ 
+     QStaticText m_windowTitle;
+ };
+--- a/src/plugins/decorations/adwaita/qwaylandadwaitadecoration.cpp
++++ b/src/plugins/decorations/adwaita/qwaylandadwaitadecoration.cpp
+@@ -74,9 +74,14 @@
+ 
+ Q_LOGGING_CATEGORY(lcQWaylandAdwaitaDecorationLog, "qt.qpa.qwaylandadwaitadecoration", QtWarningMsg)
+ 
+-QWaylandAdwaitaDecoration::QWaylandAdwaitaDecoration()
+-    : QWaylandAbstractDecoration()
+-{
++QWaylandAdwaitaDecoration::QWaylandAdwaitaDecoration(bool planux)
++    : QWaylandAbstractDecoration(),
++      m_planux(planux)
++{
++    if (m_planux) {
++        m_placement = Left;
++        m_buttons = {{ Close, 1 }, { Minimize, 2 }, { Maximize, 3 }};
++    }
+     m_lastButtonClick = QDateTime::currentDateTime();
+ 
+     QTextOption option(Qt::AlignHCenter | Qt::AlignVCenter);
+@@ -91,6 +96,15 @@
+         m_font = std::make_unique<QFont>("Cantarell"_L1, 10);
+ 
+     QTimer::singleShot(0, this, &QWaylandAdwaitaDecoration::loadConfiguration);
++}
++
++bool QWaylandAdwaitaDecoration::event(QEvent *event)
++{
++    if (m_planux && event->type() == QEvent::Leave) {
++        m_clicking = None;
++        updateButtonHoverState(None);
++    }
++    return QWaylandAbstractDecoration::event(event);
+ }
+ 
+ QMargins QWaylandAdwaitaDecoration::margins(QWaylandAbstractDecoration::MarginsType marginsType) const
+@@ -249,7 +263,6 @@
+ {
+     Q_UNUSED(inputDevice)
+     Q_UNUSED(global)
+-    Q_UNUSED(mods)
+ 
+     bool handled = state == QEventPoint::Pressed;
+ 
+@@ -257,7 +270,7 @@
+         if (buttonRect(Close).contains(local))
+             QWindowSystemInterface::handleCloseEvent(window());
+         else if (m_buttons.contains(Maximize) && buttonRect(Maximize).contains(local))
+-            window()->setWindowStates(window()->windowStates() ^ Qt::WindowMaximized);
++            activateGreenButton(mods);
+         else if (m_buttons.contains(Minimize) && buttonRect(Minimize).contains(local))
+             window()->setWindowState(Qt::WindowMinimized);
+         else if (local.y() <= margins().top())
+@@ -383,6 +396,9 @@
+ 
+ void QWaylandAdwaitaDecoration::updateTitlebarLayout(const QString &layout)
+ {
++    if (m_planux)
++        return;
++
+     const QStringList layouts = layout.split(QLatin1Char(':'));
+     if (layouts.count() != 2)
+         return;
+@@ -434,6 +450,13 @@
+     int xPos;
+     int yPos;
+     const int btnPos = m_buttons.value(button);
++
++    if (m_planux) {
++        constexpr int hitSize = 23;
++        return QRectF(margins().left() + 2 + (btnPos - 1) * hitSize,
++                      (margins().top() + margins().bottom() - hitSize) / 2.0,
++                      hitSize, hitSize);
++    }
+ 
+     const QRect surfaceRect = waylandWindow()->windowContentGeometry() + margins(QWaylandAbstractDecoration::ShadowsOnly);
+     if (m_placement == Right) {
+@@ -512,8 +535,53 @@
+         return QWaylandAdwaitaDecoration::MaximizeIcon;
+ }
+ 
++void QWaylandAdwaitaDecoration::drawPlanuxButton(Button button, QPainter *painter)
++{
++    // Keep the dimensions, colors and glyphs aligned with Plaos WindowControls.
++    const QColor fills[] = { QColor(0xff5f57), QColor(0xfebc2e), QColor(0x28c840) };
++    const QColor inks[] = { QColor(0x78251f), QColor(0x795013), QColor(0x145523) };
++    const int index = button == Close ? 0 : button == Minimize ? 1 : 2;
++    const QColor fill = m_clicking == button ? fills[index].darker(116) : fills[index];
++    const QPointF offset = buttonRect(button).center() - QPointF(6.5, 6.5);
++
++    painter->save();
++    painter->translate(offset);
++    painter->setRenderHint(QPainter::Antialiasing);
++    painter->setPen(QColor(0, 0, 0, 31));
++    painter->setBrush(fill);
++    painter->drawEllipse(QRectF(0.5, 0.5, 12, 12));
++
++    if (m_hoveredButtons != None || m_clicking == button) {
++        painter->setPen(QPen(inks[index], 1.2, Qt::SolidLine, Qt::RoundCap));
++        if (button == Close) {
++            painter->drawLine(QPointF(4.1, 4.1), QPointF(8.9, 8.9));
++            painter->drawLine(QPointF(8.9, 4.1), QPointF(4.1, 8.9));
++        } else if (button == Minimize) {
++            painter->drawLine(QPointF(3.3, 6.5), QPointF(9.7, 6.5));
++        } else {
++            painter->setPen(Qt::NoPen);
++            painter->setBrush(inks[index]);
++            painter->drawPolygon(QPolygonF{QPointF(3.3, 3.3), QPointF(8.3, 3.3), QPointF(3.3, 8.3)});
++            painter->drawPolygon(QPolygonF{QPointF(9.7, 9.7), QPointF(4.7, 9.7), QPointF(9.7, 4.7)});
++        }
++    }
++    painter->restore();
++}
++
++void QWaylandAdwaitaDecoration::activateGreenButton(Qt::KeyboardModifiers modifiers)
++{
++    const Qt::WindowState state = m_planux && !(modifiers & Qt::AltModifier)
++            ? Qt::WindowFullScreen : Qt::WindowMaximized;
++    window()->setWindowStates(window()->windowStates() ^ state);
++}
++
+ void QWaylandAdwaitaDecoration::drawButton(Button button, QPainter *painter)
+ {
++    if (m_planux) {
++        drawPlanuxButton(button, painter);
++        return;
++    }
++
+     const Qt::WindowStates windowStates = waylandWindow()->windowStates();
+     const bool maximized = windowStates & Qt::WindowMaximized;
+ 
+@@ -659,7 +727,7 @@
+     } else if (m_buttons.contains(Maximize) && buttonRect(Maximize).contains(local)) {
+         updateButtonHoverState(Maximize);
+         if (clickButton(b, Maximize)) {
+-            window()->setWindowStates(window()->windowStates() ^ Qt::WindowMaximized);
++            activateGreenButton(mods);
+             m_hoveredButtons.setFlag(Maximize, false);
+         }
+     } else if (m_buttons.contains(Minimize) && buttonRect(Minimize).contains(local)) {

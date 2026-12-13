@@ -1,0 +1,397 @@
+Subject: [PATCH] Share WSL route and interface status across the panel and Settings
+
+--- a/linux-desktop/src/linux_adapters/runtime_settings_probe.cpp
++++ b/linux-desktop/src/linux_adapters/runtime_settings_probe.cpp
+@@ -4,6 +4,9 @@
+ #include "screen_time_presentation.h"
+ #include "wifi_parser.h"
+ #include <QDir>
++#include <QFile>
++#include <QNetworkInterface>
++#include <QSet>
+ #include <QRegularExpression>
+ #include <QSettings>
+ #include <QStandardPaths>
+@@ -81,7 +84,66 @@
+     return result;
+ }
+ 
++// WSL presents host networking as virtual interfaces. Read routes in the
++// shell's namespace, without attempting to manage the host's Wi-Fi radio.
++QSet<QString> wslDefaultRoutes(bool ipv6) {
++    QSet<QString> names;
++    QFile table(ipv6 ? QStringLiteral("/proc/net/ipv6_route") : QStringLiteral("/proc/net/route"));
++    if (!table.open(QIODevice::ReadOnly)) return names;
++    for (const auto &line : table.readAll().split('\n')) {
++        const auto columns = line.simplified().split(' ');
++        if (columns.size() < (ipv6 ? 10 : 8)) continue;
++        if (ipv6 ? (columns[0] != QByteArray(32, '0') || columns[1] != "00")
++                 : (columns[1] != "00000000" || columns[7] != "00000000")) continue;
++        const auto flags = columns[ipv6 ? 8 : 3].toUInt(nullptr, 16);
++        if ((flags & 1u) && !(flags & 0x200u))
++            names.insert(QString::fromLatin1(columns[ipv6 ? 9 : 0]));
++    }
++    return names;
++}
++
++QVariantMap wslNetworkSnapshot() {
++    const auto v4 = wslDefaultRoutes(false);
++    const auto v6 = wslDefaultRoutes(true);
++    QVariantList rows;
++    QStringList links;
++    for (const auto &interface : QNetworkInterface::allInterfaces()) {
++        const auto flags = interface.flags();
++        const QString name = interface.name();
++        if (flags.testFlag(QNetworkInterface::IsLoopBack)
++            || (!v4.contains(name) && !v6.contains(name))) continue;
++        QStringList addresses;
++        for (const auto &entry : interface.addressEntries()) {
++            const auto ip = entry.ip();
++            if (ip.isNull() || ip.isLoopback() || ip.isLinkLocal()) continue;
++            if (ip.protocol() == QAbstractSocket::IPv4Protocol && v4.contains(name))
++                addresses.prepend(ip.toString());
++            else if (ip.protocol() == QAbstractSocket::IPv6Protocol && v6.contains(name))
++                addresses.append(ip.toString());
++        }
++        const bool connected = flags.testFlag(QNetworkInterface::IsUp)
++                && flags.testFlag(QNetworkInterface::IsRunning) && !addresses.isEmpty();
++        const QString address = addresses.value(0);
++        if (connected) links.append(name + QStringLiteral("  ·  ") + address);
++        const auto bytes = [&name](const QString &counter) {
++            QFile file(QStringLiteral("/sys/class/net/") + name + QStringLiteral("/statistics/") + counter);
++            return file.open(QIODevice::ReadOnly) ? file.readLine().trimmed().toLongLong() : -1LL;
++        };
++        rows.append(QVariantMap{{"device", name}, {"type", "ethernet"}, {"connection", "WSL  ·  " + name},
++                                {"address", address}, {"connected", connected},
++                                {"state", connected ? "connected" : "disconnected"},
++                                {"rxBytes", bytes(QStringLiteral("rx_bytes"))},
++                                {"txBytes", bytes(QStringLiteral("tx_bytes"))}});
++    }
++    return {{"service", "network"}, {"backend", "wsl"}, {"available", true}, {"busy", false},
++            {"interfaces", rows}, {"connectedCount", int(links.size())}, {"links", links},
++            {"value", links.isEmpty() ? QStringLiteral("未连接") : QStringLiteral("已连接")},
++            {"errorText", QString()}};
++}
++
+ QVariantMap networkSnapshot() {
++    if (qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl"))
++        return wslNetworkSnapshot();
+     const CommandResult devices = runCommand(QStringLiteral("nmcli"),
+                                              {QStringLiteral("-t"), QStringLiteral("--escape"), QStringLiteral("yes"),
+                                               QStringLiteral("-f"), QStringLiteral("DEVICE,TYPE,STATE,CONNECTION"),
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -9,6 +9,7 @@
+ #include "global_menu.h"
+ #include "window_transition.h"
+ #include "linux_adapters/runtime_services.h"
++#include "linux_adapters/settings_service_query.h"
+ #include "linux_adapters/notification_service.h"
+ #include "linux_adapters/brightness_controller.h"
+ #include "linux_adapters/wifi_service.h"
+@@ -424,6 +425,18 @@
+     windowModel.refresh();
+     desktopSettings.refresh();
+     engine.rootContext()->setContextProperty(QStringLiteral("linuxServices"), &linuxServices);
++    if (qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")) {
++        // Share one asynchronous reader across the panel and both settings routes.
++        auto *network = qobject_cast<SettingsServiceQuery *>(linuxServices.createSettingsQuery(&engine));
++        if (network) {
++            network->setService(QStringLiteral("network"));
++            network->setActive(true);
++            engine.rootContext()->setContextProperty(QStringLiteral("planuxWslNetwork"), network);
++            auto *timer = new QTimer(network);
++            QObject::connect(timer, &QTimer::timeout, network, &SettingsServiceQuery::refresh);
++            timer->start(3000);
++        }
++    }
+     engine.rootContext()->setContextProperty(QStringLiteral("notificationService"), &notificationService);
+     engine.rootContext()->setContextProperty(QStringLiteral("applicationModel"), &applicationModel);
+     engine.rootContext()->setContextProperty(QStringLiteral("windowModel"), &windowModel);
+--- a/linux-desktop/qml/MacosDesktop/TopBar.qml
++++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+@@ -607,7 +607,9 @@
+         return fallback === true
+     }
+ 
++    readonly property bool hostNetwork: typeof planuxWslNetwork !== "undefined" && !!planuxWslNetwork
+     function networkActive() {
++        if (hostNetwork) return Number(planuxWslNetwork.state.connectedCount || 0) > 0
+         if (typeof wifiService !== "undefined" && wifiService && wifiService.available)
+             return wifiService.wifiEnabled || wifiService.connectedSsid !== ""
+         var network = bar.serviceSnapshot.network || ({})
+@@ -1251,9 +1253,26 @@
+             objectName: "wifiStatusTrigger"
+             visible: bar.shouldShow("controlcenter-wifi-id", true, bar.networkActive())
+             active: bar.activeRightPopup === "wifi"
+-            accessibleName: "Wi‑Fi"
++            accessibleName: bar.hostNetwork ? "WSL 网络" + (bar.networkActive() ? "已连接" : "未连接") : "Wi‑Fi"
+             onTriggered: bar.rightPopupRequested("wifi", wifiStatusTrigger)
++            Item {
++                visible: bar.hostNetwork
++                anchors.centerIn: parent
++                width: 19; height: 17
++                opacity: bar.networkActive() ? 1 : 0.52
++                Rectangle {
++                    x: 1; y: 1; width: 17; height: 12; radius: 2
++                    color: "transparent"; border.color: "#f6f8fd"; border.width: 1.5
++                }
++                Rectangle { x: 8; y: 13; width: 3; height: 2; color: "#f6f8fd" }
++                Rectangle { x: 5; y: 15; width: 9; height: 1.5; radius: 1; color: "#f6f8fd" }
++                Rectangle {
++                    visible: !bar.networkActive()
++                    x: 0; y: 7; width: 19; height: 2; rotation: -40; color: "#f6f8fd"
++                }
++            }
+             WifiSymbol {
++                visible: !bar.hostNetwork
+                 anchors.centerIn: parent
+                 width: 19; height: 19
+                 markScale: 1.8
+--- a/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
++++ b/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
+@@ -5,7 +5,9 @@
+     objectName: "wifiStatusPopup"
+     signal settingsRequested()
+     property string selectedNetwork: ""
+-    accessibleName: "Wi‑Fi 菜单"
++    readonly property bool hostNetwork: typeof planuxWslNetwork !== "undefined" && !!planuxWslNetwork
++    readonly property var hostState: hostNetwork ? planuxWslNetwork.state : ({})
++    accessibleName: hostNetwork ? "WSL 网络菜单" : "Wi‑Fi 菜单"
+     width: 324
+     height: contentColumn.implicitHeight + 20
+ 
+@@ -15,6 +17,7 @@
+         return null
+     }
+     function statusText() {
++        if (hostNetwork) return hostState.value || "正在检查…"
+         if (!wifiService || !wifiService.available) return "Wi‑Fi 不可用"
+         if (!wifiService.wifiEnabled) return "已关闭"
+         if (wifiService.state === "connecting") return "正在连接…"
+@@ -49,7 +52,8 @@
+     onVisibleChanged: {
+         if (visible) {
+             forceActiveFocus()
+-            if (wifiService && !wifiService.busy) wifiService.refresh()
++            if (hostNetwork) planuxWslNetwork.refresh()
++            else if (wifiService && !wifiService.busy) wifiService.refresh()
+         } else {
+             passwordField.clear()
+             selectedNetwork = ""
+@@ -64,11 +68,12 @@
+             width: parent.width; height: 38
+             Column {
+                 anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; spacing: 1
+-                Text { text: "Wi‑Fi"; color: ThemeTokens.textStrong; font.pixelSize: 14; font.weight: Font.DemiBold }
++                Text { text: popup.hostNetwork ? "WSL 网络" : "Wi‑Fi"; color: ThemeTokens.textStrong; font.pixelSize: 14; font.weight: Font.DemiBold }
+                 Text { text: popup.statusText(); color: ThemeTokens.mutedText; font.pixelSize: 11; elide: Text.ElideRight; width: 215 }
+             }
+             Item {
+                 id: radioSwitch
++                visible: !popup.hostNetwork
+                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                 width: 42; height: 26; opacity: wifiService && wifiService.available && !wifiService.busy ? 1 : 0.45
+                 activeFocusOnTab: wifiService && wifiService.available && !wifiService.busy
+@@ -96,22 +101,28 @@
+         Rectangle { width: parent.width; height: 1; color: ThemeTokens.divider }
+         Text {
+             width: parent.width
+-            visible: wifiService && wifiService.available && wifiService.errorText !== ""
++            visible: !popup.hostNetwork && wifiService && wifiService.available && wifiService.errorText !== ""
+             text: wifiService ? wifiService.errorText : ""
+             color: ThemeTokens.errorText; font.pixelSize: 11; wrapMode: Text.WordWrap
+         }
+         Text {
+             width: parent.width
+-            visible: !wifiService || !wifiService.available
++            visible: !popup.hostNetwork && (!wifiService || !wifiService.available)
+             text: wifiService ? "未检测到可用的 Wi‑Fi 接口" : "Wi‑Fi 服务不可用"
+             color: ThemeTokens.mutedText; font.pixelSize: 12; wrapMode: Text.WordWrap
+         }
+-        Text { text: "可用网络"; visible: wifiService && wifiService.available && wifiService.wifiEnabled; color: ThemeTokens.mutedText; font.pixelSize: 11 }
++        Text {
++            visible: popup.hostNetwork
++            width: parent.width; wrapMode: Text.WrapAnywhere
++            text: (popup.hostState.links || []).concat(["由 Windows 管理"]).join("\n")
++            color: ThemeTokens.mutedText; font.pixelSize: 12; lineHeight: 1.45
++        }
++        Text { text: "可用网络"; visible: !popup.hostNetwork && wifiService && wifiService.available && wifiService.wifiEnabled; color: ThemeTokens.mutedText; font.pixelSize: 11 }
+         Flickable {
+             id: networkView
+             width: parent.width
+             height: visible ? Math.min(networkColumn.implicitHeight, 292) : 0
+-            visible: wifiService && wifiService.available && wifiService.wifiEnabled
++            visible: !popup.hostNetwork && wifiService && wifiService.available && wifiService.wifiEnabled
+             clip: true
+             contentWidth: width
+             contentHeight: networkColumn.implicitHeight
+@@ -216,9 +227,9 @@
+             width: parent.width; height: 30
+             activeFocusOnTab: true
+             Accessible.role: Accessible.Button
+-            Accessible.name: "Wi‑Fi 设置"
+-            Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; visible: wifiService && wifiService.busy; text: "正在更新…"; color: ThemeTokens.mutedText; font.pixelSize: 11 }
+-            Text { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: "Wi‑Fi 设置…"; color: ThemeTokens.accent; font.pixelSize: 13 }
++            Accessible.name: popup.hostNetwork ? "网络设置" : "Wi‑Fi 设置"
++            Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; visible: !popup.hostNetwork && wifiService && wifiService.busy; text: "正在更新…"; color: ThemeTokens.mutedText; font.pixelSize: 11 }
++            Text { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: popup.hostNetwork ? "网络设置…" : "Wi‑Fi 设置…"; color: ThemeTokens.accent; font.pixelSize: 13 }
+             TapHandler {
+                 acceptedButtons: Qt.LeftButton
+                 onTapped: function(eventPoint, button) {
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -1305,7 +1305,7 @@
+             if (root.waylandMode && wifiStatusPopup.visible) root.updateWaylandPanel()
+         })
+         onCloseRequested: root.closeRightPopup()
+-        onSettingsRequested: root.openSettingsRoute("Wi‑Fi")
++        onSettingsRequested: root.openSettingsRoute(wifiStatusPopup.hostNetwork ? "网络" : "Wi‑Fi")
+     }
+     BatteryStatusPopup {
+         id: batteryStatusPopup
+@@ -2017,7 +2017,7 @@
+ 
+     Component.onCompleted: {
+         root.updateWidgetSamplerVisibility()
+-        if (typeof wifiService !== "undefined" && wifiService && !wifiService.busy) wifiService.refresh()
++        if (!wifiStatusPopup.hostNetwork && typeof wifiService !== "undefined" && wifiService && !wifiService.busy) wifiService.refresh()
+         if (waylandMode) Qt.callLater(configureWaylandSurfaces)
+         if (typeof hostDockPreviewValues !== "undefined" && Object.keys(hostDockPreviewValues).length > 0) dockPreviewState.values = hostDockPreviewValues
+         serviceSnapshotTimer.start()
+--- a/linux-desktop/qml/MacosDesktop/SettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+@@ -23,13 +23,14 @@
+     property string route: "desktop-dock"
+     property var dockPreviewState: null
+     property bool hostPresented: true
+-    property bool wifiRoute: pane.title === "Wi‑Fi"
++    readonly property bool hostNetwork: typeof planuxWslNetwork !== "undefined" && !!planuxWslNetwork
++    property bool wifiRoute: pane.title === "Wi‑Fi" && !pane.hostNetwork
+     property bool appearanceRoute: pane.title === "外观"
+     property bool bluetoothRoute: pane.title === "蓝牙"
+     property bool soundRoute: pane.title === "声音"
+     property bool displayRoute: pane.title === "显示器"
+     property bool powerRoute: pane.title === "电源"
+-    property bool networkRoute: pane.title === "网络"
++    property bool networkRoute: pane.title === "网络" || (pane.hostNetwork && pane.title === "Wi‑Fi")
+     property bool generalRoute: pane.title === "通用" || pane.title === "共享"
+     readonly property string generalSubpage: pane.title === "共享" ? "sharing"
+         : (pane.route.indexOf("general/") === 0 ? pane.route.substring(8) : "")
+--- a/linux-desktop/qml/MacosDesktop/NetworkSettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/NetworkSettingsPane.qml
+@@ -5,7 +5,15 @@
+ Item {
+     id: networkPane
+     objectName: "networkSettingsPane"
+-    property var serviceState: ({})
++    readonly property bool hostNetwork: typeof planuxWslNetwork !== "undefined" && !!planuxWslNetwork
++    readonly property var serviceState: hostNetwork ? planuxWslNetwork.state : networkReader.state
++    function dataSize(bytes) {
++        if (bytes < 0) return "—"
++        const units = ["B", "KB", "MB", "GB", "TB"]
++        var n = 0
++        while (bytes >= 1024 && n < units.length - 1) { bytes /= 1024; ++n }
++        return bytes.toFixed(n > 0 ? 1 : 0) + " " + units[n]
++    }
+     property var interfaces: serviceState.interfaces || []
+     readonly property color groupColor: ThemeTokens.isDark ? "#303031" : "#f7f7f7"
+     // Preserve raw adapter state; omit loopback, bridge and container links.
+@@ -22,8 +30,8 @@
+         return result
+     }
+     function wireless(row) { return row.type === "wifi" || row.type === "wireless" }
+-    SettingsServiceState { id: networkReader; service: "network"; onStateChanged: networkPane.serviceState = state }
+-    function refresh() { return networkReader.refresh() }
++    SettingsServiceState { id: networkReader; service: "network"; active: !networkPane.hostNetwork }
++    function refresh() { return hostNetwork ? planuxWslNetwork.refresh() : networkReader.refresh() }
+     Rectangle { anchors.fill: parent; color: ThemeTokens.windowBackground }
+     Flickable {
+         id: scroll
+@@ -33,7 +41,7 @@
+         clip: true; contentWidth: width; contentHeight: contentColumn.implicitHeight + 24; boundsBehavior: Flickable.StopAtBounds
+         Column {
+             id: contentColumn; width: scroll.width; spacing: SettingsLayout.sectionSpacing
+-            SettingsPageHeader { width: parent.width; title: "网络"; subtitle: "管理网络连接和服务。"; asset: "settings/native-suite/network.png" }
++            SettingsPageHeader { width: parent.width; title: "网络"; subtitle: networkPane.hostNetwork ? "WSL 网络由 Windows 管理" : "管理网络连接和服务。"; asset: "settings/native-suite/network.png" }
+             Rectangle {
+                 width: parent.width; height: Math.max(74, serviceRows.implicitHeight); radius: 12; color: networkPane.groupColor
+                 Column {
+@@ -41,12 +49,17 @@
+                     Repeater {
+                         model: networkPane.visibleInterfaces()
+                         delegate: Item {
+-                            width: serviceRows.width; height: 66
++                            width: serviceRows.width; height: networkPane.hostNetwork ? 82 : 66
+                             SettingsNativeIcon { x: 12; anchors.verticalCenter: parent.verticalCenter; width: 32; height: 32; asset: networkPane.wireless(modelData) ? "settings/native-suite/wifi.png" : "settings/native-suite/network.png" }
+                             Column {
+                                 anchors.left: parent.left; anchors.leftMargin: 54; anchors.right: statusText.left; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter; spacing: 4
+                                 Text { width: parent.width; text: modelData.connection || modelData.device || "网络服务"; color: ThemeTokens.textStrong; font.pixelSize: 13; elide: Text.ElideRight }
+-                                Text { text: networkPane.wireless(modelData) ? "Wi‑Fi" : ((modelData.type === "ethernet" || modelData.type === "wired") ? "以太网" : (modelData.device || "网络连接")); color: ThemeTokens.mutedText; font.pixelSize: 11 }
++                                Text {
++                                    visible: networkPane.hostNetwork
++                                    width: parent.width; elide: Text.ElideMiddle
++                                    text: "IP 地址  " + (modelData.address || "—"); color: ThemeTokens.mutedText; font.pixelSize: 12
++                                }
++                                Text { text: networkPane.hostNetwork ? "已接收 " + networkPane.dataSize(modelData.rxBytes) + "    已发送 " + networkPane.dataSize(modelData.txBytes) : networkPane.wireless(modelData) ? "Wi‑Fi" : ((modelData.type === "ethernet" || modelData.type === "wired") ? "以太网" : (modelData.device || "网络连接")); color: ThemeTokens.mutedText; font.pixelSize: 11 }
+                             }
+                             Row {
+                                 id: statusText; anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter; spacing: 5
+@@ -58,15 +71,15 @@
+                     }
+                     Item {
+                         width: parent.width; height: 74; visible: networkPane.visibleInterfaces().length === 0
+-                        Text { anchors.fill: parent; anchors.margins: 16; verticalAlignment: Text.AlignVCenter; text: "没有可用的网络服务"; color: ThemeTokens.mutedText; font.pixelSize: 13; wrapMode: Text.WordWrap }
++                        Text { anchors.fill: parent; anchors.margins: 16; verticalAlignment: Text.AlignVCenter; text: networkPane.hostNetwork ? (networkPane.serviceState.loaded ? "WSL 网络未连接" : "正在检查网络…") : "没有可用的网络服务"; color: ThemeTokens.mutedText; font.pixelSize: 13; wrapMode: Text.WordWrap }
+                     }
+                 }
+             }
+-            SettingsSection { width: parent.width; title: "其他服务"; rows: [
++            SettingsSection { visible: !networkPane.hostNetwork; width: parent.width; title: "其他服务"; rows: [
+                 {label: "VPN", detail: "在侧栏 VPN 管理已有连接；添加配置暂不可用", asset: "settings/native-suite/vpn.png", enabled: false},
+                 {label: "防火墙", detail: "此选项暂不可用", asset: "settings/native-suite/privacy.png", enabled: false}
+             ] }
+-            Text { width: parent.width; text: "若要选择无线网络或更改连接，请前往 Wi‑Fi。"; color: ThemeTokens.mutedText; font.pixelSize: 11; wrapMode: Text.WordWrap }
++            Text { visible: !networkPane.hostNetwork; width: parent.width; text: "若要选择无线网络或更改连接，请前往 Wi‑Fi。"; color: ThemeTokens.mutedText; font.pixelSize: 11; wrapMode: Text.WordWrap }
+             Text { width: parent.width; visible: !!networkPane.serviceState.errorText; text: networkPane.serviceState.errorText || ""; color: ThemeTokens.errorText; font.pixelSize: 11; wrapMode: Text.WordWrap }
+         }
+     }
+--- a/linux-desktop/qml/MacosDesktop/WifiModule.qml
++++ b/linux-desktop/qml/MacosDesktop/WifiModule.qml
+@@ -10,7 +10,8 @@
+     property bool unavailable: false
+     property Item backdropItem: null
+     property string backdropMappingRevision: ""
+-    property bool active: !unavailable
++    readonly property bool hostNetwork: typeof planuxWslNetwork !== "undefined" && !!planuxWslNetwork
++    property bool active: hostNetwork ? Number(planuxWslNetwork.state.connectedCount || 0) > 0 : !unavailable
+     signal activated()
+     function directGlyph(key) {
+         var url = assetProvider[key]
+@@ -51,7 +52,7 @@
+         spacing: 1
+         Text {
+             width: parent.width
+-            text: wifi.title
++            text: wifi.hostNetwork ? "WSL 网络" : wifi.title
+             color: wifi.active ? "#f4f7fb" : "#c2c8d2"
+             font.pixelSize: 14
+             font.bold: true
+@@ -59,7 +60,7 @@
+         }
+         Text {
+             width: parent.width
+-            text: wifi.unavailable ? "不可用" : (wifi.active ? wifi.value : "已关闭")
++            text: wifi.hostNetwork ? (planuxWslNetwork.state.value || "正在检查…") : wifi.unavailable ? "不可用" : (wifi.active ? wifi.value : "已关闭")
+             color: wifi.unavailable ? "#8f9aad" : "#d0d8e6"
+             font.pixelSize: 12
+             elide: Text.ElideRight
+@@ -75,7 +76,7 @@
+         visible: wifi.active && !wifi.unavailable
+     }
+     MouseArea {
+-        enabled: !wifi.unavailable
++        enabled: !wifi.hostNetwork && !wifi.unavailable
+         anchors.fill: parent
+         onClicked: { wifi.active = !wifi.active; wifi.activated() }
+     }

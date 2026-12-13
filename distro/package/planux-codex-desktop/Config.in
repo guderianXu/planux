@@ -1,0 +1,9 @@
+config BR2_PACKAGE_PLANUX_CODEX_DESKTOP
+	bool "Planux Codex desktop client"
+	depends on BR2_PACKAGE_PLANUX_CODEX && BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW
+	depends on BR2_PACKAGE_QT6BASE_NETWORK
+	select BR2_PACKAGE_QT6SVG
+	select BR2_PACKAGE_PYTHON3_SSL
+	help
+	  Native Qt Quick client for the packaged Codex app-server, with
+	  optional Plaos desktop control through a local MCP server.

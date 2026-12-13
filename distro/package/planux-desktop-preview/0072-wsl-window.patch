@@ -1,0 +1,90 @@
+Subject: [PATCH] Keep nested WSLg desktop moves and interactive resizes responsive
+
+--- a/linux-desktop/compositor/compositor_application.cpp
++++ b/linux-desktop/compositor/compositor_application.cpp
+@@ -390,6 +390,14 @@
+         height = screenGeometry.height();
+     } else if (!parseDimension(parser.value(QStringLiteral("width")), "width", &width)
+                || !parseDimension(parser.value(QStringLiteral("height")), "height", &height)) return 2;
++    if (!standaloneRequested && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")
++            && QGuiApplication::primaryScreen()) {
++        const QSize available = QGuiApplication::primaryScreen()->availableGeometry().size();
++        if (!parser.isSet(QStringLiteral("width")))
++            width = qBound(320, available.width() - 80, width);
++        if (!parser.isSet(QStringLiteral("height")))
++            height = qBound(320, available.height() - 144, height);
++    }
+     bool delayOk = false;
+     const int captureDelay = parser.value(QStringLiteral("capture-delay-ms")).toInt(&delayOk);
+     if (!delayOk || captureDelay < 0 || captureDelay > 60000) {
+--- a/linux-desktop/compositor/compositor_scene.h
++++ b/linux-desktop/compositor/compositor_scene.h
+@@ -72,6 +72,7 @@
+     CompositorVulkanRenderer *m_vulkanRenderer = nullptr;
+     ScreenshotSelectionOverlay *m_screenshotOverlay = nullptr;
+     qreal m_pointerY = -1;
++    bool m_wslWindow = false;
+     bool m_shutdown = false;
+     bool m_valid = false;
+     QString m_errorString;
+--- a/linux-desktop/compositor/compositor_scene.cpp
++++ b/linux-desktop/compositor/compositor_scene.cpp
+@@ -86,7 +86,10 @@
+         m_window->setColor(QColor(QStringLiteral("#10151f")));
+         m_window->resize(sceneSize);
+     }
+-    m_window->setTitle(QStringLiteral("macos-desktop-compositor"));
++    m_wslWindow = !vulkanMode && QGuiApplication::platformName() == QStringLiteral("wayland")
++            && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl");
++    m_window->setTitle(m_wslWindow ? QStringLiteral("Planux · Plaos")
++                                   : QStringLiteral("macos-desktop-compositor"));
+ 
+     m_output = new QWaylandQuickOutput(compositor, m_window);
+     m_output->setManufacturer(QStringLiteral("MacOSDesktopResearch"));
+@@ -95,8 +98,22 @@
+     m_output->setSizeFollowsWindow(false);
+     m_output->setAvailableGeometry(QRect(QPoint(0, 0), m_window->size()));
+     synchronizeOutput();
+-    connect(m_window, &QWindow::widthChanged, this, &CompositorScene::synchronizeOutput);
+-    connect(m_window, &QWindow::heightChanged, this, &CompositorScene::synchronizeOutput);
++    if (m_wslWindow) {
++        // Keep the host frame responsive while the nested desktop reallocates
++        // its software buffers. Always publish the most recent size.
++        auto *resizeTimer = new QTimer(this);
++        resizeTimer->setSingleShot(true);
++        resizeTimer->setInterval(40);
++        connect(resizeTimer, &QTimer::timeout, this, &CompositorScene::synchronizeOutput);
++        const auto schedule = [resizeTimer] {
++            if (!resizeTimer->isActive()) resizeTimer->start();
++        };
++        connect(m_window, &QWindow::widthChanged, this, schedule);
++        connect(m_window, &QWindow::heightChanged, this, schedule);
++    } else {
++        connect(m_window, &QWindow::widthChanged, this, &CompositorScene::synchronizeOutput);
++        connect(m_window, &QWindow::heightChanged, this, &CompositorScene::synchronizeOutput);
++    }
+     connect(m_window, &QWindow::screenChanged, this, &CompositorScene::observeScreen);
+     observeScreen(m_window->screen());
+     if (m_vulkanRenderer) {
+@@ -208,6 +225,21 @@
+         synchronizeOutput();
+     }
+     if (event->type() == QEvent::DevicePixelRatioChange) synchronizeOutput();
++    // Use the host shell's interactive move/resize protocol even if the
++    // decoration is just outside the Windows work area.
++    if (m_wslWindow && watched == m_window && event->type() == QEvent::MouseButtonPress
++            && !m_shutdown && !m_securityIsolated && m_window->windowState() == Qt::WindowNoState) {
++        auto *mouse = static_cast<QMouseEvent *>(event);
++        if (mouse->modifiers() == (Qt::ControlModifier | Qt::AltModifier)) {
++            if (mouse->button() == Qt::LeftButton && m_window->startSystemMove()) return true;
++            if (mouse->button() == Qt::RightButton) {
++                const auto pos = mouse->position();
++                const auto edges = (pos.x() < m_window->width() / 2 ? Qt::LeftEdge : Qt::RightEdge)
++                                 | (pos.y() < m_window->height() / 2 ? Qt::TopEdge : Qt::BottomEdge);
++                if (m_window->startSystemResize(edges)) return true;
++            }
++        }
++    }
+     // Observe the position before Qt Quick routes hover to the topmost item.
+     // Both the fullscreen title bar and the Shell can then reveal at the edge.
+     qreal y;

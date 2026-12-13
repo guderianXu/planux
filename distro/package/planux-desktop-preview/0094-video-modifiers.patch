@@ -1,0 +1,1154 @@
+Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
+
+--- a/linux-desktop/rendering/vulkan_output_contract.h
++++ b/linux-desktop/rendering/vulkan_output_contract.h
+@@ -84,6 +84,14 @@
+     uint64_t modifier = 0;
+ };
+ 
++// Non-linear memory planes in the exact DRM order, excluding plane 0
++// (MacosDirectBuffer). Physical metadata planes are not color channels.
++struct MacosVideoLayout {
++    uint32_t count = 2;
++    MacosChromaPlane planes[3]{};
++};
++using MacosVideoModifierSink = void (*)(void *, uint32_t, uint64_t);
++
+ struct MacosVulkanOutputV1 {
+     uint32_t abi_version = MACOS_VULKAN_OUTPUT_ABI_VERSION;
+     uint32_t struct_size = sizeof(MacosVulkanOutputV1);
+@@ -135,6 +143,10 @@
+     bool (*present_overlay)(void *, uint64_t, uint64_t, const MacosDirectBuffer *, int32_t x, int32_t y) = nullptr;
+     bool (*present_yuv)(void *, uint64_t, uint64_t, const MacosDirectBuffer *,
+                         const MacosChromaPlane *, int32_t x, int32_t y) = nullptr;
++    // Optional tail. Query while outputs are idle. No callbacks are retained.
++    void (*video_modifiers)(void *, MacosVideoModifierSink, void *) = nullptr;
++    bool (*present_modified)(void *, uint64_t, uint64_t, const MacosDirectBuffer *,
++                             const MacosVideoLayout *, int32_t, int32_t) = nullptr;
+ };
+ #else
+ typedef struct MacosVulkanOutputV1 MacosVulkanOutputV1;
+--- a/linux-desktop/rendering/video_dmabuf.h
++++ b/linux-desktop/rendering/video_dmabuf.h
+@@ -23,16 +23,67 @@
+     return a.st_dev != b.st_dev || a.st_ino != b.st_ino || endY <= uv.offset || endUV <= y.offset;
+ }
+ 
++// The format table itself is immutable. Update tranche membership on
++// modesets without breaking older clients that still hold exported buffers.
++struct Preference {
++    bool scanout = false, offered = true, wasOffered = true;
++    bool update(uint64_t modifier, bool matched, bool prefer) {
++        const bool next = modifier == DRM_FORMAT_MOD_LINEAR || matched;
++        const bool direct = prefer && matched;
++        const bool changed = offered != next || scanout != direct;
++        offered = next;
++        wasOffered |= next;
++        scanout = direct;
++        return changed;
++    }
++};
++
++// A non-disjoint Vulkan import binds one complete allocation. Non-linear
++// pitches describe tiles or metadata, so linear pitch*height is not a bound.
++// The Vulkan driver validates the exact layout, then KMS tests the framebuffer.
++inline bool validModified(const MacosDirectBuffer &y, const MacosVideoLayout &layout)
++{
++    if (!yuv(y.fourcc) || !y.width || !y.height || ((y.width | y.height) & 1)
++        || y.width > 16384 || y.height > 16384 || uint64_t(y.width)*y.height > 67108864
++        || !y.stride || !y.modifier || y.modifier == DRM_FORMAT_MOD_INVALID
++        || layout.count < 2 || layout.count > 4) return false;
++    struct stat src{};
++    if (fstat(y.fd,&src) || src.st_size <= 0 || uint64_t(y.offset) >= uint64_t(src.st_size)) return false;
++    uint32_t offsets[4]{y.offset};
++    for (unsigned i=1; i<layout.count; ++i) {
++        const auto &plane=layout.planes[i-1];
++        struct stat st{};
++        if (plane.modifier != y.modifier || !plane.stride || fstat(plane.fd,&st)
++            || src.st_dev != st.st_dev || src.st_ino != st.st_ino || src.st_size != st.st_size
++            || uint64_t(plane.offset) >= uint64_t(st.st_size)) return false;
++        for (unsigned j=0; j<i; ++j) if (offsets[j]==plane.offset) return false;
++        offsets[i]=plane.offset;
++    }
++    return true;
++}
++
+ // PRIME returns a per-file GEM handle. Duplicated plane fds may therefore
+ // yield just one handle. Never close a handle belonging to a scanout pool.
+ template<class Import, class Reserved, class Add, class Close>
+ uint32_t framebuffer(const MacosDirectBuffer &y, const MacosChromaPlane *uv,
+-                     Import import, Reserved reserved, Add add, Close close)
++                     Import import, Reserved reserved, Add add, Close close,
++                     const MacosVideoLayout *layout = nullptr)
+ {
+     uint32_t handles[4]{}, strides[4]{y.stride}, offsets[4]{y.offset};
+     uint64_t modifiers[4]{y.modifier};
+     if (!import(y.fd, handles) || reserved(handles[0])) return 0;
+-    if (uv) {
++    if (layout) {
++        // validModified proved every plane uses this single DMA-BUF.
++        // Import and close its GEM handle exactly once.
++        if (layout->count < 2 || layout->count > 4) { close(handles[0]); return 0; }
++        for (unsigned i=1; i<layout->count; ++i) {
++            const auto &plane = layout->planes[i-1];
++            handles[i] = handles[0];
++            strides[i] = plane.stride;
++            offsets[i] = plane.offset;
++            modifiers[i] = plane.modifier;
++        }
++    } else if (uv) {
+         if (!import(uv->fd, handles+1) || reserved(handles[1])) {
+             close(handles[0]);
+             return 0;
+@@ -42,7 +93,7 @@
+         modifiers[1] = uv->modifier;
+     }
+     const auto fb = add(handles, strides, offsets, modifiers);
+-    if (uv && handles[1] != handles[0]) close(handles[1]);
++    if (!layout && uv && handles[1] != handles[0]) close(handles[1]);
+     close(handles[0]);
+     return fb;
+ }
+--- a/linux-desktop/native-session/overlay_plane.h
++++ b/linux-desktop/native-session/overlay_plane.h
+@@ -14,7 +14,48 @@
+ namespace VideoPlane {
+ struct Property { uint32_t id = 0; uint64_t value = 0; };
+ enum Key { Type, Z, Alpha, Rotation, FB, Crtc, X, Y, W, H, SrcX, SrcY, SrcW, SrcH, Count };
++using Pair = std::pair<uint32_t,uint64_t>;
++// IN_FORMATS has byte offsets and 64-bit masks relative to each record's
++// format offset. Parse unaligned tables without reading beyond the blob.
++inline std::vector<Pair> decodeFormats(const void *data, size_t size)
++{
++    drm_format_modifier_blob header{};
++    if (!data || size < sizeof(header)) return {};
++    std::memcpy(&header,data,sizeof(header));
++    const auto fits = [&](uint32_t offset, uint32_t count, size_t stride) {
++        return offset >= sizeof(header) && offset <= size && count <= (size-offset)/stride;
++    };
++    if (header.version != FORMAT_BLOB_CURRENT || header.flags ||
++        !fits(header.formats_offset,header.count_formats,sizeof(uint32_t)) ||
++        !fits(header.modifiers_offset,header.count_modifiers,sizeof(drm_format_modifier))) return {};
++    const auto *bytes = static_cast<const unsigned char *>(data);
++    std::vector<Pair> pairs;
++    for (uint32_t i=0; i<header.count_modifiers; ++i) {
++        drm_format_modifier entry{};
++        std::memcpy(&entry,bytes+header.modifiers_offset+sizeof(entry)*i,sizeof(entry));
++        if (entry.modifier == DRM_FORMAT_MOD_INVALID) continue;
++        for (unsigned bit=0; bit<64; ++bit) {
++            if (!(entry.formats & (uint64_t(1)<<bit))) continue;
++            const uint64_t index = uint64_t(entry.offset)+bit;
++            if (index >= header.count_formats) return {};
++            uint32_t format;
++            std::memcpy(&format,bytes+header.formats_offset+sizeof(format)*index,sizeof(format));
++            if (format == DRM_FORMAT_NV12 || format == DRM_FORMAT_P010)
++                pairs.emplace_back(format,entry.modifier);
++        }
++    }
++    return pairs;
++}
+ struct Plane {
++    bool explicitFormats = false;
++    std::vector<Pair> pairs;
++    bool accepts(uint32_t format, uint64_t modifier) const {
++        if (format == DRM_FORMAT_XRGB8888) return rgb;
++        if (!bt709 || !limited || !((format == DRM_FORMAT_NV12 && nv12)
++                               || (format == DRM_FORMAT_P010 && p010))) return false;
++        if (!explicitFormats) return modifier == DRM_FORMAT_MOD_LINEAR;
++        return std::find(pairs.begin(),pairs.end(),Pair{format,modifier}) != pairs.end();
++    }
+     uint32_t id = 0;
+     bool rgb = false, nv12 = false, p010 = false;
+     Property encoding, range;
+@@ -27,11 +68,12 @@
+     uint32_t primary = 0, primaryFB = 0;
+     QRect rect;
+     uint32_t format = DRM_FORMAT_XRGB8888;
++    uint64_t modifier = DRM_FORMAT_MOD_LINEAR;
+     explicit operator bool() const { return overlay.id != 0; }
+ };
+ 
+ inline Binding choose(const std::vector<Plane> &planes, uint32_t crtc, uint32_t front,
+-                      uint32_t format = DRM_FORMAT_XRGB8888)
++                      uint32_t format = DRM_FORMAT_XRGB8888, uint64_t modifier = DRM_FORMAT_MOD_LINEAR)
+ {
+     const Plane *base = nullptr;
+     uint64_t cursor = UINT64_MAX;
+@@ -48,15 +90,13 @@
+     }
+     if (!base || cursor == UINT64_MAX) return {};
+     for (const auto &p : planes) {
+-        const bool supported = format == DRM_FORMAT_XRGB8888 ? p.rgb :
+-            p.bt709 && p.limited && ((format == DRM_FORMAT_NV12 && p.nv12)
+-                                 || (format == DRM_FORMAT_P010 && p.p010));
++        const bool supported = p.accepts(format,modifier);
+         if (p[Type].value != DRM_PLANE_TYPE_OVERLAY || !supported || p[Crtc].value || p[FB].value
+             || !p[Z].id || p[Z].value <= (*base)[Z].value || p[Z].value >= cursor
+             || (p[Alpha].id && p[Alpha].value != 0xffff)
+             || (p[Rotation].id && p[Rotation].value != DRM_MODE_ROTATE_0)) continue;
+         if (std::all_of(p.properties.begin()+FB, p.properties.end(), [](auto prop) { return prop.id; }))
+-            return {p, base->id, (*base)[FB].id, {}, format};
++            return {p, base->id, (*base)[FB].id, {}, format, modifier};
+     }
+     return {};
+ }
+@@ -76,7 +116,7 @@
+     return false;
+ }
+ 
+-inline Binding discover(int fd, int pipe, uint32_t crtc, uint32_t front, uint32_t format)
++inline std::vector<Plane> inspect(int fd, int pipe)
+ {
+     if (pipe < 0 || pipe >= 32 || drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1)) return {};
+     std::unique_ptr<drmModePlaneRes, decltype(&drmModeFreePlaneResources)> list(
+@@ -104,6 +144,12 @@
+             std::unique_ptr<drmModePropertyRes, decltype(&drmModeFreeProperty)> prop(
+                 drmModeGetProperty(fd, props->props[j]), drmModeFreeProperty);
+             if (!prop) return {};
++            if (!std::strcmp(prop->name, "IN_FORMATS") && (p.nv12 || p.p010)) {
++                p.explicitFormats = true;
++                std::unique_ptr<drmModePropertyBlobRes, decltype(&drmModeFreePropertyBlob)> blob(
++                    drmModeGetPropertyBlob(fd, props->prop_values[j]), drmModeFreePropertyBlob);
++                if (blob) p.pairs = decodeFormats(blob->data,blob->length);
++            }
+             if (!std::strcmp(prop->name, "COLOR_ENCODING"))
+                 p.bt709 = colorProperty(*prop, props->prop_values[j], "ITU-R BT.709 YCbCr", p.encoding);
+             if (!std::strcmp(prop->name, "COLOR_RANGE"))
+@@ -114,7 +160,13 @@
+         }
+         planes.push_back(p);
+     }
+-    return choose(planes, crtc, front, format);
++    return planes;
++}
++
++inline Binding discover(int fd, int pipe, uint32_t crtc, uint32_t front, uint32_t format,
++                        uint64_t modifier = DRM_FORMAT_MOD_LINEAR)
++{
++    return choose(inspect(fd,pipe), crtc, front, format, modifier);
+ }
+ 
+ // Source coordinates are 16.16. A return to composition must replace the
+--- a/linux-desktop/native-session/drm_output.h
++++ b/linux-desktop/native-session/drm_output.h
+@@ -126,7 +126,9 @@
+     DrmOutput *outputAt(int index) { return index == 0 ? this : m_peers.value(index - 1, nullptr); }
+     QSize modeSize() const { return QSize(m_mode.hdisplay, m_mode.vdisplay); }
+     bool supportsLocalModifier(uint32_t format, uint64_t modifier) const;
+-    bool queueVideoOverlay(int index, uint32_t primary, uint32_t video, QRect local, quint64 token, uint32_t format = DRM_FORMAT_XRGB8888);
++    bool queueVideoOverlay(int index, uint32_t primary, uint32_t video, QRect local, quint64 token, uint32_t format = DRM_FORMAT_XRGB8888,
++                           uint64_t modifier = DRM_FORMAT_MOD_LINEAR);
++    void videoModifiers(MacosVideoModifierSink sink, void *context);
+     bool queueLocalFramebuffer(int index, uint32_t fb, quint64 token, QString *error);
+     void setLocalRendering(bool local) { m_localRendering = local; }
+     bool supportsFormatModifier(uint32_t format, uint64_t modifier) const;
+--- a/linux-desktop/native-session/drm_output.cpp
++++ b/linux-desktop/native-session/drm_output.cpp
+@@ -835,7 +835,28 @@
+     return true;
+ }
+ 
+-bool DrmOutput::queueVideoOverlay(int index, uint32_t primary, uint32_t video, QRect local, quint64 token, uint32_t format)
++// A preference, not a promise of scanout. Re-check the exact destination
++// and plane at admission, including after hotplug and resume.
++void DrmOutput::videoModifiers(MacosVideoModifierSink sink, void *context)
++{
++    if (!sink || m_paused || m_changing || m_scanoutSealed) return;
++    std::vector<VideoPlane::Pair> seen;
++    for (auto *head : m_peers) {
++        if (!onRenderCard(head) || !head->hasCurrentDevice() || head->m_eventFd < 0) continue;
++        for (const auto &plane : VideoPlane::inspect(head->m_eventFd,head->m_route.pipe.index)) {
++            if (plane[VideoPlane::Type].value != DRM_PLANE_TYPE_OVERLAY) continue;
++            for (const auto &pair : plane.pairs) {
++                if (!plane.accepts(pair.first,pair.second)
++                    || std::find(seen.begin(),seen.end(),pair) != seen.end()) continue;
++                seen.push_back(pair);
++                sink(context,pair.first,pair.second);
++            }
++        }
++    }
++}
++
++bool DrmOutput::queueVideoOverlay(int index, uint32_t primary, uint32_t video, QRect local,
++                                  quint64 token, uint32_t format, uint64_t modifier)
+ {
+     auto *head = outputAt(index);
+     if (!m_localRendering || index <= 0 || !head || !primary || !video || !token
+@@ -848,17 +869,21 @@
+     auto plane = head->m_overlay;
+     const bool initial = !plane;
+     if (initial) {
+-        plane = VideoPlane::discover(fd, head->m_route.pipe.index, head->m_crtc, primary, format);
++        plane = VideoPlane::discover(fd, head->m_route.pipe.index, head->m_crtc, primary, format, modifier);
+         if (!plane) return false;
+         for (auto *other : m_peers)
+             if (other != head && onRenderCard(other) && other->m_overlay.overlay.id == plane.overlay.id)
+                 return false;
+         plane.rect = local;
+     }
+-    // A fourcc change requires rediscovery and a fresh TEST_ONLY.
+     if (plane.rect != local || plane.format != format) return false;
++    // Stream pools can alternate between modifiers. Keep the desktop and
++    // lease untouched until a new TEST_ONLY and real commit both succeed.
++    const bool changed = plane.modifier != modifier;
++    if (changed && !plane.overlay.accepts(format,modifier)) return false;
++    plane.modifier = modifier;
+     const auto cookie = flipCookies.allocate();
+-    if (!cookie || !VideoPlane::commit(fd, plane, head->m_crtc, video, 0, cookie, initial)) return false;
++    if (!cookie || !VideoPlane::commit(fd, plane, head->m_crtc, video, 0, cookie, initial || changed)) return false;
+     head->m_overlay = plane;
+     head->m_submitted = primary; // the primary pool image must stay pinned
+     m_pendingHeads.insert(cookie, fd);
+--- a/linux-desktop/native-session/vulkan_output_platform.cpp
++++ b/linux-desktop/native-session/vulkan_output_platform.cpp
+@@ -109,6 +109,11 @@
+         destroyOwnershipPool();
+     }
+ 
++    void videoModifiers(MacosVideoModifierSink sink, void *context) {
++        if (m_localCount < 2) return;
++        if (auto *group = m_integration ? m_integration->scanoutGroup() : nullptr)
++            group->videoModifiers(sink,context);
++    }
+     bool selectOutputs(uint32_t count)
+     {
+         auto *group = m_integration ? m_integration->scanoutGroup() : nullptr;
+@@ -288,7 +293,7 @@
+ 
+     template<class Import, class Flip>
+     bool submitDirect(uint64_t token, uint64_t generation, const MacosDirectBuffer &buffer,
+-                      Import import, Flip flip, QRect overlay = {}, const MacosChromaPlane *uv = nullptr)
++                      Import import, Flip flip, QRect overlay = {}, const MacosChromaPlane *uv = nullptr, const MacosVideoLayout *layout = nullptr)
+     {
+         if (!token || uint32_t(token >> 56) != m_slot || m_pendingToken || m_kmsQueuedToken || !m_configured
+             || m_paused || m_detaching || m_deviceRevoked || m_scanoutFrozen
+@@ -297,7 +302,9 @@
+         if (!slot || !slot->acquired || slot->pending || slot->front
+             || slot->publicFrame.generation != generation
+             || buffer.modifier == DRM_FORMAT_MOD_INVALID || !buffer.width || !buffer.height) return false;
+-        if (uv) {
++        if (layout) {
++            if (uv || overlay.isNull() || !VideoDmaBuf::validModified(buffer,*layout)) return false;
++        } else if (uv) {
+             if (overlay.isNull() || !VideoDmaBuf::valid(buffer, *uv)) return false;
+         } else if (buffer.fourcc != DRM_FORMAT_XRGB8888 || buffer.stride < uint64_t(buffer.width)*4)
+             return false;
+@@ -319,7 +326,7 @@
+     }
+ 
+     bool presentDirect(VulkanOutputAllocator &root, uint64_t token, uint64_t generation,
+-                       const MacosDirectBuffer *buffer, QRect overlay = {}, const MacosChromaPlane *uv = nullptr)
++                       const MacosDirectBuffer *buffer, QRect overlay = {}, const MacosChromaPlane *uv = nullptr, const MacosVideoLayout *layout = nullptr)
+     {
+         auto *group = m_integration ? m_integration->scanoutGroup() : nullptr;
+         auto *output = m_slot ? m_localHead : group;
+@@ -356,15 +363,15 @@
+                     return drmModeAddFB2WithModifiers(fd, b.width, b.height, b.fourcc,
+                         handles, strides, offsets, modifiers, &fb, DRM_MODE_FB_MODIFIERS) ? 0u : fb;
+                 },
+-                [fd](uint32_t handle) { drmCloseBufferHandle(fd, handle); });
+-        }, [this, group, overlay, index=int(m_slot)-1, format=buffer->fourcc](uint32_t fb, uint64_t id) {
++                [fd](uint32_t handle) { drmCloseBufferHandle(fd, handle); }, layout);
++        }, [this, group, overlay, index=int(m_slot)-1, format=buffer->fourcc, modifier=buffer->modifier](uint32_t fb, uint64_t id) {
+             if (!overlay.isNull())
+-                return group->queueVideoOverlay(index, m_previousFront->fb, fb, overlay, id, format);
++                return group->queueVideoOverlay(index, m_previousFront->fb, fb, overlay, id, format, modifier);
+             // Unsupported client layouts are ordinary fallback, not a GPU
+             // failure. Do not enter the normal present recovery path here.
+             return index >= 0 ? group->queueLocalFramebuffer(index, fb, id, nullptr)
+                               : group->queueExternalFramebuffer(fb, id);
+-        }, overlay, uv);
++        }, overlay, uv, layout);
+     }
+ 
+     void cancel(uint64_t token)
+@@ -959,6 +966,17 @@
+       }}
+ {
+     m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, MacosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const MacosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { auto *a = f ? getAllocator(p)->owner(f->token) : nullptr; return a && a->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, MacosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
++    m_contract.video_modifiers = [](void *p, MacosVideoModifierSink sink, void *context) {
++        getAllocator(p)->videoModifiers(sink,context);
++    };
++    m_contract.present_modified = [](void *p, uint64_t token, uint64_t generation, const MacosDirectBuffer *b,
++                                      const MacosVideoLayout *layout, int32_t x, int32_t y) {
++        auto *root = getAllocator(p);
++        auto *a = root->owner(token);
++        if (!a || !b || !layout || x < 0 || y < 0 || ((x | y) & 1) || !b->width || !b->height
++            || uint64_t(x) + b->width > INT32_MAX || uint64_t(y) + b->height > INT32_MAX) return false;
++        return a->presentDirect(*root, token, generation, b, QRect(x,y,int(b->width),int(b->height)), nullptr, layout);
++    };
+     m_contract.present_yuv = [](void *p, uint64_t token, uint64_t generation, const MacosDirectBuffer *b,
+                                  const MacosChromaPlane *uv, int32_t x, int32_t y) {
+         auto *root = getAllocator(p);
+--- a/linux-desktop/native-session/vulkan_dmabuf_import.h
++++ b/linux-desktop/native-session/vulkan_dmabuf_import.h
+@@ -35,7 +35,19 @@
+     VkImageUsageFlags usage,
+     VkExtent2D extent,
+     std::vector<VulkanDmaBufModifier> *modifiers,
+-    QString *error = nullptr);
++    QString *error = nullptr, bool multiPlaneVideo = false);
++
++// Record a fallback conversion of a non-disjoint decoder image. Each color
++// plane is copied bit-for-bit to a fresh, sampleable QRhi image. Auxiliary
++// compression data stays private to the Vulkan driver.
++struct VulkanOwnershipSubmission;
++struct VideoCopy {
++    VkImage dst[2]{};
++    VkExtent2D extent{};
++};
++void recordVideoCopy(VkCommandBuffer, uint32_t family, VkImage, const VideoCopy &);
++bool beginVideoCopy(VkDevice, VkQueue, VkCommandPool, uint32_t, VkImage,
++                    const VideoCopy &, VulkanOwnershipSubmission *, QString *);
+ 
+ bool importGbmBoToVulkanImage(
+     gbm_bo *bo,
+--- a/linux-desktop/native-session/vulkan_dmabuf_import.cpp
++++ b/linux-desktop/native-session/vulkan_dmabuf_import.cpp
+@@ -75,7 +75,7 @@
+     VkImageUsageFlags usage,
+     VkExtent2D extent,
+     std::vector<VulkanDmaBufModifier> *modifiers,
+-    QString *error)
++    QString *error, bool multiPlaneVideo)
+ {
+     if (!physicalDevice || !modifiers) {
+         fail(error, QStringLiteral("missing Vulkan modifier query arguments"));
+@@ -102,7 +102,11 @@
+         candidate.modifier = item.drmFormatModifier;
+         candidate.features = item.drmFormatModifierTilingFeatures;
+         candidate.planeCount = item.drmFormatModifierPlaneCount;
+-        if (candidate.planeCount != 1 || !hasRequiredFeatures(candidate.features, usage))
++        if (multiPlaneVideo ? (candidate.planeCount < 2 || candidate.planeCount > 4
++                                || candidate.modifier == DRM_FORMAT_MOD_LINEAR
++                                || candidate.modifier == DRM_FORMAT_MOD_INVALID)
++                            : candidate.planeCount != 1) continue;
++        if (!hasRequiredFeatures(candidate.features, usage))
+             continue;
+         VkExternalImageFormatProperties externalProperties{
+             VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};
+@@ -260,12 +264,49 @@
+     return true;
+ }
+ 
++void recordVideoCopy(VkCommandBuffer cb, uint32_t family, VkImage src, const VideoCopy &copy)
++{
++    VkImageMemoryBarrier barriers[3]{};
++    for (unsigned i=0; i<3; ++i) {
++        auto &b = barriers[i];
++        b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
++        b.image = i ? copy.dst[i-1] : src;
++        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
++        b.oldLayout = i ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL;
++        b.newLayout = i ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
++        b.srcQueueFamilyIndex = i ? VK_QUEUE_FAMILY_IGNORED : VK_QUEUE_FAMILY_FOREIGN_EXT;
++        b.dstQueueFamilyIndex = i ? VK_QUEUE_FAMILY_IGNORED : family;
++        b.dstAccessMask = i ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_TRANSFER_READ_BIT;
++    }
++    vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
++                         0,0,nullptr,0,nullptr,3,barriers);
++    for (unsigned i=0; i<2; ++i) {
++        VkImageCopy region{};
++        region.srcSubresource = {i ? VK_IMAGE_ASPECT_PLANE_1_BIT : VK_IMAGE_ASPECT_PLANE_0_BIT,0,0,1};
++        region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
++        region.extent = {copy.extent.width>>i,copy.extent.height>>i,1};
++        vkCmdCopyImage(cb,src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,copy.dst[i],
++                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&region);
++    }
++    for (unsigned i=0; i<3; ++i) {
++        auto &b = barriers[i];
++        b.oldLayout = b.newLayout;
++        b.newLayout = i ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
++        std::swap(b.srcQueueFamilyIndex,b.dstQueueFamilyIndex);
++        b.srcAccessMask = b.dstAccessMask;
++        b.dstAccessMask = i ? VK_ACCESS_SHADER_READ_BIT : 0;
++    }
++    vkCmdPipelineBarrier(cb,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
++                         0,0,nullptr,0,nullptr,3,barriers);
++}
++
+ enum class OwnershipUse { Scanout, SampledClient };
+ 
+ static bool beginOwnershipBarrier(
+     OwnershipUse use, VkDevice device, VkQueue queue, VkCommandPool commandPool,
+     uint32_t queueFamily, VkImage image, VkImageLayout oldLayout,
+-    VkImageLayout newLayout, bool acquireExternal, VulkanOwnershipSubmission *submission, QString *error)
++    VkImageLayout newLayout, bool acquireExternal, VulkanOwnershipSubmission *submission, QString *error,
++    const VideoCopy *copy = nullptr)
+ {
+     if (!submission || submission->inFlight
+         || bool(submission->command) != bool(submission->fence)) {
+@@ -294,7 +335,10 @@
+     const bool client = use == OwnershipUse::SampledClient;
+     if (client) beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+     bool ok = vkBeginCommandBuffer(commandBuffer, &beginInfo) == VK_SUCCESS;
+-    if (ok) {
++    if (ok && copy) {
++        recordVideoCopy(commandBuffer,queueFamily,image,*copy);
++        ok = vkEndCommandBuffer(commandBuffer) == VK_SUCCESS;
++    } else if (ok) {
+         const auto access = client ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+         const auto stage = client ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+         const auto otherFamily = client ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_EXTERNAL;
+@@ -353,6 +397,13 @@
+                                  image, oldLayout, newLayout, acquireExternal, submission, error);
+ }
+ 
++bool beginVideoCopy(VkDevice device, VkQueue queue, VkCommandPool pool, uint32_t family, VkImage image,
++                    const VideoCopy &copy, VulkanOwnershipSubmission *submission, QString *error)
++{
++    return beginOwnershipBarrier(OwnershipUse::SampledClient, device, queue, pool, family,
++        image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, true, submission, error, &copy);
++}
++
+ bool beginVulkanClientOwnershipBarrier(
+     VkDevice device, VkQueue queue, VkCommandPool pool, uint32_t family, VkImage image,
+     bool acquire, VulkanOwnershipSubmission *submission, QString *error)
+--- a/linux-desktop/compositor/gpu_dmabuf_server.h
++++ b/linux-desktop/compositor/gpu_dmabuf_server.h
+@@ -10,6 +10,8 @@
+ class QWaylandBufferRef;
+ struct MacosDirectBuffer;
+ struct MacosChromaPlane;
++struct MacosVideoLayout;
++struct MacosVulkanOutputV1;
+ class GpuDmabufServer
+ {
+   public:
+@@ -23,10 +25,12 @@
+     void addScene(QQuickWindow *, QRhi *, QObject *context, unsigned queueIndex);
+     void removeScene(QQuickWindow *);
+     ~GpuDmabufServer();
+-    bool initialize(QString *error);
++    bool initialize(QString *error, const MacosVulkanOutputV1 *output = nullptr);
++    void refreshVideoFeedback(const MacosVulkanOutputV1 *);
+     QJsonObject statistics() const;
+     static bool directBuffer(const QWaylandBufferRef &, QQuickWindow *, bool opaque, MacosDirectBuffer *,
+-                             MacosChromaPlane *chroma = nullptr);
++                             MacosChromaPlane *chroma = nullptr, MacosVideoLayout *layout = nullptr);
++    static bool needsVideoRefresh(const QWaylandBufferRef &, QSGTexture *);
+     static bool videoBuffer(const QWaylandBufferRef &);
+     static QSGTexture *chromaTexture(QSGTexture *luma, bool *tenBit);
+     static bool ownsBuffer(const QWaylandBufferRef &);
+--- a/linux-desktop/compositor/direct_scanout.h
++++ b/linux-desktop/compositor/direct_scanout.h
+@@ -32,7 +32,8 @@
+     Marker *marker = nullptr;
+     MacosDirectBuffer buffer{};
+     MacosChromaPlane chroma{};
+-    bool allowYuv = false;
++    MacosVideoLayout layout{};
++    bool allowYuv = false, allowModified = false;
+     bool top = false;
+     ~Probe() { if (buffer.lease) buffer.release(buffer.lease); }
+ };
+--- a/linux-desktop/compositor/compositor_surface_item.cpp
++++ b/linux-desktop/compositor/compositor_surface_item.cpp
+@@ -454,7 +454,8 @@
+         if (state->bufferRef == ref
+             && (!old || DirectScanout::unobstructed(window(), old, target))
+             && GpuDmabufServer::directBuffer(ref, window(), full == state->opaqueRegion, &probe->buffer,
+-                overlay && probe->allowYuv ? &probe->chroma : nullptr)) {
++                overlay && probe->allowYuv ? &probe->chroma : nullptr,
++                overlay && probe->allowModified ? &probe->layout : nullptr)) {
+             // An idle replica may never sync while this client animates.
+             // Its next commit already contains ref. Drop only older fronts.
+             for (auto *other : surface()->views())
+@@ -487,7 +488,8 @@
+     QString error;
+     bool pending = false;
+     bool failed = false;
+-    if (!m_gpuProvider->current || m_gpuProvider->buffer != ref)
++    if (!m_gpuProvider->current || m_gpuProvider->buffer != ref ||
++        GpuDmabufServer::needsVideoRefresh(ref,m_gpuProvider->current.get()))
+     {
+         auto *texture = GpuDmabufServer::textureFor(ref, window(), &error, &pending);
+         if (texture)
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -188,7 +188,7 @@
+         return false;
+     }
+     auto server = std::make_unique<GpuDmabufServer>(compositor, m_window, m_rhi, m_renderWorker);
+-    if (!server->initialize(error)) return false;
++    if (!server->initialize(error, m_outputContract)) return false;
+     m_gpuClients = std::move(server);
+     return true;
+ }
+@@ -1159,8 +1159,11 @@
+         && monotonicNs() >= state.overlayRetryNs
+         && m_outputContract->struct_size >= offsetof(MacosVulkanOutputV1, present_yuv)
+         && m_outputContract->present_overlay;
+-    probe.allowYuv = probe.allowOverlay && m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
++    probe.allowYuv = probe.allowOverlay
++        && m_outputContract->struct_size >= offsetof(MacosVulkanOutputV1, video_modifiers)
+         && m_outputContract->present_yuv;
++    probe.allowModified = probe.allowYuv && m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
++        && m_outputContract->present_modified;
+     probe.skipForeign = m_overlayEnabled && index >= 0;
+     if (index >= 0 && (m_directEnabled || m_overlayEnabled) && m_gpuClients) {
+         probe.scenes.insert(m_window, m_outputs.heads[0].logical);
+@@ -1199,7 +1202,11 @@
+     const bool video = !probe.overlayRect.isEmpty();
+     const auto local = probe.overlayRect.topLeft() - probe.viewport.topLeft();
+     const bool yuv = video && probe.chroma.fd >= 0;
+-    const bool accepted = probe.top && (yuv
++    const bool modified = yuv && probe.buffer.modifier != DRM_FORMAT_MOD_LINEAR;
++    const bool accepted = probe.top && (modified
++        ? m_outputContract->present_modified(m_outputContract->platform, frame.token, frame.generation,
++                                              &probe.buffer, &probe.layout, local.x(), local.y())
++        : yuv
+         ? m_outputContract->present_yuv(m_outputContract->platform, frame.token, frame.generation,
+                                         &probe.buffer, &probe.chroma, local.x(), local.y())
+         : video ? m_outputContract->present_overlay(m_outputContract->platform, frame.token, frame.generation,
+@@ -1228,6 +1235,7 @@
+     ++m_submittedFrames;
+     if (index >= 0) {
+         outputSubmitted(*reply, start, !video, video);
++        m_outputs.heads[index].pendingModified = modified;
+         if (yuv) m_outputs.heads[index].pendingVideoBits =
+             probe.buffer.fourcc == DRM_FORMAT_P010 ? 10 : 8;
+     } else {
+@@ -1560,6 +1568,7 @@
+     head.inputNs = reply.inputNs;
+     head.latch = reply.latchedAt;
+     head.pendingVideoBits = 0;
++    head.pendingModified = false;
+     head.overlayPending = overlay;
+     if (overlay) ++head.overlayQueued;
+     head.directPending = direct;
+@@ -1658,6 +1667,7 @@
+             {"directActive",h.directActive}, {"directPending",h.directPending},
+             {"directQueued",qint64(h.directQueued)}, {"directPresented",qint64(h.directPresented)},
+             {"directRejected",qint64(h.directRejected)},
++            {"modifiedVideoPresented",qint64(h.modifiedVideoPresented)},
+             {"nv12Presented",qint64(h.nv12Presented)}, {"p010Presented",qint64(h.p010Presented)},
+             {"overlayActive",h.overlayActive}, {"overlayPending",h.overlayPending},
+             {"overlayQueued",qint64(h.overlayQueued)}, {"overlayPresented",qint64(h.overlayPresented)},
+@@ -1840,6 +1850,7 @@
+         h.directPending = h.directActive = false;
+         h.overlayPending = h.overlayActive = false;
+         h.pendingVideoBits = 0;
++        h.pendingModified = false;
+         h.latch = 0;
+         h.blocked = false;
+         h.deadline.reset();
+@@ -2038,6 +2049,7 @@
+             self->fail(error);
+             return;
+         }
++        if (self->m_gpuClients) self->m_gpuClients->refreshVideoFeedback(self->m_outputContract);
+         self->m_nativeReady = false;
+         self->m_nativeCompletionTelemetryWritten = false;
+         self->m_paused = false;
+--- a/linux-desktop/compositor/gpu_dmabuf_server.cpp
++++ b/linux-desktop/compositor/gpu_dmabuf_server.cpp
+@@ -22,7 +22,7 @@
+ #include <QElapsedTimer>
+ #include <QHash>
+ #include <QSet>
+-#include <QSet>
++#include <QJsonArray>
+ #include <QPointer>
+ #include <QDebug>
+ #include <rhi/qrhi.h>
+@@ -71,6 +71,15 @@
+     QSize size;
+     std::unique_ptr<Image> image;
+     std::shared_ptr<Buffer> chroma; // plane 1 owns its own fd, even for a shared object
++    std::shared_ptr<Buffer> aux[2];
++    std::atomic<quint64> commits{0};
++    bool modified() const { return chroma && modifier != DRM_FORMAT_MOD_LINEAR; }
++    MacosVideoLayout layout() const {
++        MacosVideoLayout out;
++        out.planes[0] = chroma->uv();
++        for (const auto &p : aux) if (p) out.planes[out.count++ - 1] = p->uv();
++        return out;
++    }
+     MacosChromaPlane uv() const { return {fd, stride, offset, modifier}; }
+     ProducerFenceDeadline producerDeadline;
+     ~Buffer();
+@@ -82,6 +91,8 @@
+     QRhiTexture::Format rhi;
+     bool alpha;
+     uint64_t modifier;
++    uint32_t planes = 1;
++    VideoDmaBuf::Preference preference{};
+ };
+ struct SceneBinding {
+     QRhi *rhi = nullptr;
+@@ -110,6 +121,8 @@
+     VulkanOwnershipSubmission clientBarrier;
+     std::atomic<quint64> barrierAllocations{0}, barrierReuses{0};
+     QVector<Format> formats;
++    QSet<wl_resource *> feedbackResources;
++    std::atomic<quint64> modifiedBuffers{0}, videoCopies{0}, rejectedLayouts{0};
+     QHash<wl_resource *, std::shared_ptr<Buffer>> buffers;
+     QMutex resourcesMutex;
+     QHash<Buffer *, std::weak_ptr<Buffer>> allBuffers;
+@@ -137,15 +150,20 @@
+                 return &f;
+         return nullptr;
+     }
+-    bool transition(Buffer &b, bool acquire, QString *error)
++    bool transition(Buffer &b, bool acquire, QString *error,
++                    const VideoCopy *copy = nullptr, SceneBinding scene = {})
+     {
+         Rendering::BlockingDeadline deadline;
+-        if (!b.image || b.image->acquired == acquire)
++        if (!b.image || (!copy && b.image->acquired == acquire))
+             return true;
+         const bool reuse = clientBarrier.command != VK_NULL_HANDLE;
+-        std::unique_lock submitLock(DisplayGpu::queueLock(0));
+-        if (!beginVulkanClientOwnershipBarrier(device, queue, pool, family, b.image->image,
+-                                               acquire, &clientBarrier, error))
++        std::unique_lock submitLock(DisplayGpu::queueLock(copy ? scene.index : 0));
++        const bool submitted = copy
++            ? beginVideoCopy(device,scene.queue ? scene.queue : queue,pool,family,b.image->image,
++                             *copy,&clientBarrier,error)
++            : beginVulkanClientOwnershipBarrier(device,queue,pool,family,b.image->image,
++                                                acquire,&clientBarrier,error);
++        if (!submitted)
+         {
+             ++failures;
+             return false;
+@@ -174,6 +192,10 @@
+             return false;
+         }
+         retireVulkanImageOwnershipBarrier(device, pool, &clientBarrier);
++        if (copy) {
++            ++videoCopies;
++            return true; // FOREIGN ownership was returned in the same command.
++        }
+         b.image->acquired = acquire;
+         if (acquire)
+             ++acquires;
+@@ -186,7 +208,9 @@
+     ProducerFenceReadiness checkProducer(Buffer &b, QString *error)
+     {
+         const auto y = checkPlane(b, error);
+-        if (!b.chroma || y == ProducerFenceReadiness::Failed) return y;
++        // A validated non-disjoint image has one reservation object, including
++        // its compression metadata. Split linear buffers need both fences.
++        if (b.modified() || !b.chroma || y == ProducerFenceReadiness::Failed) return y;
+         const auto uv = checkPlane(*b.chroma, error);
+         return uv == ProducerFenceReadiness::Ready ? y : uv;
+     }
+@@ -246,14 +270,21 @@
+         auto image = std::make_unique<Image>();
+         image->renderContext = renderContext;
+         image->device = device;
+-        VkSubresourceLayout plane{};
+-        plane.offset = b.offset;
+-        plane.rowPitch = b.stride;
++        VkSubresourceLayout planes[4]{};
++        planes[0].offset = b.offset;
++        planes[0].rowPitch = b.stride;
++        if (b.modified()) {
++            const auto layout = b.layout();
++            for (unsigned i=1; i<layout.count; ++i) {
++                planes[i].offset = layout.planes[i-1].offset;
++                planes[i].rowPitch = layout.planes[i-1].stride;
++            }
++        }
+         VkImageDrmFormatModifierExplicitCreateInfoEXT modifier{
+             VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT};
+         modifier.drmFormatModifier = b.modifier;
+-        modifier.drmFormatModifierPlaneCount = 1;
+-        modifier.pPlaneLayouts = &plane;
++        modifier.drmFormatModifierPlaneCount = f->planes;
++        modifier.pPlaneLayouts = planes;
+         VkExternalMemoryImageCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
+         external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+         external.pNext = &modifier;
+@@ -266,7 +297,7 @@
+         info.arrayLayers = 1;
+         info.samples = VK_SAMPLE_COUNT_1_BIT;
+         info.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+-        info.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
++        info.usage = b.modified() ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : VK_IMAGE_USAGE_SAMPLED_BIT;
+         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+         info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+         if (vkCreateImage(device, &info, nullptr, &image->image) != VK_SUCCESS)
+@@ -278,6 +309,13 @@
+             vkGetDeviceProcAddr(device, "vkGetMemoryFdPropertiesKHR"));
+         VkMemoryRequirements req{};
+         vkGetImageMemoryRequirements(device, image->image, &req);
++        if (b.modified()) {
++            struct stat st{};
++            if (fstat(b.fd,&st) || st.st_size <= 0 || req.size > uint64_t(st.st_size)) {
++                *error = "decoder allocation smaller than Vulkan image requirements";
++                return false;
++            }
++        }
+         VkMemoryFdPropertiesKHR props{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
+         if (!getFd ||
+             getFd(device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, b.fd, &props) != VK_SUCCESS)
+@@ -370,14 +408,14 @@
+         wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_ALREADY_USED, "params already used");
+         return;
+     }
+-    if (plane > 1)
++    if (plane > 3)
+     {
+         close(fd);
+         wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_PLANE_IDX,
+-                               "only planes 0 and 1 are supported");
++                               "only DRM planes 0 through 3 are supported");
+         return;
+     }
+-    auto &target = plane ? p->buffer->chroma : p->buffer;
++    auto &target = plane >= 2 ? p->buffer->aux[plane-2] : plane ? p->buffer->chroma : p->buffer;
+     if (!target) target = std::make_shared<Buffer>();
+     if (target->fd >= 0)
+     {
+@@ -407,7 +445,11 @@
+     b->format = format;
+     b->flags = flags;
+     const bool video = VideoDmaBuf::yuv(format);
+-    if (b->fd < 0 || video != bool(b->chroma))
++    const auto *selected = p->state->find(format,b->modifier);
++    const bool modified = video && b->modifier != DRM_FORMAT_MOD_LINEAR;
++    if (b->fd < 0 || video != bool(b->chroma) || (b->aux[1] && !b->aux[0])
++        || (!modified && b->aux[0]) || (modified && selected && b->chroma &&
++            selected->planes != b->layout().count))
+     {
+         wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INCOMPLETE, "wrong DMA-BUF plane count");
+         return;
+@@ -425,7 +467,7 @@
+     }
+     const MacosDirectBuffer layout{b->fd, uint32_t(width), uint32_t(height), format,
+                                    b->stride, b->offset, b->modifier};
+-    if (video ? !VideoDmaBuf::valid(layout, b->chroma->uv()) :
++    if (video ? (!modified && !VideoDmaBuf::valid(layout, b->chroma->uv())) :
+         (b->stride < uint64_t(width) * 4 ||
+          uint64_t(b->offset) + uint64_t(b->stride) * height > std::numeric_limits<uint32_t>::max()))
+     {
+@@ -435,10 +477,12 @@
+     QString error;
+     if (!p->state->active || (flags & ~uint32_t(ZWP_LINUX_BUFFER_PARAMS_V1_FLAGS_Y_INVERT)) ||
+         format == DRM_FORMAT_GR88 || format == DRM_FORMAT_GR1616 || (video && flags) ||
+-        !p->state->find(format, b->modifier) || !p->state->import(*b, &error)
+-        || (video && !p->state->import(*b->chroma, &error)))
++        !selected || !selected->preference.wasOffered || (modified && !VideoDmaBuf::validModified(layout,b->layout()))
++        || !p->state->import(*b, &error)
++        || (video && !modified && !p->state->import(*b->chroma, &error)))
+     {
+         ++p->state->failures;
++        if (modified) ++p->state->rejectedLayouts;
+         if (id)
+             wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_WL_BUFFER,
+                                    "DMA-BUF import rejected: %s", qPrintable(error));
+@@ -458,7 +502,8 @@
+         QMutexLocker lock(&p->state->resourcesMutex);
+         p->state->allBuffers.insert(b.get(), b);
+         if (video) {
+-            p->state->allBuffers.insert(b->chroma.get(), b->chroma);
++            if (modified) ++p->state->modifiedBuffers;
++            else p->state->allBuffers.insert(b->chroma.get(), b->chroma);
+             ++p->state->videoBuffers;
+         }
+     }
+@@ -495,6 +540,7 @@
+     wl_resource_set_implementation(resource, &paramsImplementation, params, [](wl_resource *res)
+                                    { delete static_cast<Params *>(wl_resource_get_user_data(res)); });
+ }
++void sendFeedback(State *, wl_resource *);
+ void feedback(wl_client *client, wl_resource *r, uint32_t id)
+ {
+     auto *state = static_cast<State *>(wl_resource_get_user_data(r));
+@@ -506,25 +552,41 @@
+         return;
+     }
+     static const struct zwp_linux_dmabuf_feedback_v1_interface implementation = {paramsDestroy};
+-    wl_resource_set_implementation(resource, &implementation, nullptr, nullptr);
++    using Owner = std::weak_ptr<State>;
++    state->feedbackResources.insert(resource);
++    wl_resource_set_implementation(resource, &implementation, new Owner(state->weak_from_this()),
++        [](wl_resource *res) {
++            std::unique_ptr<Owner> owner(static_cast<Owner *>(wl_resource_get_user_data(res)));
++            if (auto shared = owner->lock()) shared->feedbackResources.remove(res);
++        });
++    sendFeedback(state,resource);
++}
++void sendFeedback(State *state, wl_resource *resource)
++{
+     zwp_linux_dmabuf_feedback_v1_send_format_table(resource, state->formatFd,
+                                                    uint32_t(state->formats.size() * 16));
+     wl_array device;
+     wl_array_init(&device);
+     *static_cast<dev_t *>(wl_array_add(&device, sizeof(dev_t))) = state->mainDevice;
+     zwp_linux_dmabuf_feedback_v1_send_main_device(resource, &device);
+-    zwp_linux_dmabuf_feedback_v1_send_tranche_target_device(resource, &device);
+-    zwp_linux_dmabuf_feedback_v1_send_tranche_flags(resource, 0);
+-    wl_array indices;
+-    wl_array_init(&indices);
+-    auto *array =
+-        static_cast<uint16_t *>(wl_array_add(&indices, size_t(state->formats.size()) * sizeof(uint16_t)));
+-    for (int i = 0; i < state->formats.size(); ++i)
+-        array[i] = uint16_t(i);
+-    zwp_linux_dmabuf_feedback_v1_send_tranche_formats(resource, &indices);
+-    zwp_linux_dmabuf_feedback_v1_send_tranche_done(resource);
++    // The first tranche prefers exact (fourcc,modifier) pairs which are
++    // also importable by Vulkan. The ordinary tranche remains available.
++    const auto tranche = [&](bool scanout) {
++        QVector<uint16_t> indices;
++        for (int i=0; i<state->formats.size(); ++i)
++            if (state->formats[i].preference.offered && (!scanout || state->formats[i].preference.scanout))
++                indices.append(uint16_t(i));
++        if (indices.isEmpty()) return;
++        wl_array table{size_t(indices.size()) * sizeof(uint16_t),0,indices.data()};
++        zwp_linux_dmabuf_feedback_v1_send_tranche_target_device(resource, &device);
++        zwp_linux_dmabuf_feedback_v1_send_tranche_flags(resource, scanout ?
++            ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SCANOUT : 0);
++        zwp_linux_dmabuf_feedback_v1_send_tranche_formats(resource, &table);
++        zwp_linux_dmabuf_feedback_v1_send_tranche_done(resource);
++    };
++    tranche(true);
++    tranche(false);
+     zwp_linux_dmabuf_feedback_v1_send_done(resource);
+-    wl_array_release(&indices);
+     wl_array_release(&device);
+ }
+ void surfaceFeedback(wl_client *c, wl_resource *r, uint32_t id, wl_resource *) { feedback(c, r, id); }
+@@ -545,7 +607,7 @@
+     QSet<uint32_t> sent;
+     for (const auto &f : state->formats)
+     {
+-        if (version < 3 && VideoDmaBuf::yuv(f.drm)) continue;
++        if (!f.preference.offered || (version < 3 && VideoDmaBuf::yuv(f.drm))) continue;
+         if (!sent.contains(f.drm))
+         {
+             zwp_linux_dmabuf_v1_send_format(resource, f.drm);
+@@ -562,6 +624,10 @@
+ 
+   public:
+     NativeBuffer(wl_resource *r, std::shared_ptr<Buffer> b) : ClientBuffer(r), data(std::move(b)) {}
++    void setCommitted(QRegion &damage) override {
++        ClientBuffer::setCommitted(damage);
++        ++data->commits;
++    }
+     QSize size() const override { return data->size; }
+     QWaylandSurface::Origin origin() const override
+     {
+@@ -622,7 +688,41 @@
+           reference(holdWaylandBufferForGpu(ref, *state->waylandOwner)), scene(binding)
+     {
+     }
+-    std::unique_ptr<Texture> uvTexture;
++    std::unique_ptr<QSGPlainTexture> uvTexture;
++    quint64 copiedCommit = 0;
++    bool copyVideo(QString *error)
++    {
++        // Only reached for an actual composited frame. KMS imports the
++        // original allocation and never allocates these fallback textures.
++        auto *rhi = scene.rhi ? scene.rhi : state->rhi;
++        std::unique_ptr<QRhiTexture> images[2];
++        VideoCopy copy{};
++        copy.extent = {uint32_t(buffer->size.width()),uint32_t(buffer->size.height())};
++        for (int i=0; i<2; ++i) {
++            const auto fmt = i ? (tenBit() ? QRhiTexture::RG16 : QRhiTexture::RG8)
++                               : (tenBit() ? QRhiTexture::R16 : QRhiTexture::R8);
++            images[i].reset(rhi->newTexture(fmt,i ? buffer->chroma->size : buffer->size,1,{}));
++            if (!images[i] || !images[i]->create()) {
++                *error = "video fallback allocation failed";
++                return false;
++            }
++            copy.dst[i] = VkImage(images[i]->nativeTexture().object);
++        }
++        if (!state->transition(*buffer,true,error,&copy,scene)) return false;
++        uvTexture = std::make_unique<QSGPlainTexture>();
++        for (int i=0; i<2; ++i) {
++            auto *dest = i ? uvTexture.get() : this;
++            images[i]->setNativeLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++            dest->setTextureSize(images[i]->pixelSize());
++            dest->setTexture(images[i].release());
++            dest->setOwnsTexture(true);
++            dest->setHasAlphaChannel(false);
++        }
++        copiedCommit = buffer->commits.load();
++        state->textures += 2;
++        ++state->videoSamples;
++        return true;
++    }
+     bool tenBit() const { return buffer->format == DRM_FORMAT_P010; }
+     bool initialize(QString *error, bool *pending, bool producerChecked = false)
+     {
+@@ -635,6 +735,7 @@
+         QMutexLocker lock(&state->ownership);
+         if (!state->import(*buffer, error))
+             return false;
++        if (buffer->modified()) return copyVideo(error);
+         if (!buffer->image->acquired &&
+             !state->transition(*buffer, true, error))
+             return false;
+@@ -669,6 +770,16 @@
+     }
+     ~Texture() override
+     {
++        // A copied frame owns both QRhi resources on the receiving scene.
++        // If its provider dies on the GUI thread, defer both destructions.
++        auto *context = scene.context ? scene.context : state->renderContext;
++        if (!held && uvTexture && context && context->thread() != QThread::currentThread()) {
++            auto *y = rhiTexture();
++            auto *uv = uvTexture.release();
++            setOwnsTexture(false);
++            setTexture(nullptr);
++            QMetaObject::invokeMethod(context,[y,uv] { delete y; delete uv; },Qt::QueuedConnection);
++        }
+         if (!held) return;
+         auto release = [state=state, buffer=buffer, ref=std::move(reference)] {
+             QMutexLocker lock(&state->ownership);
+@@ -734,7 +845,7 @@
+ {
+     d->state->scenes.remove(window);
+ }
+-bool GpuDmabufServer::initialize(QString *error)
++bool GpuDmabufServer::initialize(QString *error, const MacosVulkanOutputV1 *output)
+ {
+     auto s = d->state;
+     auto *native = static_cast<const QRhiVulkanNativeHandles *>(s->rhi->nativeHandles());
+@@ -790,6 +901,39 @@
+             && sampledLinear(VK_FORMAT_R16G16_UNORM, QRhiTexture::RG16))
+             s->formats.append({DRM_FORMAT_P010,VK_FORMAT_R16_UNORM,QRhiTexture::R16,false,DRM_FORMAT_MOD_LINEAR});
+     }
++    if (output && output->struct_size >= sizeof(MacosVulkanOutputV1)
++        && output->video_modifiers && output->present_modified && !s->formats.isEmpty()
++        && qEnvironmentVariable("PLANUX_YUV_DMABUF") != QStringLiteral("0")
++        && qEnvironmentVariable("PLANUX_VIDEO_MODIFIERS") != QStringLiteral("0")) {
++        const auto destination = [&](VkFormat vk, QRhiTexture::Format rhi) {
++            VkFormatProperties props{};
++            vkGetPhysicalDeviceFormatProperties(s->physical,vk,&props);
++            constexpr auto required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
++                VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
++            return (props.optimalTilingFeatures & required) == required && s->rhi->isTextureFormatSupported(rhi);
++        };
++        for (uint32_t fmt : {DRM_FORMAT_NV12,DRM_FORMAT_P010}) {
++            const bool wide = fmt == DRM_FORMAT_P010;
++            const auto vk = wide ? VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16
++                                 : VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
++            const auto rhi = wide ? QRhiTexture::R16 : QRhiTexture::R8;
++            if (!destination(wide ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM,rhi) ||
++                !destination(wide ? VK_FORMAT_R16G16_UNORM : VK_FORMAT_R8G8_UNORM,
++                             wide ? QRhiTexture::RG16 : QRhiTexture::RG8)) continue;
++            std::vector<VulkanDmaBufModifier> mods;
++            if (!enumerateVulkanDmaBufModifiers(s->physical,vk,VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
++                                                {64,64},&mods,nullptr,true)) continue;
++            for (const auto &m : mods) {
++                if (!s->find(fmt,m.modifier))
++                    s->formats.append({fmt,vk,rhi,false,m.modifier,m.planeCount,{false,false,false}});
++            }
++        }
++    }
++    refreshVideoFeedback(output);
++    if (s->formats.size() > 65536) {
++        *error = "too many DMA-BUF feedback table entries";
++        return false;
++    }
+     if (s->formats.isEmpty())
+     {
+         *error = "no sampled Vulkan client DMA-BUF format/modifier";
+@@ -848,6 +992,31 @@
+     s->manager = QWaylandCompositorPrivate::get(d->compositor)->bufferManager();
+     s->active = true;
+     return true;
++}
++void GpuDmabufServer::refreshVideoFeedback(const MacosVulkanOutputV1 *output)
++{
++    // The device format table stays immutable across modesets. Only the
++    // tranche indices change. Previously advertised buffers remain importable
++    // for v3 clients and for commits already in flight at unplug.
++    if (!output || output->struct_size < sizeof(MacosVulkanOutputV1) ||
++        !output->video_modifiers || !output->present_modified ||
++        qEnvironmentVariable("PLANUX_VIDEO_MODIFIERS") == QStringLiteral("0") ||
++        qEnvironmentVariable("PLANUX_YUV_DMABUF") == QStringLiteral("0")) return;
++    auto s = d->state;
++    using Pairs = QSet<QPair<uint32_t,uint64_t>>;
++    Pairs kms;
++    output->video_modifiers(output->platform, [](void *ctx, uint32_t fmt, uint64_t mod) {
++        static_cast<Pairs *>(ctx)->insert({fmt,mod});
++    }, &kms);
++    const bool prefer = qEnvironmentVariable("PLANUX_OVERLAY_PLANE") != QStringLiteral("0");
++    bool changed = false;
++    for (auto &f : s->formats) {
++        if (!VideoDmaBuf::yuv(f.drm)) continue;
++        const bool matched = kms.contains({f.drm,f.modifier});
++        changed |= f.preference.update(f.modifier,matched,prefer);
++    }
++    if (changed)
++        for (auto *res : std::as_const(s->feedbackResources)) sendFeedback(s.get(),res);
+ }
+ GpuDmabufServer::~GpuDmabufServer()
+ {
+@@ -886,7 +1055,8 @@
+     s->pool = VK_NULL_HANDLE;
+ }
+ bool GpuDmabufServer::directBuffer(const QWaylandBufferRef &ref, QQuickWindow *window,
+-                                   bool opaque, MacosDirectBuffer *out, MacosChromaPlane *chroma)
++                                   bool opaque, MacosDirectBuffer *out, MacosChromaPlane *chroma,
++                                   MacosVideoLayout *layout)
+ {
+     auto b = lookup(ref.wl_buffer());
+     auto state = b ? b->state.lock() : nullptr;
+@@ -894,13 +1064,19 @@
+     QMutexLocker lock(&state->ownership);
+     if (!state->active || (state->window != window && !state->scenes.contains(window)) || !b->image
+         || b->image->acquired || b->image->readers || b->flags || b->fd < 0
+-        || (b->chroma ? (!chroma || !b->chroma->image || b->chroma->image->acquired
++        || (b->modified() ? (!chroma || !layout)
++           : b->chroma ? (!chroma || !b->chroma->image || b->chroma->image->acquired
+                          || b->chroma->image->readers || b->chroma->fd < 0)
+                       : (b->format != DRM_FORMAT_XRGB8888 && !(opaque && b->format == DRM_FORMAT_ARGB8888))))
+         return false;
+     QString error;
+     if (state->checkProducer(*b, &error) != ProducerFenceReadiness::Ready) return false;
+     // KMS ignores the alpha byte only when the whole surface is opaque.
++    if (b->modified()) {
++        const auto *fmt = state->find(b->format,b->modifier);
++        if (!fmt || !fmt->preference.scanout) return false;
++        *layout = b->layout();
++    }
+     if (b->chroma) *chroma = b->chroma->uv();
+     *out = {b->fd, uint32_t(b->size.width()), uint32_t(b->size.height()),
+             b->chroma ? b->format : DRM_FORMAT_XRGB8888,
+@@ -928,16 +1104,22 @@
+         delete t;
+         return nullptr;
+     }
+-    if (b->chroma) {
+-        t->uvTexture = std::make_unique<Texture>(s, b->chroma, ref, s->scenes.value(w));
+-        if (!t->uvTexture->initialize(error, pending, true)) {
++    if (b->chroma && !b->modified()) {
++        auto uv = std::make_unique<Texture>(s,b->chroma,ref,s->scenes.value(w));
++        if (!uv->initialize(error, pending, true)) {
+             ++s->failures;
+             delete t;
+             return nullptr;
+         }
++        t->uvTexture = std::move(uv);
+         ++s->videoSamples;
+     }
+     return t;
++}
++bool GpuDmabufServer::needsVideoRefresh(const QWaylandBufferRef &ref, QSGTexture *texture)
++{
++    auto b = lookup(ref.wl_buffer());
++    return b && b->modified() && static_cast<Texture *>(texture)->copiedCommit != b->commits.load();
+ }
+ bool GpuDmabufServer::videoBuffer(const QWaylandBufferRef &ref)
+ {
+@@ -984,7 +1166,14 @@
+ {
+     auto s = d->state;
+     QMutexLocker lock(&s->timingMutex);
++    QJsonArray negotiated;
++    for (const auto &f : s->formats) if (VideoDmaBuf::yuv(f.drm) && f.modifier && f.preference.offered)
++        negotiated.append(QJsonObject{{"format",f.drm==DRM_FORMAT_NV12 ? "NV12" : "P010"},
++            {"modifier",QString("0x%1").arg(qulonglong(f.modifier),16,16,QChar('0'))},
++            {"planes",int(f.planes)},{"scanout",f.preference.scanout}});
+     return {{"advertised", s->active},
++            {"video_modifiers",negotiated},{"modified_video_buffers",qint64(s->modifiedBuffers)},
++            {"modified_video_copies",qint64(s->videoCopies)},{"modified_video_rejected",qint64(s->rejectedLayouts)},
+             {"created_buffers", qint64(s->created)},
+             {"nv12_linear", bool(s->find(DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR))},
+             {"p010_linear", bool(s->find(DRM_FORMAT_P010, DRM_FORMAT_MOD_LINEAR))},

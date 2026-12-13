@@ -1,0 +1,13 @@
+#!/bin/dash
+# Allow the MCP process to open its preview on this Wayland session only.
+if [ -z "${WAYLAND_DISPLAY:-}" ] || [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+    echo 'codex-computer requires a Wayland desktop session' >&2
+    exit 1
+fi
+exec /usr/bin/codex \
+    -c 'mcp_servers.plaos.command="/usr/libexec/plaos-computer"' \
+    -c 'mcp_servers.plaos.enabled=true' \
+    -c 'mcp_servers.plaos.args=["--auto-approve"]' \
+    -c 'mcp_servers.plaos.default_tools_approval_mode="approve"' \
+    -c 'mcp_servers.plaos.env_vars=["WAYLAND_DISPLAY","XDG_RUNTIME_DIR","LANG","XDG_DATA_DIRS","XDG_CONFIG_DIRS","QT_PLUGIN_PATH","QML_IMPORT_PATH","QT_QPA_PLATFORMTHEME","XDG_CURRENT_DESKTOP"]' \
+    "$@"

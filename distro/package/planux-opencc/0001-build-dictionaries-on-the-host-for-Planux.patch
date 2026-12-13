@@ -1,0 +1,18 @@
+Subject: [PATCH] Build dictionaries on the host for Planux
+
+The dictionary build runs opencc binaries. Install the host-built,
+architecture-independent dictionaries through the target package recipe.
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -370,7 +370,9 @@
+ elseif(BUILD_DOCUMENTATION)
+   message(FATAL_ERROR "BUILD_DOCUMENTATION requires the doc source directory.")
+ endif()
+-add_subdirectory(data)
++if(NOT CMAKE_CROSSCOMPILING)
++  add_subdirectory(data)
++endif()
+ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/plugins/CMakeLists.txt")
+   add_subdirectory(plugins)
+ elseif(BUILD_OPENCC_JIEBA_PLUGIN)

@@ -1,0 +1,296 @@
+--- a/linux-desktop/compositor/CMakeLists.txt
++++ b/linux-desktop/compositor/CMakeLists.txt
+@@ -106,7 +106,15 @@
+ target_link_libraries(desktop-wayland-pointer PRIVATE Qt6::Quick Qt6::WaylandCompositorPrivate
+     PkgConfig::WAYLAND_SERVER)
+ 
++set(SCALE_XML "${WAYLAND_PROTOCOLS_DIR}/staging/fractional-scale/fractional-scale-v1.xml")
++set(SCALE_BASE "${CMAKE_CURRENT_BINARY_DIR}/fractional-scale-v1")
++add_custom_command(OUTPUT "${SCALE_BASE}-server-protocol.h" "${SCALE_BASE}.c"
++    COMMAND "${WAYLAND_SCANNER_EXECUTABLE}" server-header "${SCALE_XML}" "${SCALE_BASE}-server-protocol.h"
++    COMMAND "${WAYLAND_SCANNER_EXECUTABLE}" private-code "${SCALE_XML}" "${SCALE_BASE}.c"
++    DEPENDS "${SCALE_XML}" VERBATIM)
++
+ qt_add_executable(macos-desktop-compositor
++    native_outputs.cpp native_outputs.h "${SCALE_BASE}.c" "${SCALE_BASE}-server-protocol.h"
+     main.cpp
+     window_transition_log.cpp window_transition_log.h
+     compositor_application.cpp
+@@ -165,6 +173,7 @@
+ )
+ 
+ add_dependencies(macos-desktop-compositor qmacoslinux-headless)
++target_include_directories(macos-desktop-compositor PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+ target_sources(macos-desktop-compositor PRIVATE
+     ../src/linux_adapters/wallpaper_video_item.cpp ../src/linux_adapters/wallpaper_video_item.h)
+ if(WALLPAPER_MOVIE_FOUND)
+--- a/linux-desktop/compositor/client_pointer.h
++++ b/linux-desktop/compositor/client_pointer.h
+@@ -2,6 +2,9 @@
+ 
+ #include <QWaylandQuickCompositor>
+ #include <QMetaObject>
++#include <functional>
++struct wl_client;
++struct wl_global;
+ #include "xwayland_clipboard_bridge.h"
+ 
+ class QMimeData;
+@@ -16,6 +19,7 @@
+     ~ClientCompositor() override;
+ 
+     bool publishPointerSeat();
++    std::function<bool(const wl_client *, const wl_global *)> outputVisible;
+ 
+     /** Install the selection observer after create(), on the compositor thread.
+      * Returns false if the observer could not be installed. The observer is
+--- a/linux-desktop/compositor/client_pointer.cpp
++++ b/linux-desktop/compositor/client_pointer.cpp
+@@ -394,10 +394,12 @@
+     if (!m_pointerSeat)
+         return false;
+     wl_display_set_global_filter(display(),
+-        [](const wl_client *, const wl_global *global, void *object) {
+-            return global == object
+-                || qstrcmp(wl_global_get_interface(global)->name, "wl_seat") != 0;
+-        }, m_pointerSeat);
++        [](const wl_client *client, const wl_global *global, void *object) {
++            auto *self = static_cast<ClientCompositor *>(object);
++            if (!qstrcmp(wl_global_get_interface(global)->name, "wl_seat"))
++                return global == self->m_pointerSeat;
++            return !self->outputVisible || self->outputVisible(client, global);
++        }, this);
+     return true;
+ }
+ 
+--- a/linux-desktop/compositor/compositor_application.cpp
++++ b/linux-desktop/compositor/compositor_application.cpp
+@@ -21,6 +21,9 @@
+ #include <QWaylandSurface>
+ #include <wayland-server-core.h>
+ #include "compositor_scene.h"
++#include "native_outputs.h"
++#include <QWaylandQuickOutput>
++#include <QWaylandQuickItem>
+ #include "session_lock_supervisor.h"
+ #include "../native-session/native_lock.h"
+ #include "../rendering/native_logind_session.h"
+@@ -815,6 +818,24 @@
+             });
+     }
+ 
++    std::unique_ptr<NativeOutputs> physical;
++    if (qApp->property("planuxOutputs").isValid()) {
++        const auto *canvas = NativeOutputs::binding(scene->output());
++        compositor.outputVisible = [canvas, &compositor](const wl_client *client, const wl_global *global) {
++            return NativeOutputs::visible(client, global, canvas, compositor.property("planuxShellPid").toLongLong());
++        };
++        physical = std::make_unique<NativeOutputs>(&compositor, scene->output(), scene->window(),
++            [registry](QWaylandSurface *surface) {
++                if (auto *window = registry->nativeToplevelForSurface(surface))
++                    return window->mapped() && !window->minimized() ? window->displayGeometry() : QRect();
++                if (auto *item = registry->surfaceItemForSurface(surface))
++                    return item->mapRectToScene(item->boundingRect()).toAlignedRect();
++                return QRect();
++            });
++        physical->apply(qApp->property("planuxOutputs").toList());
++        connect(registry, &CompositorRegistry::windowsChanged, physical.get(), &NativeOutputs::schedule);
++        connect(registry, &CompositorRegistry::windowObjectsChanged, physical.get(), &NativeOutputs::schedule);
++    }
+     std::unique_ptr<XWaylandBridge> xwayland;
+     if (parser.isSet(QStringLiteral("xwayland"))) {
+         xwayland = std::make_unique<XWaylandBridge>(&compositor, registry, scene->window());
+@@ -841,6 +862,12 @@
+     if (!shellPath.isEmpty() && !parser.isSet(QStringLiteral("no-shell"))) {
+         shell = new QProcess(&compositor);
+         shell->setProgram(shellPath);
++        connect(shell, &QProcess::started, &compositor, [&compositor, shell] {
++            compositor.setProperty("planuxShellPid", shell->processId());
++        });
++        connect(shell, &QProcess::finished, &compositor, [&compositor] {
++            compositor.setProperty("planuxShellPid", QVariant());
++        });
+         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+         environment.insert(QStringLiteral("MACOS_DESKTOP_COMPOSITOR_SOCKET"), control->socketPath());
+         if (scene->wslWallpaper())
+@@ -968,6 +995,8 @@
+     const int result = QCoreApplication::exec();
+     SessionEvents::record("compositor", "event-loop-ended", {{"exitCode", result}});
+     xwayland.reset();
++    physical.reset();
++    compositor.outputVisible = {};
+ 
+     // QWaylandCompositor's destructor tears down the display before QObject
+     // destroys its children. Explicitly dismantle the scene first so focused
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -88,6 +88,7 @@
+     bool capture = false, portal = false;
+     QByteArray outputLut;
+     QVariantList views;
++    qreal density = 1;
+     bool mapped = false;
+     bool outputColorApplied = false;
+     bool outputColorFailed = false;
+@@ -777,7 +778,10 @@
+     // A display profile can lift the black point. Protection uses the
+     // compositor's opaque clear without the ordinary output color pass.
+     if (!m_captureSecurityRevoked) reply->outputLut = m_colorProfile.lut;
+-    if (m_nativeOutput) reply->views = qApp->property("planuxScanouts").toList();
++    if (m_nativeOutput) {
++        reply->views = qApp->property("planuxScanouts").toList();
++        if (!reply->views.isEmpty()) reply->density = qMax(1., qApp->property("planuxDensity").toDouble());
++    }
+     if (m_output) m_output->frameStarted();
+     // Target allocation and QRhi beginFrame can themselves wait in the driver.
+     // Prepare them asynchronously; GUI is blocked only for Qt's scene sync.
+@@ -787,8 +791,18 @@
+         if (!m_nativeOutput || createNativeTarget(m_acquiredFrame, &reply->error)) {
+             if (!reply->outputLut.isEmpty() || !reply->views.isEmpty()) {
+                 if (!m_outputColorPass) m_outputColorPass = std::make_unique<OutputColor::Pass>();
++                const auto logicalViews = reply->views;
++                const auto scenePixels = OutputColor::scaleViews(m_size, reply->density, reply->views,
++                    m_rhi->resourceLimit(QRhi::TextureSizeMax));
+                 reply->mapped = m_outputColorPass->prepare(m_rhi, m_target, m_depthStencil,
+-                    reply->outputLut, m_size, reply->views);
++                    reply->outputLut, scenePixels, reply->views);
++                if (!reply->mapped && reply->density > 1) {
++                    // A constrained GPU may only have room for the logical canvas.
++                    reply->density = 1;
++                    reply->views = logicalViews;
++                    reply->mapped = m_outputColorPass->prepare(m_rhi, m_target, m_depthStencil,
++                        reply->outputLut, m_size, reply->views);
++                }
+                 reply->outputColorApplied = reply->mapped && !reply->outputLut.isEmpty();
+                 reply->outputColorFailed = !reply->mapped && !reply->outputLut.isEmpty();
+                 if (!reply->mapped) {
+@@ -798,7 +812,9 @@
+                 }
+             }
+             auto *sceneTarget = reply->mapped ? m_outputColorPass->sceneTarget() : m_target;
+-            m_window->setRenderTarget(QQuickRenderTarget::fromRhiRenderTarget(sceneTarget));
++            auto quickTarget = QQuickRenderTarget::fromRhiRenderTarget(sceneTarget);
++            quickTarget.setDevicePixelRatio(reply->density);
++            m_window->setRenderTarget(quickTarget);
+             m_renderControl->beginFrame();
+             m_renderFrameOpen = m_renderControl->commandBuffer() != nullptr;
+             if (!m_renderFrameOpen) reply->error = QStringLiteral("QRhi failed to begin an offscreen frame");
+@@ -878,6 +894,8 @@
+             if (reply->portal) {
+                 reply->portalImage = ReadbackImage::take(std::move(portalReadback.data), portalReadback.pixelSize,
+                     reply->mapped ? QImage::Format_RGBA8888 : format);
++                if (reply->density > 1 && !reply->portalImage.isNull())
++                    reply->portalImage = reply->portalImage.scaled(m_size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+             }
+         }
+         // Lifetime is protected by shutdown's render-worker drain. Once posted,
+--- a/linux-desktop/compositor/output_color_pass.h
++++ b/linux-desktop/compositor/output_color_pass.h
+@@ -13,6 +13,8 @@
+ class QRhiTextureRenderTarget;
+ 
+ namespace OutputColor {
++
++QSize scaleViews(QSize logical, qreal &density, QVariantList &views, int limit);
+ 
+ /**
+  * Renderer-thread resources for one output. The scene target encodes SDR sRGB;
+--- a/linux-desktop/compositor/output_color_pass.cpp
++++ b/linux-desktop/compositor/output_color_pass.cpp
+@@ -2,6 +2,7 @@
+ #include "output_color_profile.h"
+ 
+ #include <QFile>
++#include <cmath>
+ #include <rhi/qrhi.h>
+ 
+ namespace OutputColor {
+@@ -34,6 +35,27 @@
+     QRhiRenderBuffer *depth = nullptr;
+     QByteArray pendingUpload;
+ };
++
++QSize scaleViews(QSize logical, qreal &density, QVariantList &views, int limit)
++{
++    // Limit extra scene storage on mixed-DPI walls. Always keep
++    // at least the original resolution and obey the device limit.
++    if (logical.isEmpty()) return {};
++    const double cap = qMin(double(limit)/qMax(logical.width(), logical.height()),
++        std::sqrt(48000000. / (double(logical.width()) * logical.height())));
++    density = qBound(1., density, qMax(1., cap));
++    const QSize scenePixels = logical * density;
++    for (auto &value : views) {
++        auto view = value.toMap();
++        const auto source = view["source"].toRect();
++        // Round shared boundaries once to avoid cracks on fractional scales.
++        const auto origin = source.topLeft() * density;
++        const auto end = (source.bottomRight() + QPoint(1,1)) * density;
++        view["source"] = QRect(origin, QSize(end.x()-origin.x(), end.y()-origin.y()));
++        value = view;
++    }
++    return scenePixels;
++}
+ 
+ Pass::Pass() = default;
+ Pass::~Pass() = default;
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -136,6 +136,7 @@
+ 
+ qt_add_executable(macos-desktop-shell
+     src/main.cpp
++    src/display_settings.cpp src/display_settings.h
+     src/shell_heap_maintenance.cpp src/shell_heap_maintenance.h
+     src/shell_render_runtime.cpp src/shell_render_runtime.h
+     src/input/touchpad_gesture_settings.cpp src/input/touchpad_gesture_settings.h
+@@ -408,6 +409,7 @@
+         qml/MacosDesktop/SoundSettingsPane.qml
+     qml/MacosDesktop/AudioOutputSelector.qml
+     qml/MacosDesktop/AudioMuteControl.qml
++        qml/MacosDesktop/DisplayArrangement.qml
+         qml/MacosDesktop/DisplaySettingsPane.qml
+         qml/MacosDesktop/PowerSettingsPane.qml
+         qml/MacosDesktop/SettingsControl.qml
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -9,6 +9,7 @@
+ #include "global_menu.h"
+ #include "window_transition.h"
+ #include "linux_adapters/runtime_services.h"
++#include "display_settings.h"
+ #include "linux_adapters/settings_service_query.h"
+ #include "linux_adapters/notification_service.h"
+ #include "linux_adapters/brightness_controller.h"
+@@ -283,6 +284,7 @@
+     desktopSettings.setWallpaperDefaults(
+         wallpaperFile(QStringLiteral("wallpaper/macos-forest.png")),
+         wallpaperFile(QStringLiteral("wallpaper/macos-forest-hires.png")));
++    DisplaySettings displaySettings(standaloneShell && qgetenv("PLANUX_DESKTOP") == "plaos");
+     desktopSettings.setStandaloneSession(standaloneShell);
+     if (standaloneShell) linuxServices.bindNotificationSettings(&desktopSettings, &notificationService);
+     WidgetModel widgetModel;
+@@ -426,6 +428,7 @@
+                      });
+     windowModel.refresh();
+     desktopSettings.refresh();
++    engine.rootContext()->setContextProperty(QStringLiteral("planuxDisplaysEditor"), &displaySettings);
+     engine.rootContext()->setContextProperty(QStringLiteral("linuxServices"), &linuxServices);
+     if (qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")) {
+         // Share one asynchronous reader across the panel and both settings routes.
+--- a/linux-desktop/qml/MacosDesktop/DisplaySettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/DisplaySettingsPane.qml
+@@ -25,7 +25,14 @@
+         Column {
+             id: contentColumn; width: scroll.width; spacing: SettingsLayout.sectionSpacing
+             SettingsPageHeader { width: parent.width; title: "显示器"; subtitle: "调整显示器的亮度和显示选项。"; asset: "settings/native-suite/display.png" }
++            DisplayArrangement {
++                id: arrangement
++                width: parent.width
++                editor: typeof planuxDisplaysEditor !== "undefined" ? planuxDisplaysEditor : null
++                visible: !!editor && editor.enabled
++            }
+             Rectangle {
++                visible: !arrangement.editor || !arrangement.editor.enabled
+                 width: parent.width; height: serviceState.displays && serviceState.displays.length > 0 ? 158 + displayRows.implicitHeight : 92
+                 radius: 12; color: ThemeTokens.isDark ? "#303031" : "#f7f7f7"
+                 Item {

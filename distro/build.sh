@@ -12,7 +12,7 @@ kernel_sha256=81764a545072d160748beff4d9de2e7d95aa9f16e8261110288f067a2cc61d71
 archive="${cache_dir}/downloads/buildroot-${buildroot_version}.tar.xz"
 kernel_archive="${cache_dir}/downloads/linux/linux-${kernel_version}.tar.xz"
 buildroot_dir="${cache_dir}/buildroot-${buildroot_version}"
-output_dir="${cache_dir}/output-c"
+output_dir="${cache_dir}/output-c-glibc"
 release_dir="${source_dir}/release/0.2"
 
 mkdir -p "${cache_dir}/downloads" "${release_dir}"
@@ -51,12 +51,14 @@ if [[ -f "${platform_stamp}" && "$(cat "${platform_stamp}")" != "${platform_sha}
   make -C "${buildroot_dir}" O="${output_dir}" clean
 fi
 make -C "${buildroot_dir}" O="${output_dir}" BR2_EXTERNAL="${source_dir}" planux_c_x86_64_defconfig
-make -C "${buildroot_dir}" O="${output_dir}" planux-base-dirclean planux-codex-dirclean
+br=(make -C "${buildroot_dir}" O="${output_dir}")
+source "${source_dir}/tools/package-cache.sh"
+refresh_base
 make -C "${buildroot_dir}" O="${output_dir}" -j"$(nproc)"
 python3 "${source_dir}/tools/check-builtin-apps.py" --codex-only "${output_dir}/images/rootfs.ext4"
 
 exec 9>"${source_dir}/release/.image.lock"
-flock -n 9 || { echo 'Power off Planux before publishing a new system image.' >&2; exit 1; }
+flock -n 9 || { echo 'Another image build is publishing a release.' >&2; exit 1; }
 cp "${output_dir}/images/bzImage" "${release_dir}/bzImage"
 cp "${output_dir}/images/rootfs.ext4" "${release_dir}/rootfs.ext4"
 cp "${output_dir}/.config" "${release_dir}/buildroot.config"

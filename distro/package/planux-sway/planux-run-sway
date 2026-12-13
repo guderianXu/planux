@@ -1,55 +1,47 @@
 #!/bin/dash
 set -eu
 
-requested=${PLANUX_RENDERER:-software}
-if [ -r /etc/planux-renderer ]; then
-    IFS= read -r requested < /etc/planux-renderer || :
+. /usr/libexec/planux-renderers
+IFS= read -r cmdline < /proc/cmdline || :
+select_renderers gles2
+if [ -n "$display" ]; then export WLR_DRM_DEVICES="/dev/dri/$display"; fi
+if [ -n "${PLANUX_PLAOS_FALLBACK:-}" ]; then
+    export PLANUX_RENDERER_REASON="plaos-$PLANUX_PLAOS_FALLBACK-startup-failed"
 fi
-# The boot option overrides the installed preference for recovery boots.
-if IFS= read -r cmdline < /proc/cmdline; then
-    set -f
-    for argument in $cmdline; do
-        case "$argument" in
-            planux.render=*) requested=${argument#planux.render=} ;;
-        esac
-    done
-    set +f
-fi
-case "$requested" in
-    software|gpu) ;;
-    *)
-        echo 'Planux: invalid renderer preference, using software' >&2
-        requested=software
-        ;;
-esac
-
 umask 077
-export PLANUX_RENDERER_REQUESTED="$requested"
-export PLANUX_RENDERER_REASON=selected-software
-export MACOS_SHELL_RENDER_TELEMETRY_JSON="${XDG_RUNTIME_DIR:?}/shell-render.json"
-started="$XDG_RUNTIME_DIR/.renderer-shell-started"
+started="${XDG_RUNTIME_DIR:?}/.renderer-shell-started"
 status="$XDG_RUNTIME_DIR/renderer.status"
-rm -f "$started" "$MACOS_SHELL_RENDER_TELEMETRY_JSON"
+rm -f "$started"
+unset WLR_RENDERER_ALLOW_SOFTWARE WLR_RENDERER_FORCE_SOFTWARE
 
-if [ "$requested" = gpu ]; then
-    export WLR_RENDERER=gles2 PLANUX_RENDERER_REASON=gpu-requested
-    unset WLR_RENDERER_ALLOW_SOFTWARE
-    printf 'requested=gpu\ncompositor=starting-gles2\nshell=pending\nreason=gpu-requested\n' > "$status"
-    if sway --config /etc/planux-sway.conf; then
-        exit 0
+for renderer in $renderers; do
+    export WLR_RENDERER="$renderer"
+    printf 'requested=%s\ncompositor=starting-%s\nshell=pending\nreason=%s\n' \
+        "$requested" "$renderer" "$PLANUX_RENDERER_REASON" > "$status"
+    if [ "$renderer" = pixman ]; then
+        export WEBKIT_DISABLE_DMABUF_RENDERER=1
+        exec sway --config /etc/planux-sway.conf
+    fi
+
+    sway --config /etc/planux-sway.conf &
+    sway_pid=$!
+    trap 'stop_renderer "$sway_pid"; exit 1' HUP INT TERM
+    attempts=0
+    while [ ! -e "$started" ] && kill -0 "$sway_pid" 2>/dev/null && [ "$attempts" -lt 40 ]; do
+        sleep 0.5
+        attempts=$((attempts + 1))
+    done
+    # Once the shell starts only the login supervisor can recover a failed
+    # compositor. Restarting it here could discard an active screen lock.
+    if [ ! -e "$started" ] && kill -0 "$sway_pid" 2>/dev/null; then
+        stop_renderer "$sway_pid"
+        result=1
     else
-        result=$?
+        result=0
+        wait "$sway_pid" || result=$?
     fi
-    # The login supervisor owns failure recovery after the desktop starts.
-    # A compositor restart here could otherwise discard an active lock.
-    if [ -e "$started" ]; then
-        exit "$result"
-    fi
-    echo 'Planux: Sway GPU startup failed, retrying with Pixman' >&2
-    export PLANUX_RENDERER_REASON=sway-gpu-startup-failed
-fi
-
-export WLR_RENDERER=pixman
-printf 'requested=%s\ncompositor=starting-pixman\nshell=pending\nreason=%s\n' \
-    "$requested" "$PLANUX_RENDERER_REASON" > "$status"
-exec sway --config /etc/planux-sway.conf
+    trap - HUP INT TERM
+    if [ -e "$started" ]; then exit "$result"; fi
+    echo "Planux: Sway $renderer startup failed, trying next renderer" >&2
+    export PLANUX_RENDERER_REASON="sway-$renderer-startup-failed"
+done

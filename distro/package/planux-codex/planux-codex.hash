@@ -1,2 +1,7 @@
-# Digest published with the upstream GitHub release.
-sha256  9ea3669c8878de6578d8ad86653362d9f06b2bc285247a15857a7f845ce13dec  codex-package-x86_64-unknown-linux-musl.tar.gz
+# Source archives and the Linux voice payload verified locally.
+sha256  dbdb81e2aedd59ed9e0fdcef95455e7a678eab42126622d42b7014291a590678  codex-rust-v0.177.3.tar.gz
+sha256  b0b188d1f1d851abd78337818a28a15e84f143b082ce966976e9206617684373  90a65f887a0c0f048f3784afbcb320b373c8a2e0.tar.gz
+sha256  1f073be2c74e5e2377e7e0590ba428b1638f38e22939bc1796f8d9040187c008  codex-0.177.3-linux-x64.tgz
+# OpenAI rusty-v8-v152.2.0 release digests.
+sha256  b3b490f2aa809eda7f6ac727f851fb00ce8355be72827577cfaac28c7137dbcd  librusty_v8_ptrcomp_sandbox_release_x86_64-unknown-linux-gnu.a.gz
+sha256  3e4d5fecdbe0f98a6017e69d7ca82519a77fb032c5eb5e4cdbecdd3e2ec519d5  src_binding_ptrcomp_sandbox_release_x86_64-unknown-linux-gnu.rs

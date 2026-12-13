@@ -60,65 +60,22 @@ static void load_wireless_drivers(void)
     globfree(&devices);
 }
 
-static int setup_codex_guest(void)
+static const char *desktop_session(char *cmdline, int desktop_installed)
 {
-    char cmdline[4096], *save;
-    int requested = 0;
-    unsigned int proxy_port = 0;
-    if (power_read("/proc/cmdline", cmdline, sizeof(cmdline)) < 0) return 0;
-    for (char *arg = strtok_r(cmdline, " ", &save); arg;
-         arg = strtok_r(NULL, " ", &save)) {
-        if (strcmp(arg, "planux.codex=1") == 0) requested = 1;
-        const char key[] = "planux.codex_proxy_port=";
-        if (strncmp(arg, key, sizeof(key) - 1) != 0) continue;
-        const char *number = arg + sizeof(key) - 1;
-        char *end;
-        unsigned long port = strtoul(number, &end, 10);
-        if (end != number && !*end && port > 0 && port <= 65535)
-            proxy_port = (unsigned int)port;
+    const char *session = NULL;
+    int legacy_sway = 0;
+    char *save;
+    for (char *arg = strtok_r(cmdline, " \t", &save); arg;
+         arg = strtok_r(NULL, " \t", &save)) {
+        if (!strcmp(arg, "planux.sway=1")) legacy_sway = 1;
+        if (!strcmp(arg, "planux.desktop=sway")) session = "sway";
+        if (!strcmp(arg, "planux.desktop=plaos")) session = "plaos";
+        if (!strcmp(arg, "planux.desktop=weston")) session = "weston";
     }
-    if (!requested) return 0;
-    if (access("/data/codex-dist/bin/codex", X_OK) < 0) {
-        perror("Planux: Codex debug disk");
-        return 0;
-    }
-
-    char netinfo[1024];
-    if (power_read("/proc/net/pnp", netinfo, sizeof(netinfo)) == 0) {
-        FILE *resolver = fopen("/etc/resolv.conf", "w");
-        if (resolver) {
-            for (char *line = strtok_r(netinfo, "\n", &save); line;
-                 line = strtok_r(NULL, "\n", &save)) {
-                if (strncmp(line, "nameserver ", 11) == 0)
-                    fprintf(resolver, "%s\n", line);
-            }
-            if (fclose(resolver) != 0) perror("Planux: write /etc/resolv.conf");
-        } else perror("Planux: open /etc/resolv.conf");
-    } else perror("Planux: DHCP DNS");
-
-    setenv("CODEX_HOME", "/data/.codex", 1);
-    setenv("SSL_CERT_FILE", "/data/ca-certificates.crt", 1);
-    setenv("SHELL", "/bin/sh", 1);
-    setenv("TERM", "xterm-256color", 1);
-    if (proxy_port) {
-        char proxy[48];
-        snprintf(proxy, sizeof(proxy), "http://10.0.2.2:%u", proxy_port);
-        setenv("HTTPS_PROXY", proxy, 1);
-        setenv("HTTP_PROXY", proxy, 1);
-        setenv("NO_PROXY", "localhost,127.0.0.1,::1", 1);
-    }
-    puts("Planux: Codex debug guest (codex login --device-auth)");
-    return 1;
-}
-
-static int has_boot_argument(const char *argument)
-{
-    char cmdline[4096], *save;
-    if (power_read("/proc/cmdline", cmdline, sizeof(cmdline)) < 0) return 0;
-    for (char *arg = strtok_r(cmdline, " ", &save); arg;
-         arg = strtok_r(NULL, " ", &save))
-        if (strcmp(arg, argument) == 0) return 1;
-    return 0;
+    if (session) return session;
+    if (legacy_sway) return "sway";
+    // The command-line profile shares this init and has no desktop launcher.
+    return desktop_installed ? "plaos" : NULL;
 }
 
 static void open_console(const char *device)
@@ -137,24 +94,15 @@ static void open_console(const char *device)
     if (fd > 2) close(fd);
 }
 
-static pid_t start_desktop_preview(int native_boot)
+static pid_t start_desktop_preview(const char *session)
 {
     const char *launcher = "/usr/bin/desktop-preview";
     if (access(launcher, X_OK) < 0) return -1;
 
     pid_t pid = fork();
     if (pid == 0) {
-        if (native_boot) {
-            open_console("/dev/tty1");
-            if (setenv("SEATD_VTBOUND", "1", 1) < 0) {
-                perror("init: desktop seat");
-                _exit(1);
-            }
-        } else if (setsid() < 0) {
-            perror("init: desktop preview session");
-            _exit(1);
-        }
-        execl(launcher, launcher, (char *)NULL);
+        open_console("/dev/tty1");
+        execl(launcher, launcher, session, (char *)NULL);
         perror("init: desktop preview");
         _exit(127);
     }
@@ -188,9 +136,6 @@ static void finish_shutdown(pid_t shell_pid, pid_t power_pid, pid_t proxy_pid,
         kill(shell_pid, SIGTERM);
     }
     sync();
-    if (umount2("/data", MNT_DETACH) < 0 && errno != EINVAL)
-        fprintf(stderr, "init: unmount /data: %s\n", strerror(errno));
-    sync();
     int command = shutdown_mode == 2 ? RB_AUTOBOOT : RB_POWER_OFF;
     fprintf(stderr, "Planux: %s\n", shutdown_mode == 2 ? "rebooting" :
             "powering off");
@@ -218,20 +163,20 @@ int main(void)
     power_enable_swap();
     load_wireless_drivers();
     make_directory("/data");
-    int native_boot = has_boot_argument("planux.native=1");
-    int sway_boot = has_boot_argument("planux.sway=1");
-    int protected_desktop = native_boot && sway_boot;
-    if (!native_boot && mount("/dev/vdb", "/data", "ext4", 0, NULL) < 0)
-        fprintf(stderr, "init: /data unavailable: %s\n", strerror(errno));
-    int codex_guest = setup_codex_guest();
+    char cmdline[4096];
+    if (power_read("/proc/cmdline", cmdline, sizeof(cmdline)) != 0) {
+        perror("init: read boot options");
+        cmdline[0] = '\0';
+    }
+    const char *session = desktop_session(cmdline, access("/usr/bin/desktop-preview", X_OK) == 0);
+    int desktop_boot = session && strcmp(session, "weston") != 0;
     pid_t proxy_pid = start_default_proxy();
     if (sethostname("planux", 6) < 0) perror("init: hostname");
-    puts(native_boot ? "Planux 0.2 - UEFI desktop preview" :
-         "Planux 0.2 - C commands (type help)");
+    if (!desktop_boot) puts("Planux 0.2");
 
     pid_t power_pid = fork();
     if (power_pid == 0) {
-        if (sway_boot)
+        if (desktop_boot)
             execl("/sbin/planux-powerd", "planux-powerd", "--lock-desktop", (char *)NULL);
         else
             execl("/sbin/planux-powerd", "planux-powerd", (char *)NULL);
@@ -239,15 +184,15 @@ int main(void)
         _exit(127);
     }
     if (power_pid < 0) perror("init: fork planux-powerd");
-    pid_t desktop_pid = start_desktop_preview(native_boot);
-    if (native_boot && !protected_desktop && desktop_pid < 0) show_native_console();
+    pid_t desktop_pid = session ? start_desktop_preview(session) : -1;
+    if (!desktop_boot && desktop_pid < 0) show_native_console();
 
     pid_t shell_pid = -1;
     while (!shutdown_mode) {
-        if (protected_desktop) {
+        if (desktop_boot) {
             if (desktop_pid < 0) {
                 sleep(1);
-                desktop_pid = start_desktop_preview(native_boot);
+                desktop_pid = start_desktop_preview(session);
                 continue;
             }
             pid_t finished = waitpid(-1, NULL, 0);
@@ -263,13 +208,11 @@ int main(void)
             continue;
         }
         if (shell_pid == 0) {
-            const char *console = "/dev/ttyS0";
-            if (native_boot) console = desktop_pid > 0 ? "/dev/tty2" : "/dev/tty1";
-            open_console(console);
-            setenv("PATH", codex_guest ?
-                   "/bin:/sbin:/usr/bin:/usr/sbin:/data/codex-dist/bin:/data/codex-dist/codex-path" :
-                   "/bin:/sbin:/usr/bin:/usr/sbin", 1);
+            open_console(desktop_pid > 0 ? "/dev/tty2" : "/dev/tty1");
+            setenv("PATH", "/bin:/sbin:/usr/bin:/usr/sbin", 1);
             setenv("HOME", "/data", 1);
+            setenv("LANG", "C.UTF-8", 0);
+            setenv("TERM", "linux", 0);
             if (chdir("/data") < 0 && chdir("/") < 0)
                 perror("init: chdir");
             execl("/bin/sh", "sh", (char *)NULL);
@@ -292,11 +235,9 @@ int main(void)
             if (finished == desktop_pid && finished > 0) {
                 fprintf(stderr, "init: desktop preview exited\n");
                 desktop_pid = -1;
-                if (native_boot) {
-                    show_native_console();
-                    kill(-shell_pid, SIGTERM);
-                    kill(shell_pid, SIGTERM);
-                }
+                show_native_console();
+                kill(-shell_pid, SIGTERM);
+                kill(shell_pid, SIGTERM);
             }
             if (finished < 0 && errno != EINTR) {
                 perror("init: waitpid");

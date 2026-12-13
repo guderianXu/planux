@@ -1,0 +1,83 @@
+Signal the first presented preview frame and match the active DRM node.
+
+--- a/linux-desktop/src/shell_render_runtime.cpp
++++ b/linux-desktop/src/shell_render_runtime.cpp
+@@ -1,6 +1,9 @@
+ #include <vulkan/vulkan.h>
+ #include "shell_render_runtime.h"
+ #include <QScreen>
++#include <QSaveFile>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
+ #include <QThread>
+ #include <QTimer>
+ #include <QtMath>
+@@ -37,6 +40,7 @@
+ {
+     AsyncTransientJsonWriter telemetryWriter;
+     bool gpu = qEnvironmentVariable("MACOS_SHELL_RENDER_MODE") == QStringLiteral("vulkan");
++    QString readyFile = qEnvironmentVariable("PLANUX_SHELL_READY");
+     QString path = qEnvironmentVariable("MACOS_SHELL_RENDER_TELEMETRY_JSON");
+     QString expected = qEnvironmentVariable("MACOS_SHELL_VULKAN_DEVICE_UUID").toLower();
+     QVulkanInstance instance;
+@@ -96,6 +100,11 @@
+         }
+         QVector<VkPhysicalDevice> devices(count);
+         vkEnumeratePhysicalDevices(d->instance.vkInstance(), &count, devices.data());
++        // On hybrid machines the discrete GPU may have no display attached.
++        const auto node = qgetenv("PLANUX_RENDER_NODE");
++        struct stat renderNode{};
++        const bool matchDrm = count > 1 && !node.isEmpty() &&
++                              ::stat(node.constData(), &renderNode) == 0;
+         for (auto device : devices)
+         {
+             VkPhysicalDeviceProperties properties{};
+@@ -103,6 +112,14 @@
+             if (properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU &&
+                 properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+                 continue;
++            if (matchDrm) {
++                VkPhysicalDeviceDrmPropertiesEXT drm{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
++                VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
++                props.pNext = &drm;
++                vkGetPhysicalDeviceProperties2(device, &props);
++                if (!drm.hasRender || drm.renderMajor != major(renderNode.st_rdev) ||
++                    drm.renderMinor != minor(renderNode.st_rdev)) continue;
++            }
+             const auto id = uuid(device);
+             if (!d->expected.isEmpty() && id != d->expected)
+                 continue;
+@@ -140,7 +157,7 @@
+         watchScreen(qGuiApp->primaryScreen());
+         connect(qGuiApp, &QGuiApplication::primaryScreenChanged, this, watchScreen);
+     }
+-    if (d->gpu || !d->path.isEmpty())
++    if (d->gpu || !d->path.isEmpty() || !d->readyFile.isEmpty())
+         qGuiApp->installEventFilter(this);
+     connect(qGuiApp, &QCoreApplication::aboutToQuit, this, [this] { flush(true); });
+     flush(true);
+@@ -225,6 +242,24 @@
+                 Qt::QueuedConnection);
+         },
+         Qt::DirectConnection);
++    // A single notification keeps the launch protocol independent of telemetry.
++    if (!d->readyFile.isEmpty() && window->objectName() == QStringLiteral("desktopSessionRoot")) {
++        connect(window, &QQuickWindow::frameSwapped, window, [this, window] {
++            {
++                QMutexLocker lock(&d->mutex);
++                if (!d->error.isEmpty()) return; // Vulkan validation already queued exit.
++            }
++            if (!d->gpu && window->rendererInterface()->graphicsApi() != QSGRendererInterface::OpenGL) {
++                qCritical("Planux: unexpected Qt Quick backend");
++                QCoreApplication::exit(70);
++                return;
++            }
++            QSaveFile marker(d->readyFile);
++            const auto pid = QByteArray::number(QCoreApplication::applicationPid()) + '\n';
++            if (!marker.open(QIODevice::WriteOnly) || marker.write(pid) != pid.size() || !marker.commit())
++                qWarning() << "Planux: cannot signal first frame" << marker.errorString();
++        }, Qt::SingleShotConnection);
++    }
+     if (d->path.isEmpty()) return false;
+     connect(
+         window, &QQuickWindow::afterSynchronizing, this,

@@ -1,0 +1,115 @@
+Subject: [PATCH] Keep Activity Monitor focused on the measurements
+
+--- a/linux-desktop/qml/MacosDesktop/ActivityMonitorWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/ActivityMonitorWindow.qml
+@@ -262,5 +262,5 @@
+     property var tabOrders: ({})
+     readonly property var allColumns: ({
+-        cpu:[{title:"进程名称",key:"name",width:220},{title:"% CPU",key:"cpuPercent",width:86},{title:"CPU 时间",key:"cpuSeconds",width:110},{title:"% GPU",key:"gpuPercent",width:78,help:"采样间隔内峰值引擎利用率；驱动不支持或无法安全归属时显示 —。"},{title:"GPU 时间",key:"gpuTimeSeconds",width:96,help:"当前可安全归属并可读取的 DRM 客户端累计引擎忙碌时间之和；这不是进程生命周期时间。NVIDIA 进程采样不提供该累计值。"},{title:"线程",key:"threads",width:66},{title:"PID",key:"pid",width:76},{title:"用户",key:"userName",width:112}],
++        cpu:[{title:"进程名称",key:"name",width:220},{title:"% CPU",key:"cpuPercent",width:86},{title:"CPU 时间",key:"cpuSeconds",width:110},{title:"% GPU",key:"gpuPercent",width:78,help:"本次采样中最繁忙的 GPU 引擎使用率"},{title:"GPU 时间",key:"gpuTimeSeconds",width:96,help:"该进程当前各 GPU 引擎累计忙碌时间之和"},{title:"线程",key:"threads",width:66},{title:"PID",key:"pid",width:76},{title:"用户",key:"userName",width:112}],
+         memory:[{title:"进程名称",key:"name",width:220},{title:"常驻内存",key:"residentBytes",width:118},{title:"线程",key:"threads",width:66},{title:"PID",key:"pid",width:76},{title:"用户",key:"userName",width:112}],
+         disk:[{title:"进程名称",key:"name",width:220},{title:"读取的数据",key:"readBytes",width:108},{title:"写入的数据",key:"writeBytes",width:108},{title:"读取/秒",key:"readBytesPerSecond",width:104},{title:"写入/秒",key:"writeBytesPerSecond",width:104},{title:"PID",key:"pid",width:72}],
+@@ -279,5 +279,5 @@
+         }
+         var state=tabColumns[tab], result=[], order=tabOrders[tab]||[]
+-        order.forEach(function(key) { var c=columnSpec(tab,key);if(c&&(key==="name"||state[key].visible!==false))result.push({title:c.title,key:key,width:Math.max(key==="name"?220:48,Number(state[key].width||c.width))}) })
++        order.forEach(function(key) { var c=columnSpec(tab,key);if(c&&(key==="name"||state[key].visible!==false))result.push({title:c.title,key:key,help:c.help || "",width:Math.max(key==="name"?220:48,Number(state[key].width||c.width))}) })
+         return result
+     }
+@@ -440,14 +440,8 @@
+                 anchors.fill:parent
+                 Rectangle { anchors.fill:parent;color:ThemeTokens.windowBackground }
+-                Rectangle {
+-                    id: notice
+-                    width:parent.width;height:monitor.selectedTab==="memory"?42:(monitor.selectedTab==="energy"||monitor.selectedTab==="network"?30:0)
+-                    visible:height>0;color:ThemeTokens.sidebarBackground
+-                    Text { anchors.fill:parent;anchors.leftMargin:14;anchors.rightMargin:14;verticalAlignment:Text.AlignVCenter;font.pixelSize:WindowStyle.captionSize;color:ThemeTokens.mutedText;text:monitor.selectedTab==="memory"?"Linux PSI avg10：最近 10 秒内部分任务停顿（some）及所有非空闲任务同时停顿（full）的时间百分比；不可用时显示内存使用率。":monitor.selectedTab==="energy"?"进程能耗评分不可用，显示 CPU 活动。":"不估算逐进程流量；表格显示实际支持的物理网络接口。";wrapMode:monitor.selectedTab==="memory"?Text.Wrap:Text.NoWrap;elide:monitor.selectedTab==="memory"?Text.ElideNone:Text.ElideRight }
+-                }
+                 Flickable {
+                     id:tableViewport
+                     objectName:"activityTableViewport"
+-                    anchors.left:parent.left;anchors.right:parent.right;anchors.top:notice.bottom;anchors.bottom:feedbackBar.top
++                    anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.bottom:feedbackBar.top
+                     clip:true;contentWidth:Math.max(width,monitor.columns.reduce(function(a,c,i){return a+monitor.columnWidth(i)},0));contentHeight:height
+                     flickableDirection:Flickable.HorizontalFlick
+@@ -573,5 +567,5 @@
+                         }
+                         ScrollBar.vertical:ScrollBar { policy:ScrollBar.AsNeeded }
+-                        Text { anchors.centerIn:parent;text:monitor.model.busy?(monitor.selectedTab==="network"?"正在读取网络接口…":"正在读取进程…"):(monitor.selectedTab==="network"?"没有可用的受支持网络接口":"没有匹配的进程");visible:processList.count===0;color:ThemeTokens.mutedText;font.pixelSize:WindowStyle.bodySize }
++                        Text { anchors.centerIn:parent;text:monitor.model.busy?(monitor.selectedTab==="network"?"正在读取网络接口…":"正在读取进程…"):(monitor.selectedTab==="network"?"暂无网络接口":"没有匹配的进程");visible:processList.count===0;color:ThemeTokens.mutedText;font.pixelSize:WindowStyle.bodySize }
+                     }
+                     ScrollBar.horizontal:ScrollBar { policy:ScrollBar.AsNeeded }
+@@ -612,5 +606,5 @@
+                             :[{label:"CPU 活动：",value:monitor.percent(monitor.stats.cpuUserPercent+monitor.stats.cpuSystemPercent),color:"#38bcea"},{label:"评分：",value:"不可用"}]
+                         property var rightRows:monitor.selectedTab==="cpu"?[{label:"线程：",value:monitor.value(monitor.stats.threadCount)},{label:"进程：",value:monitor.value(monitor.stats.processCount)}]
+-                            :monitor.selectedTab==="memory"?[{label:monitor.chartStats.linuxMemoryPsiAvailable===true?"部分停顿 avg10：":"可用内存：",value:monitor.chartStats.linuxMemoryPsiAvailable===true?monitor.percent(monitor.chartStats.linuxMemoryPsiSomeAvg10Percent):monitor.bytes(monitor.chartStats.memoryAvailableBytes),color:"#4faf59"},{label:monitor.chartStats.linuxMemoryPsiAvailable===true?"全部停顿 avg10：":"交换总量：",value:monitor.chartStats.linuxMemoryPsiAvailable===true?monitor.percent(monitor.chartStats.linuxMemoryPsiFullAvg10Percent):monitor.bytes(monitor.chartStats.swapTotalBytes),color:"#ed6660"}]
++                            :monitor.selectedTab==="memory"?[{label:monitor.chartStats.linuxMemoryPsiAvailable===true?"部分停顿：":"可用内存：",value:monitor.chartStats.linuxMemoryPsiAvailable===true?monitor.percent(monitor.chartStats.linuxMemoryPsiSomeAvg10Percent):monitor.bytes(monitor.chartStats.memoryAvailableBytes),color:"#4faf59"},{label:monitor.chartStats.linuxMemoryPsiAvailable===true?"全部停顿：":"交换总量：",value:monitor.chartStats.linuxMemoryPsiAvailable===true?monitor.percent(monitor.chartStats.linuxMemoryPsiFullAvg10Percent):monitor.bytes(monitor.chartStats.swapTotalBytes),color:"#ed6660"}]
+                             :monitor.selectedTab==="disk"?[{label:"读取/秒：",value:monitor.bytes(monitor.chartStats.diskReadBytesPerSecond,true),color:"#37b9ed"},{label:"写入/秒：",value:monitor.bytes(monitor.chartStats.diskWriteBytesPerSecond,true),color:"#ed6660"}]
+                             :monitor.selectedTab==="network"?[{label:"下载：",value:monitor.bytes(monitor.chartStats.networkReceiveBytesPerSecond,true),color:"#37b9ed"},{label:"上传：",value:monitor.bytes(monitor.chartStats.networkSendBytesPerSecond,true),color:"#ed6660"}]
+@@ -633,5 +627,12 @@
+                             clock: rollingWindowMs > 0 ? monitor.model : null
+                             history: monitor.chartHistory
+-                            title:monitor.selectedTab==="memory"?(monitor.chartStats.linuxMemoryPsiAvailable===true?"内存压力 (PSI)":"内存使用率（PSI 不可用）"):monitor.selectedTab==="disk"?"磁盘吞吐":monitor.selectedTab==="network"?"整机网络流量":monitor.selectedTab==="energy"?"CPU活动趋势":"CPU负载";unit:monitor.selectedTab==="cpu"||monitor.selectedTab==="memory"?"%":monitor.selectedTab==="disk"||monitor.selectedTab==="network"?"B/s":"不可用";fixedMaximum:monitor.selectedTab==="cpu"?100:monitor.selectedTab==="memory"?(monitor.chartStats.linuxMemoryPsiAvailable===true?10:100):0;mirrored:monitor.selectedTab==="disk"||monitor.selectedTab==="network";doubleClickHint:monitor.selectedTab==="cpu"?"双击查看 CPU 历史记录":"";series:monitor.selectedTab==="energy"?[]:monitor.selectedTab==="memory"?(monitor.chartStats.linuxMemoryPsiAvailable===true?[{key:"linuxMemoryPsiSomeAvg10Percent",color:"#4faf59",fill:true},{key:"linuxMemoryPsiFullAvg10Percent",color:"#ed6660",fill:false}]:[{ratio:true,color:"#4faf59",fill:true}]):monitor.selectedTab==="disk"?[{key:"diskReadBytesPerSecond",color:"#37b9ed",fill:true},{key:"diskWriteBytesPerSecond",color:"#ed6660",fill:true}]:monitor.selectedTab==="network"?[{key:"networkReceiveBytesPerSecond",color:"#37b9ed",fill:true},{key:"networkSendBytesPerSecond",color:"#ed6660",fill:true}]:[{cpuOuter:true,color:"#37b9ed",fill:true},{key:"cpuSystemPercent",color:"#ed6660",fill:true}];onPrimaryDoubleClicked:if(monitor.selectedTab==="cpu")monitor.openCpuHistory() }
++                            HoverHandler {
++                                id: pressureHover
++                                enabled: monitor.selectedTab === "memory" && monitor.chartStats.linuxMemoryPsiAvailable === true
++                            }
++                            ToolTip.visible: pressureHover.enabled && pressureHover.hovered
++                            ToolTip.delay: 500
++                            ToolTip.text: "近 10 秒内，部分或全部活跃任务等待内存的时间占比（PSI）"
++                            title:monitor.selectedTab==="memory"?(monitor.chartStats.linuxMemoryPsiAvailable===true?"内存压力":"内存使用率"):monitor.selectedTab==="disk"?"磁盘吞吐":monitor.selectedTab==="network"?"整机网络流量":monitor.selectedTab==="energy"?"CPU活动趋势":"CPU负载";unit:monitor.selectedTab==="cpu"||monitor.selectedTab==="memory"?"%":monitor.selectedTab==="disk"||monitor.selectedTab==="network"?"B/s":"不可用";fixedMaximum:monitor.selectedTab==="cpu"?100:monitor.selectedTab==="memory"?(monitor.chartStats.linuxMemoryPsiAvailable===true?10:100):0;mirrored:monitor.selectedTab==="disk"||monitor.selectedTab==="network";doubleClickHint:monitor.selectedTab==="cpu"?"双击查看 CPU 历史记录":"";series:monitor.selectedTab==="energy"?[]:monitor.selectedTab==="memory"?(monitor.chartStats.linuxMemoryPsiAvailable===true?[{key:"linuxMemoryPsiSomeAvg10Percent",color:"#4faf59",fill:true},{key:"linuxMemoryPsiFullAvg10Percent",color:"#ed6660",fill:false}]:[{ratio:true,color:"#4faf59",fill:true}]):monitor.selectedTab==="disk"?[{key:"diskReadBytesPerSecond",color:"#37b9ed",fill:true},{key:"diskWriteBytesPerSecond",color:"#ed6660",fill:true}]:monitor.selectedTab==="network"?[{key:"networkReceiveBytesPerSecond",color:"#37b9ed",fill:true},{key:"networkSendBytesPerSecond",color:"#ed6660",fill:true}]:[{cpuOuter:true,color:"#37b9ed",fill:true},{key:"cpuSystemPercent",color:"#ed6660",fill:true}];onPrimaryDoubleClicked:if(monitor.selectedTab==="cpu")monitor.openCpuHistory() }
+                         Item {
+                             id:rightRowsArea;x:parent.width*2/3;y:0;width:parent.width/3;height:parent.height
+@@ -670,5 +671,5 @@
+             Text { x:20;y:22;width:parent.width-40;text:"确定要退出此进程吗？";font.pixelSize:17;font.weight:Font.DemiBold;color:ThemeTokens.textStrong }
+             Text { x:20;y:62;width:parent.width-40;text:stopDialog.targetName;textFormat:Text.PlainText;font.pixelSize:WindowStyle.bodySize;color:ThemeTokens.textStrong;elide:Text.ElideRight }
+-            Text { x:20;y:91;width:parent.width-40;text:"退出会发送正常退出请求。强制退出可能导致未保存的数据丢失。";font.pixelSize:WindowStyle.detailSize;color:ThemeTokens.mutedText;wrapMode:Text.Wrap }
++            Text { x:20;y:91;width:parent.width-40;text:"强制退出可能会丢失未保存的更改。";font.pixelSize:WindowStyle.detailSize;color:ThemeTokens.mutedText;wrapMode:Text.Wrap }
+             Row {
+                 anchors.right:parent.right;anchors.rightMargin:16;anchors.bottom:parent.bottom;anchors.bottomMargin:16;spacing:8
+--- a/linux-desktop/qml/MacosDesktop/ActivityMonitorInspectorWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/ActivityMonitorInspectorWindow.qml
+@@ -50,9 +50,9 @@
+         var state = String((detail || {}).status || "unavailable")
+         if (state === "loading") return "正在读取…"
+-        if (state === "denied") return "权限不足，无法读取。"
+-        if (state === "disappeared") return "读取期间进程已退出。"
+-        if (state === "identity-changed") return "PID 已被其他进程复用，结果已丢弃。"
+-        if (state === "empty") return "当前没有数据。"
+-        if (state === "partial") return "部分项目读取失败；以下仍显示已读取的数据。"
++        if (state === "denied") return "权限不足"
++        if (state === "disappeared") return "进程已退出"
++        if (state === "identity-changed") return "进程已更换"
++        if (state === "empty") return "暂无数据"
++        if (state === "partial") return "部分数据缺失"
+         if (state === "invalid-request") return "请求无效。"
+         return "数据不可用。"
+@@ -196,5 +196,5 @@
+                 x: 16; y: 57; width: parent.width - 32
+                 visible: inspector.inspectedKey !== "" && !inspector.live
+-                text: "进程已退出或不可用，保留最后一次采样。"
++                text: "进程已停止更新，显示最后一次采样"
+                 font.pixelSize: 11
+                 color: ThemeTokens.mutedText
+@@ -325,5 +325,5 @@
+                         visible: inspector.filesDetail.truncated === true
+                         width: ListView.view ? ListView.view.width : 0; height: visible ? implicitHeight + 4 : 0
+-                        text: "结果已截断，仅显示前 256 项。"; color: ThemeTokens.mutedText; font.pixelSize: 11
++                        text: "仅显示前 256 项"; color: ThemeTokens.mutedText; font.pixelSize: 11
+                     }
+                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+--- a/linux-desktop/qml/MacosDesktop/ActivityMonitorEnergySummary.qml
++++ b/linux-desktop/qml/MacosDesktop/ActivityMonitorEnergySummary.qml
+@@ -34,5 +34,4 @@
+         series: [{cpuOuter: true, color: "#38a8e8", fill: true}, {key: "cpuSystemPercent", color: "#f05a57", fill: true}]
+     }
+-    Text { x: 10; y: 27; visible: !cpuChart.hasValues; text: "等待采样"; color: ThemeTokens.tertiaryText; font.pixelSize: 10 }
+ 
+     Item {
+@@ -60,5 +59,5 @@
+         objectName: "energyBatteryHistoryChart"
+         x: parent.width * 2 / 3 + 1; y: 1; width: parent.width / 3 - 2; height: parent.height - 2
+-        title: "电池电量 · 本次监测"
++        title: "电池电量"
+         unit: "%"
+         fixedMaximum: 100

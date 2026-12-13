@@ -1,0 +1,16 @@
+Subject: [PATCH] Deliver pointer leave events to client-side decorations
+
+A pointer can leave directly from a decoration into a different surface.
+Give the decoration the event so it can clear its hovered controls.
+
+--- a/src/plugins/platforms/wayland/qwaylandwindow.cpp
++++ b/src/plugins/platforms/wayland/qwaylandwindow.cpp
+@@ -1249,6 +1249,8 @@
+     const QPointingDevice *device = QPointingDevice::primaryPointingDevice(inputDevice->seatname());
+     if (e.type == QEvent::Leave) {
+         if (mWindowDecorationEnabled) {
++            QEvent leave(QEvent::Leave);
++            QCoreApplication::sendEvent(mWindowDecoration.get(), &leave);
+             if (mMouseEventsInContentArea)
+                 QWindowSystemInterface::handleLeaveEvent(window());
+         } else {

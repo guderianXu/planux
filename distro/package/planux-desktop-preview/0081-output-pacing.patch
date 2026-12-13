@@ -1,0 +1,403 @@
+--- a/linux-desktop/rendering/output_target_cache.h
++++ b/linux-desktop/rendering/output_target_cache.h
+@@ -46,7 +46,7 @@
+     }
+ private:
+     struct Entry { OutputTargetKey key; std::unique_ptr<Resource> resource; };
+-    std::array<Entry, 2> m_entries;
++    std::array<Entry, 6> m_entries;
+     std::uint64_t m_generation = 0;
+     std::size_t m_next = 0;
+ };
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -1119,7 +1119,7 @@
+     object[QStringLiteral("actual_frame_available_callbacks")] = m_actualFrameCallbackCount;
+     object[QStringLiteral("qa_readback_count")] = m_readbackCount;
+     object["output_target_cache"] = QJsonObject{{"hits",qint64(m_reportedTargetCacheHits)},
+-        {"misses",qint64(m_reportedTargetCacheMisses)},{"capacity",2}};
++        {"misses",qint64(m_reportedTargetCacheMisses)},{"capacity",6}};
+     object["frame_scheduling"] = QJsonObject{{"deadline_enabled",m_deadlinePacing},
+         {"work_budget_ns",qint64(m_deadline.budgetNs())},{"refresh_interval_ns",qint64(m_deadline.intervalNs())},
+         {"invalid_kms_timestamps",qint64(m_invalidKmsTimestamps)},
+--- a/linux-desktop/native-session/drm_output.h
++++ b/linux-desktop/native-session/drm_output.h
+@@ -3,6 +3,7 @@
+ #include "logind_bridge.h"
+ #include "display_layout.h"
+ #include <QJsonArray>
++#include <QSet>
+ #include "../rendering/vulkan_output_contract.h"
+ #include <QMetaType>
+ Q_DECLARE_METATYPE(MacosVulkanPresentationTiming)
+@@ -40,8 +41,11 @@
+     bool hardwareCursorFailed() const { return m_cursorFailed; }
+     bool hardwareCursorNeedsShape() const { return m_cursorSupported && !m_cursorActive; }
+     void setPlanuxLocked(bool locked) {
+-        m_planuxLocked = locked;
+-        for (auto *head : m_peers) head->m_planuxLocked = locked;
++        for (auto *head : group()) {
++            const bool wasLocked = head->m_planuxLocked;
++            head->m_planuxLocked = locked;
++            if (wasLocked && !locked && head->m_modeSet && !head->m_paused) head->configureVrr();
++        }
+     }
+     QString renderNode() const { return m_renderNode; }
+     bool crossGpu() const {
+@@ -77,6 +81,21 @@
+     QJsonObject timingTelemetry() const;
+     QString cursorMode() const { return m_cursorFailed ? QStringLiteral("software-failed") : (m_cursorSupported ? (m_cursorActive ? QStringLiteral("hardware") : QStringLiteral("hardware-ready")) : QStringLiteral("software-unsupported")); }
+     double refreshRate() const;
++    double pacingRate() const {
++        double rate = refreshRate();
++        for (auto *peer : m_peers) rate = qMax(rate, peer->refreshRate());
++        return rate;
++    }
++    unsigned poolTarget() const { return m_peers.isEmpty() ? 2 : (m_peers.size() == 1 ? 4 : 6); }
++    bool scanoutBusy(uint32_t fb) const {
++        if (!fb) return false;
++        auto busy = [fb](const DrmOutput *head) {
++            return head->m_scanning == fb || head->m_submitted == fb || head->m_mailbox == fb;
++        };
++        if (busy(this)) return true;
++        for (const auto *peer : m_peers) if (busy(peer)) return true;
++        return false;
++    }
+     bool pause(QString *error = nullptr);
+     bool forcePause();
+     bool resume(LogindBridge *bridge, QString *error);
+@@ -119,6 +138,7 @@
+     void cursorCountersChanged();
+     void externalFramePresented(quint64 token, const MacosVulkanPresentationTiming &timing);
+     void outputFailed(const QString &reason);
++    void deferredFlipFailed(const QString &reason);
+ 
+ private slots:
+     void drainEvents();
+@@ -144,6 +164,19 @@
+     bool m_changing = false;
+     bool m_follower = false;
+     bool m_externalScanout = false;
++    void configureVrr(bool restore = false);
++    int m_vrrOriginal = -1;
++    bool m_vrrAvailable = false, m_vrrApplied = false;
++    // References use the renderer's FB id even when the local KMS id differs.
++    uint32_t m_scanning = 0, m_submitted = 0, m_mailbox = 0;
++    quint64 m_headFrames = 0, m_superseded = 0;
++    QSet<uint32_t> m_pool;
++    DrmOutput *m_pacer = nullptr;
++    bool m_pacerDone = false;
++    bool queueHead(DrmOutput *, uint32_t, QString *);
++    bool queueIndependent(uint32_t, quint64, QString *);
++    bool completeHead(DrmOutput *);
++    void resetHeads();
+     int m_eventFd = -1;
+     QHash<quintptr, int> m_pendingHeads;
+     static void pageFlipHandler(int fd, unsigned sequence, unsigned sec,
+--- a/linux-desktop/native-session/drm_output.cpp
++++ b/linux-desktop/native-session/drm_output.cpp
+@@ -1,4 +1,5 @@
+ #include "drm_output.h"
++#include <QTimer>
+ #include "drm_scanout_blackout.h"
+ #include <QDeadlineTimer>
+ #include "drm_mode_selection.h"
+@@ -44,6 +45,7 @@
+     bool external;
+     uint64_t token;
+     quint64 generation;
++    DrmOutput *head = nullptr;
+ };
+ DrmFlipCookieSequence flipCookies;
+ QHash<quintptr, FlipSubmission> liveFlips;
+@@ -359,16 +361,13 @@
+     m_front = 0;
+     m_pendingBuffer = -1;
+     m_modeSet = true;
++    configureVrr();
+     return true;
+ }
+ 
+ double DrmOutput::refreshRate() const
+ {
+-    if (m_mode.vrefresh > 0)
+-        return double(m_mode.vrefresh);
+-    if (m_mode.htotal == 0 || m_mode.vtotal == 0)
+-        return 0.0;
+-    return (double(m_mode.clock) * 1000.0) / (double(m_mode.htotal) * double(m_mode.vtotal));
++    return PlanuxDisplay::modeHz(m_mode);
+ }
+ 
+ bool DrmOutput::updateHardwareCursor(const QImage &image, const QPoint &position,
+@@ -655,7 +654,9 @@
+ {
+     if (!canQueueFrame() || fb == 0)
+         return error ? (*error = QStringLiteral("external output is paused or already pending"), false) : false;
+-    if (!submitPageFlip(fb, -1, true, token, error))
++    if (!m_peers.isEmpty() && m_pool.size() >= 4) {
++        if (!queueIndependent(fb, token, error)) return false;
++    } else if (!submitPageFlip(fb, -1, true, token, error))
+         return false;
+     ++m_queuedFrames;
+     return true;
+@@ -663,7 +664,7 @@
+ 
+ bool DrmOutput::waitExternalFramebuffer(QString *error)
+ {
+-    if (!m_externalPending)
++    if (!m_externalPending && m_pendingHeads.isEmpty())
+         return true;
+     return completePendingFlip(error);
+ }
+@@ -723,6 +724,7 @@
+             return false;
+         }
+     }
++    resetHeads();
+     m_front = blank;
+     m_externalPending = false;
+     m_externalToken = 0;
+@@ -778,6 +780,7 @@
+                 return false;
+             }
+             head->m_externalScanout = true;
++            head->configureVrr();
+             continue;
+         }
+         const quintptr cookie = flipCookies.allocate();
+@@ -799,6 +802,107 @@
+     return true;
+ }
+ 
++void DrmOutput::resetHeads()
++{
++    m_pacer = nullptr;
++    m_pacerDone = false;
++    for (auto *head : group())
++        head->m_scanning = head->m_submitted = head->m_mailbox = 0;
++}
++
++bool DrmOutput::queueHead(DrmOutput *head, uint32_t source, QString *error)
++{
++    const int fd = head->m_eventFd >= 0 ? head->m_eventFd : head->deviceFd();
++    const uint32_t fb = head == this ? source : head->m_imports.value(source).fb;
++    if (!fb || !head->hasCurrentDevice()) {
++        if (error) *error = QStringLiteral("missing framebuffer or stale output lease");
++        return false;
++    }
++    if (head != this && !head->m_externalScanout) {
++        uint32_t connector = head->m_connector;
++        const auto origin = (head->m_route.scan.isValid() ? head->m_route.scan : head->m_route.rect).topLeft();
++        if (drmModeSetCrtc(fd, head->m_crtc, fb, origin.x(), origin.y(), &connector, 1, &head->m_mode)) {
++            if (error) *error = QStringLiteral("secondary Vulkan modeset failed");
++            return false;
++        }
++        head->m_externalScanout = true;
++        head->configureVrr();
++        head->m_scanning = source;
++        ++head->m_headFrames;
++        return true;
++    }
++    const quintptr cookie = flipCookies.allocate();
++    if (!cookie || drmModePageFlip(fd, head->m_crtc, fb, DRM_MODE_PAGE_FLIP_EVENT,
++                                   reinterpret_cast<void *>(cookie))) {
++        if (error) *error = QStringLiteral("DRM flip failed on %1: %2").arg(head->m_route.name,
++            QString::fromLocal8Bit(strerror(errno)));
++        return false;
++    }
++    head->m_submitted = source;
++    m_pendingHeads.insert(cookie, fd);
++    liveFlips.insert(cookie, {this, fd, -1, true, m_externalToken, m_flipGeneration, head});
++    return true;
++}
++
++bool DrmOutput::queueIndependent(uint32_t source, quint64 token, QString *error)
++{
++    if (QThread::currentThread() != thread() || !m_pool.contains(source) || scanoutBusy(source)) {
++        if (error) *error = QStringLiteral("invalid or busy shared scanout image");
++        return false;
++    }
++    // Bootstrap secondary viewports with a synchronous modeset. Subsequently
++    // the fastest CRTC supplies the clock even when it is not the UI primary.
++    if (!m_pacer) {
++        m_pacer = this;
++    } else {
++        for (auto *peer : m_peers)
++            if (peer->refreshRate() > m_pacer->refreshRate()) m_pacer = peer;
++    }
++    m_externalPending = true;
++    m_externalToken = token;
++    m_pacerDone = false;
++    auto heads = m_peers;
++    heads.append(this);
++    for (auto *head : heads) {
++        if (head->m_submitted) {
++            if (head->m_mailbox) ++head->m_superseded;
++            head->m_mailbox = source;
++        } else if (!queueHead(head, source, error)) {
++            // Keep successful submissions pinned until the group is drained.
++            m_externalPending = false;
++            m_externalToken = 0;
++            return false;
++        }
++    }
++    return true;
++}
++
++bool DrmOutput::completeHead(DrmOutput *head)
++{
++    head->m_scanning = std::exchange(head->m_submitted, 0u);
++    ++head->m_headFrames;
++    if (head == m_pacer) m_pacerDone = true;
++    const auto latest = std::exchange(head->m_mailbox, 0u);
++    if (latest && !m_quiescing && !m_changing && !m_planuxLocked && !m_scanoutSealed && !m_paused) {
++        QString error;
++        if (!queueHead(head, latest, &error)) {
++            // A dock may disappear while this head waits for its old flip.
++            // Leave drmHandleEvent before re-probing or destroying any routes.
++            const auto generation = m_flipGeneration;
++            QTimer::singleShot(0, this, [this, generation, error] {
++                if (generation == m_flipGeneration) emit deferredFlipFailed(error);
++            });
++            return false;
++        }
++    }
++    if (!m_externalPending || !m_pacerDone) return false;
++    if (m_quiescing || m_planuxLocked || m_changing) return true;
++    // If several different scanout generations are still pinned, wait for a
++    // free image instead of waking the renderer into an exhausted pool.
++    for (auto fb : std::as_const(m_pool)) if (!scanoutBusy(fb)) return true;
++    return false;
++}
++
+ void DrmOutput::retirePendingFlip()
+ {
+     for (auto it = m_pendingHeads.cbegin(); it != m_pendingHeads.cend(); ++it)
+@@ -810,6 +914,7 @@
+ void DrmOutput::invalidateFlipEvents()
+ {
+     retirePendingFlip();
++    resetHeads();
+     ++m_flipGeneration;
+ }
+ 
+@@ -819,16 +924,23 @@
+     const auto found = liveFlips.constFind(cookie);
+     if (found == liveFlips.cend() || found->fd != fd)
+         return;
+-    const FlipSubmission completed = *found;
++    FlipSubmission completed = *found;
+     QPointer<DrmOutput> output = completed.output;
+     if (!output || output->m_flipGeneration != completed.generation
+         || !output->m_pendingHeads.remove(cookie)) return;
+     liveFlips.remove(cookie);
+-    // Retain the render token until the last CRTC releases the old buffer.
+-    if (!output->m_pendingHeads.isEmpty()) return;
+-    if (completed.bufferIndex >= 0)
+-        for (auto *head : output->m_peers) head->m_front = completed.bufferIndex;
+-    output->retirePendingFlip();
++    if (completed.head) {
++        if (!output->completeHead(completed.head)) return;
++        completed.token = output->m_externalToken;
++        if (completed.head != output->m_pacer) sequence = sec = usec = 0;
++    } else {
++        if (!output->m_pendingHeads.isEmpty()) return;
++        for (auto *head : output->group()) {
++            ++head->m_headFrames;
++            if (completed.bufferIndex >= 0) head->m_front = completed.bufferIndex;
++        }
++        output->retirePendingFlip();
++    }
+     if (completed.bufferIndex >= 0)
+         output->m_front = completed.bufferIndex;
+     output->m_pendingBuffer = -1;
+@@ -913,7 +1025,7 @@
+ 
+ bool DrmOutput::completePendingFlip(QString *error)
+ {
+-    if (m_pendingBuffer < 0 && !m_externalPending)
++    if (m_pendingBuffer < 0 && !m_externalPending && m_pendingHeads.isEmpty())
+         return true;
+     QDeadlineTimer deadline(2000);
+     const QPointer<DrmOutput> guard(this);
+@@ -1024,6 +1136,7 @@
+         if (deviceUsable) peer->pause();
+         else peer->forcePause();
+     }
++    m_pool.clear();
+     m_imports.clear();
+     m_eventFd = -1;
+     m_externalScanout = false;
+@@ -1046,6 +1159,10 @@
+     m_cursorActive = false;
+     m_cursorFailed = false;
+ 
++    if (canIoctl && !m_scanoutSealed && m_vrrOriginal >= 0)
++        configureVrr(true);
++    m_vrrOriginal = -1;
++    m_vrrAvailable = m_vrrApplied = false;
+     if (canIoctl && !m_planuxLocked && !m_scanoutSealed && m_modeSet && m_savedCrtc) {
+         const bool enabled = m_savedCrtc->mode_valid;
+         const int restored = drmModeSetCrtc(m_device.fd, m_savedCrtc->crtc_id,
+--- a/linux-desktop/native-session/platform_integration.cpp
++++ b/linux-desktop/native-session/platform_integration.cpp
+@@ -204,6 +204,13 @@
+         });
+     QObject::connect(m_logind.data(), &LogindBridge::deviceGone, context.data(),
+         [this](uint, uint) { failSession(QStringLiteral("leased device disappeared")); });
++    QObject::connect(m_output.data(), &DrmOutput::deferredFlipFailed, context.data(),
++        [this](const QString &reason) {
++            if (m_lock && !m_reloading && !m_failed && !m_output->paused() &&
++                !m_output->scanoutSealed() && PlanuxDisplay::fingerprint() != m_displayState &&
++                reloadDisplays(false)) return;
++            failSession(reason);
++        });
+     QObject::connect(m_output.data(), &DrmOutput::outputFailed, context.data(),
+         [this](const QString &reason) { failSession(reason); });
+ }
+@@ -588,7 +595,7 @@
+ }
+ #endif
+ QSize MacosLinuxIntegration::vulkanOutputSize() const { return m_screen ? m_screen->geometry().size() : QSize(); }
+-double MacosLinuxIntegration::vulkanRefreshRate() const { return m_output ? m_output->refreshRate() : 0.0; }
++double MacosLinuxIntegration::vulkanRefreshRate() const { return m_output ? m_output->pacingRate() : 0.0; }
+ QString MacosLinuxIntegration::vulkanRenderNode() const { return vulkanRenderNodePath(); }
+ QString MacosLinuxIntegration::vulkanConnector() const { return m_output ? m_output->connectorName() : QString(); }
+ uint MacosLinuxIntegration::vulkanRenderMajor() const { const QString path = vulkanRenderNodePath(); struct stat st{}; return !path.isEmpty() && ::stat(path.toLocal8Bit().constData(), &st) == 0 ? major(st.st_rdev) : 0; }
+--- a/linux-desktop/native-session/vulkan_output_platform.cpp
++++ b/linux-desktop/native-session/vulkan_output_platform.cpp
+@@ -159,6 +159,8 @@
+         for (auto &frame : m_frames) {
+             // A dropped submission can still be borrowed by the fence waiter.
+             if (m_waitingToken && frame.publicFrame.token == m_waitingToken) continue;
++            if (m_integration && m_integration->scanoutGroup()
++                && m_integration->scanoutGroup()->scanoutBusy(frame.fb)) continue;
+             if (!frame.acquired && !frame.pending && !frame.front) {
+                 const auto acquireStatus = m_deviceOperations.pollOwnership(m_device, frame.acquireOwnership);
+                 if (acquireStatus == VK_NOT_READY) continue;
+@@ -570,11 +572,12 @@
+         if (!m_gbm) { setError(error, errorSize, "gbm_create_device(render node) failed"); return false; }
+         uint64_t modifier = 0;
+         if (!selectModifier(size, &modifier, error, errorSize)) return false;
+-        for (unsigned i = 0; i < 2; ++i) {
++        const unsigned target = m_integration->scanoutGroup()->poolTarget();
++        for (unsigned i = 0; i < target; ++i) {
+             gbm_bo *bo = gbm_bo_create_with_modifiers2(m_gbm, uint32_t(size.width()), uint32_t(size.height()), DRM_FORMAT_XRGB8888, &modifier, 1, GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING);
+             if (!bo) continue;
+             if (!importBo(bo, size, error, errorSize)) { continue; }
+-            if (m_frames.size() == 2) break;
++            if (m_frames.size() == target) break;
+         }
+         if (m_frames.size() < 2) { setError(error, errorSize, "no two scanout/rendering GBM modifier images could be imported"); destroyPool(true); return false; }
+         return true;
+--- a/linux-desktop/native-session/platform_screen.cpp
++++ b/linux-desktop/native-session/platform_screen.cpp
+@@ -37,7 +37,7 @@
+ 
+ QRect MacosLinuxScreen::geometry() const { return m_output ? m_output->geometry() : QRect(); }
+ QSizeF MacosLinuxScreen::physicalSize() const { return QSizeF(geometry().size()) * 0.254; }
+-qreal MacosLinuxScreen::refreshRate() const { return m_output ? m_output->refreshRate() : 0.0; }
++qreal MacosLinuxScreen::refreshRate() const { return m_output ? m_output->pacingRate() : 0.0; }
+ QString MacosLinuxScreen::name() const { return m_output ? m_output->connectorName() : QStringLiteral("DRM"); }
+ QString MacosLinuxScreen::model() const { return QStringLiteral("legacy-KMS-dumb-buffer"); }
+ QPlatformCursor *MacosLinuxScreen::cursor() const { return m_cursor; }

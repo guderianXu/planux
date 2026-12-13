@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seed a guest filesystem with the verified local desktop resource bundle."""
+"""Install the verified local desktop resource bundle in a UEFI image."""
 
 import argparse
 import hashlib
@@ -22,6 +22,11 @@ def install(archive, target):
 
     with zipfile.ZipFile(archive) as source:
         manifest = json.loads(source.read(f"{BUNDLE}/manifest.json"))
+        # This archive is shared with other desktops. Install only Planux
+        # entries and keep the local manifest in sync with the extracted files.
+        manifest = {key: entry for key, entry in manifest.items()
+                    if "icloud" not in key.casefold()
+                    and "icloud" not in (entry.get("relativePath") or "").casefold()}
         for entry in manifest.values():
             filename = entry.get("relativePath")
             if filename and f"{BUNDLE}/{filename}" not in source.NameToInfo:
@@ -34,6 +39,12 @@ def install(archive, target):
                     or stat.S_ISLNK(member.external_attr >> 16)):
                 raise ValueError(f"Unexpected path in private desktop bundle: {member.filename}")
             destination = target.joinpath(*path.parts[1:])
+            if "icloud" in member.filename.casefold():
+                continue
+            if path.parts[1:] == ("manifest.json",):
+                destination.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+                                       encoding="utf-8")
+                continue
             if member.is_dir():
                 destination.mkdir(parents=True, exist_ok=True)
             else:
@@ -45,13 +56,10 @@ def install(archive, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--if-present", action="store_true")
     parser.add_argument("target", type=Path)
     args = parser.parse_args()
     archive = (Path(__file__).resolve().parents[2] / "desktop-source" / "releases" / RELEASE
                / f"{BUNDLE}-private.zip")
-    if args.if_present and not archive.is_file():
-        return
     install(archive, args.target)
 
 

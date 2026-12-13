@@ -1,0 +1,61 @@
+Subject: [PATCH] Align the Firefox tab strip with Planux window controls
+
+--- a/browser/themes/linux/browser.css
++++ b/browser/themes/linux/browser.css
+@@ -310,9 +310,39 @@
+   --titlebar-button-position: env(-moz-gtk-csd-minimize-button-position);
+ }
+ 
+-/* Keep these colors and glyphs in sync with Plaos WindowControls.qml. */
++/* Keep the native GTK shadow and the browser's fullscreen layout. */
++#navigator-toolbox {
++  font-family: Inter, "Noto Sans CJK SC", sans-serif;
++  font-size: var(--planux-bodySize);
++}
++:root[customtitlebar]:not([inFullscreen]) #TabsToolbar:not([collapsed="true"]) .titlebar-buttonbox {
++  min-height: var(--planux-titleHeight);
++}
+ .titlebar-buttonbox {
+-  --titlebar-button-spacing: 5px;
++  --titlebar-button-size: var(--planux-buttonDiameter);
++  --titlebar-button-spacing: calc((var(--planux-buttonPitch) - var(--planux-buttonDiameter)) / 2);
++  --titlebar-button-end-spacing: var(--planux-buttonInset);
++}
++@media (-moz-gtk-csd-reversed-placement) {
++  .titlebar-buttonbox {
++    padding-inline-start: calc(var(--planux-buttonInset) - var(--titlebar-button-spacing));
++  }
++}
++@media (prefers-reduced-motion: no-preference) {
++  .titlebar-buttonbox {
++    transition: opacity var(--planux-focusDuration) ease-out;
++  }
++}
++:root:-moz-window-inactive .titlebar-buttonbox:not(:hover):not(:focus-within) {
++  opacity: var(--planux-inactiveControls);
++}
++@media (-moz-gtk-csd-transparency-available) {
++  :root[customtitlebar][sizemode="normal"]:not([gtktiledwindow]) body {
++    border-radius: var(--planux-radius);
++  }
++  :root[customtitlebar]:is([sizemode="maximized"], [sizemode="fullscreen"], [gtktiledwindow]) body {
++    border-radius: 0;
++  }
+ }
+ 
+ .planux-titlebar-fullscreen {
+@@ -349,11 +379,11 @@
+ 
+ .titlebar-button:is(.titlebar-close, .titlebar-min, .planux-titlebar-fullscreen) {
+   > .toolbarbutton-icon {
+-    width: 13px;
+-    height: 13px;
++    width: var(--planux-buttonDiameter);
++    height: var(--planux-buttonDiameter);
+     background-color: var(--planux-window-button-color);
+     background-image: none;
+-    background-size: 13px;
++    background-size: var(--planux-buttonDiameter);
+     box-shadow: inset 0 0 0 1px rgb(0 0 0 / 12%);
+   }
+ 

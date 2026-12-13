@@ -1,0 +1,190 @@
+Subject: [PATCH] Honor Planux frame metrics and window states
+
+--- a/src/plugins/decorations/adwaita/qwaylandadwaitadecoration_p.h
++++ b/src/plugins/decorations/adwaita/qwaylandadwaitadecoration_p.h
+@@ -18,6 +18,7 @@
+ #include <QtCore/qpoint.h>
+ #include <QtCore/qstring.h>
+ 
++#include <atomic>
+ #include <memory>
+ 
+ QT_BEGIN_NAMESPACE
+@@ -159,6 +160,7 @@
+     std::unique_ptr<QFont> m_font;
+     Placement m_placement = Right;
+     const bool m_planux;
++    std::atomic<qreal> m_focus { -1.0 };
+ 
+     QStaticText m_windowTitle;
+ };
+--- a/src/plugins/decorations/adwaita/qwaylandadwaitadecoration.cpp
++++ b/src/plugins/decorations/adwaita/qwaylandadwaitadecoration.cpp
+@@ -4,6 +4,11 @@
+ // Qt-Security score:significant reason:default
+ 
+ #include "qwaylandadwaitadecoration_p.h"
++#include "planuxwindowstyle.h"
++#include <QtGui/QPalette>
++#include <QtGui/QStyleHints>
++#include <QtGui/QAccessibilityHints>
++#include <QtCore/QVariantAnimation>
+ 
+ // QtCore
+ #include <QtCore/QLoggingCategory>
+@@ -112,6 +117,18 @@
+     const bool onlyShadows = marginsType == QWaylandAbstractDecoration::ShadowsOnly;
+     const bool shadowsExcluded = marginsType == ShadowsExcluded;
+ 
++    if (m_planux) {
++        using namespace PlanuxFrame;
++        if (waylandWindow()->windowStates() & (Qt::WindowMaximized | Qt::WindowFullScreen)
++            || waylandWindow()->toplevelWindowTilingStates() != QWaylandWindow::WindowNoState)
++            return QMargins(0, onlyShadows ? 0 : titleHeight, 0, 0);
++        if (onlyShadows)
++            return QMargins(shadowExtent, shadowExtent, shadowExtent, shadowExtent);
++        const int pad = shadowsExcluded ? 0 : shadowExtent;
++        // The rectangular client buffer must stop before the lower arcs.
++        return QMargins(pad + border, pad + titleHeight, pad + border, pad + radius);
++    }
++
+     if (waylandWindow()->windowStates() & Qt::WindowMaximized) {
+         // Maximized windows don't have anything around, no shadows, border,
+         // etc. Only report titlebar height in case we are not asking for shadow
+@@ -138,6 +155,64 @@
+ 
+     QPainter p(device);
+     p.setRenderHint(QPainter::Antialiasing);
++
++    if (m_planux) {
++        using namespace PlanuxFrame;
++        const qreal focus = m_focus.load();
++        const qreal emphasis = focus < 0 ? (window()->isActive() ? 1.0 : 0.0) : focus;
++        const auto strength = [emphasis](qreal inactive, qreal active) {
++            return inactive + emphasis * (active - inactive);
++        };
++        const bool dark = color(Background).lightness() < 128;
++        const QRectF frame = waylandWindow()->windowContentGeometry();
++        const bool flush = margins(ShadowsOnly).isNull();
++        const int r = flush ? 0 : radius;
++        p.setPen(Qt::NoPen);
++        if (!flush) {
++            const int depth = shadowExtent - shadowOffset;
++            const qreal alpha = strength(inactiveShadowAlpha, shadowAlpha);
++            for (int i = 1; i <= depth; ++i) {
++                p.setBrush(QColor::fromRgbF(0, 0, 0, alpha * 2 * (depth - i + 1) / (depth * (depth + 1))));
++                p.drawRoundedRect(frame.adjusted(-i, -i, i, i).translated(0, shadowOffset), r + i, r + i);
++            }
++        }
++        QPainterPath outline;
++        outline.addRoundedRect(frame, r, r);
++        p.fillPath(outline, QGuiApplication::palette().window());
++        p.save();
++        p.setClipPath(outline);
++        const QRectF bar(frame.left(), frame.top(), frame.width(), titleHeight);
++        p.fillRect(bar, QColor(dark ? headerDark : headerLight));
++        const int reserve = buttonInset + 2 * buttonPitch + buttonDiameter + 10;
++        const QRectF label = bar.adjusted(reserve, 0, -reserve, 0);
++        if (label.width() > 0) {
++            QFont font = *m_font;
++            font.setFamilies({QStringLiteral("Inter"), QStringLiteral("Noto Sans CJK SC")});
++            font.setHintingPreference(QFont::PreferVerticalHinting);
++            font.setStyleStrategy(QFont::PreferAntialias);
++            font.setPixelSize(titleSize);
++            font.setWeight(static_cast<QFont::Weight>(titleWeight));
++            p.setFont(font);
++            p.setPen(QColor(dark ? textDark : textLight));
++            p.setOpacity(strength(inactiveTitle, 1));
++            p.drawText(label, Qt::AlignCenter | Qt::TextSingleLine,
++                       p.fontMetrics().elidedText(waylandWindow()->windowTitle(), Qt::ElideRight, int(label.width())));
++        }
++        p.restore();
++        if (!flush) {
++            const int channel = dark ? 255 : 0;
++            const QColor edge(channel, channel, channel, qRound(255 * strength(inactiveBorderAlpha, borderAlpha)));
++            p.setPen(QPen(edge, border));
++            p.setBrush(Qt::NoBrush);
++            const qreal inset = border * 0.5;
++            p.drawRoundedRect(frame.adjusted(inset, inset, -inset, -inset), r - inset, r - inset);
++        }
++        if (m_hoveredButtons == None && m_clicking == None)
++            p.setOpacity(strength(inactiveControls, 1));
++        for (Button button : { Close, Minimize, Maximize })
++            drawPlanuxButton(button, &p);
++        return;
++    }
+ 
+     /*
+      * Titlebar and window border
+@@ -323,6 +395,31 @@
+ 
+ void QWaylandAdwaitaDecoration::loadConfiguration()
+ {
++    if (m_planux && window()) {
++        auto *fade = new QVariantAnimation(this);
++        fade->setEasingCurve(QEasingCurve::OutCubic);
++        m_focus = window()->isActive() ? 1.0 : 0.0;
++        connect(fade, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
++            m_focus = value.toReal();
++            requestRepaint();
++        });
++        const auto *accessibility = QGuiApplication::styleHints()->accessibility();
++        auto updateFocus = [this, fade, accessibility] {
++            fade->stop();
++            const qreal target = window()->isActive() ? 1.0 : 0.0;
++            if (accessibility->motionPreference() == Qt::MotionPreference::ReducedMotion) {
++                m_focus = target;
++                requestRepaint();
++                return;
++            }
++            fade->setDuration(PlanuxFrame::focusDuration);
++            fade->setStartValue(m_focus.load());
++            fade->setEndValue(target);
++            fade->start();
++        };
++        connect(window(), &QWindow::activeChanged, this, updateFocus);
++        connect(accessibility, &QAccessibilityHints::motionPreferenceChanged, this, updateFocus);
++    }
+     qRegisterMetaType<QDBusVariant>();
+     qDBusRegisterMetaType<QMap<QString, QVariantMap>>();
+ 
+@@ -452,10 +549,11 @@
+     const int btnPos = m_buttons.value(button);
+ 
+     if (m_planux) {
+-        constexpr int hitSize = 23;
+-        return QRectF(margins().left() + 2 + (btnPos - 1) * hitSize,
+-                      (margins().top() + margins().bottom() - hitSize) / 2.0,
+-                      hitSize, hitSize);
++        using namespace PlanuxFrame;
++        const auto pad = margins(ShadowsOnly);
++        return QRectF(pad.left() + buttonInset + (btnPos - 1) * buttonPitch
++                      - (buttonHit - buttonDiameter) / 2.0,
++                      pad.top() + (titleHeight - buttonHit) / 2.0, buttonHit, buttonHit);
+     }
+ 
+     const QRect surfaceRect = waylandWindow()->windowContentGeometry() + margins(QWaylandAbstractDecoration::ShadowsOnly);
+@@ -542,10 +640,12 @@
+     const QColor inks[] = { QColor(0x78251f), QColor(0x795013), QColor(0x145523) };
+     const int index = button == Close ? 0 : button == Minimize ? 1 : 2;
+     const QColor fill = m_clicking == button ? fills[index].darker(116) : fills[index];
+-    const QPointF offset = buttonRect(button).center() - QPointF(6.5, 6.5);
++    const qreal half = PlanuxFrame::buttonDiameter / 2.0;
++    const QPointF offset = buttonRect(button).center() - QPointF(half, half);
+ 
+     painter->save();
+     painter->translate(offset);
++    painter->scale(half / 6.5, half / 6.5);
+     painter->setRenderHint(QPainter::Antialiasing);
+     painter->setPen(QColor(0, 0, 0, 31));
+     painter->setBrush(fill);
+@@ -694,7 +794,8 @@
+         && !buttonRect(Minimize).contains(local))
+         updateButtonHoverState(Button::None);
+ 
+-    if (local.y() <= surfaceRect.top() + margins().bottom()) {
++    const int resizeTop = m_planux ? margins().left() : margins().bottom();
++    if (local.y() <= surfaceRect.top() + resizeTop) {
+         if (local.x() <= margins().left()) {
+             // top left bit
+ #if QT_CONFIG(cursor)

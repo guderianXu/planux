@@ -1,0 +1,208 @@
+Wake the native Vulkan output on fence completion instead of polling every
+millisecond. Keep KMS submission on the GUI thread and preserve the deadline,
+drop checks and completion identity across pool lifetimes.
+
+--- a/linux-desktop/native-session/vulkan_output_platform.cpp
++++ b/linux-desktop/native-session/vulkan_output_platform.cpp
+@@ -1,6 +1,7 @@
+ #include <QDeadlineTimer>
+ #include <QElapsedTimer>
+ #include <QTimer>
++#include <QThreadPool>
+ #include "vulkan_output_platform.h"
+ #include "platform_integration.h"
+ #include "drm_output.h"
+@@ -77,8 +78,17 @@
+ public:
+     explicit VulkanOutputAllocator(MacosLinuxIntegration *integration) : m_integration(integration)
+     {
+-        m_completionTimer.setInterval(1);
+-        QObject::connect(&m_completionTimer, &QTimer::timeout, &m_completionTimer, [this] { pollOwnership(); });
++        m_fencePool.setMaxThreadCount(1);
++        m_completionTimer.setSingleShot(true);
++        m_completionTimer.setTimerType(Qt::PreciseTimer);
++        QObject::connect(&m_completionTimer, &QTimer::timeout, &m_completionTimer, [this] {
++            if (m_waitingToken) {
++                if (m_configured && !m_paused && !m_failed && !m_detaching)
++                    fatal(QStringLiteral("Vulkan ownership completion deadline exceeded"));
++                return;
++            }
++            pollOwnership();
++        });
+         m_deviceOperations.queueFramebuffer = [integration](uint32_t fb, uint64_t token, QString *error) {
+             return integration && integration->queueVulkanFramebuffer(fb, token, error);
+         };
+@@ -147,6 +157,8 @@
+             return false;
+         }
+         for (auto &frame : m_frames) {
++            // A dropped submission can still be borrowed by the fence waiter.
++            if (m_waitingToken && frame.publicFrame.token == m_waitingToken) continue;
+             if (!frame.acquired && !frame.pending && !frame.front) {
+                 const auto acquireStatus = m_deviceOperations.pollOwnership(m_device, frame.acquireOwnership);
+                 if (acquireStatus == VK_NOT_READY) continue;
+@@ -215,12 +227,12 @@
+         storage->knownExternalLayout = VK_IMAGE_LAYOUT_GENERAL;
+         storage->externalOwner = true;
+         storage->publicFrame.initial_layout = VK_IMAGE_LAYOUT_GENERAL;
+-        // Accept one submission; GUI polls its fence before handing storage
+-        // to KMS. Queue acceptance is neither GPU completion nor presentation.
++        // Always defer KMS handoff until after present() has returned.
++        // Queue acceptance is neither GPU completion nor presentation.
+         storage->acquired = false; storage->pending = true; m_pendingToken = storage->publicFrame.token;
+         ++m_gpuFrames;
+         m_ownershipDeadline.start();
+-        m_completionTimer.start();
++        requestOwnershipCheck();
+         return true;
+     }
+ 
+@@ -229,7 +241,8 @@
+         if (FrameStorage *frame = find(token)) {
+             if (!frame->pending && !frame->front) {
+                 frame->acquired = false;
+-                m_completionTimer.start();
++                if (frame->acquireOwnership.inFlight || frame->ownership.inFlight || frame->droppedBeforeKms)
++                    requestOwnershipCheck();
+             }
+         }
+     }
+@@ -249,7 +262,7 @@
+         frame->droppedRetirementDeadline = QDeadlineTimer(nativeOwnershipTimeoutMs);
+         m_pendingToken = 0;
+         m_ownershipDeadline.invalidate();
+-        m_completionTimer.start();
++        requestOwnershipCheck();
+         return true;
+     }
+     void release(uint64_t token)
+@@ -257,7 +270,8 @@
+         if (FrameStorage *frame = find(token)) {
+             if (!frame->pending && !frame->front) {
+                 frame->acquired = false;
+-                m_completionTimer.start();
++                if (frame->acquireOwnership.inFlight || frame->ownership.inFlight || frame->droppedBeforeKms)
++                    requestOwnershipCheck();
+             }
+         }
+     }
+@@ -410,14 +424,66 @@
+     }
+ 
+ private:
++    void requestOwnershipCheck()
++    {
++        // One event-loop turn lets already-complete submissions skip the worker.
++        if (!m_waitingToken && !m_completionTimer.isActive())
++            m_completionTimer.start(0);
++    }
++
++    void waitForOwnership(uint64_t token, VkFence fence, int remainingMs)
++    {
++        // Only the worker waits. It borrows immutable handles, never touches
++        // frame storage or the queue, and posts completion to the GUI thread.
++        const auto generation = m_generation;
++        const auto device = m_device;
++        m_waitingToken = token;
++        m_completionTimer.start(remainingMs); // independent driver watchdog
++        m_fencePool.start([this, device, fence, generation, token, remainingMs] {
++            const auto result = vkWaitForFences(device, 1, &fence, VK_TRUE,
++                                                uint64_t(remainingMs) * 1'000'000);
++            QMetaObject::invokeMethod(&m_completionTimer, [this, generation, token, result] {
++                if (generation != m_generation || token != m_waitingToken) return;
++                m_waitingToken = 0;
++                m_completionTimer.stop();
++                if (!m_configured || m_paused || m_failed || m_detaching) return;
++                if (result != VK_SUCCESS) {
++                    fatal(result == VK_TIMEOUT
++                        ? QStringLiteral("Vulkan ownership completion deadline exceeded")
++                        : QStringLiteral("Vulkan ownership fence wait failed"));
++                    return;
++                }
++                // Recheck both fences and drop state before any KMS call.
++                pollOwnership();
++            }, Qt::QueuedConnection);
++        });
++    }
++
+     void pollOwnership() {
+         if (!m_configured || m_paused || m_failed || m_detaching) { m_completionTimer.stop(); return; }
+         if (m_pendingToken && m_kmsQueuedToken != m_pendingToken && m_ownershipDeadline.isValid()
+             && m_ownershipDeadline.elapsed() > nativeOwnershipTimeoutMs) {
+             m_completionTimer.stop(); fatal(QStringLiteral("Vulkan ownership completion deadline exceeded")); return;
+         }
++        if (m_waitingToken) return;
++        m_completionTimer.stop();
+         bool pending = false;
+         bool notifyAvailability = false;
++        uint64_t tokenToWait = 0;
++        VkFence fenceToWait = VK_NULL_HANDLE;
++        qint64 remaining = nativeOwnershipTimeoutMs;
++        if (m_pendingToken && m_pendingToken != m_kmsQueuedToken && m_ownershipDeadline.isValid())
++            remaining -= m_ownershipDeadline.elapsed();
++        auto defer = [&](const FrameStorage &frame, const VulkanOwnershipSubmission &submission) {
++            pending = true;
++            if (frame.droppedBeforeKms)
++                remaining = std::min(remaining, frame.droppedRetirementDeadline.remainingTime());
++            if (!submission.inFlight || !submission.fence || !m_device) return;
++            if (!tokenToWait || frame.publicFrame.token < tokenToWait) {
++                tokenToWait = frame.publicFrame.token;
++                fenceToWait = submission.fence;
++            }
++        };
+         for (auto &frame : m_frames) {
+             // A discarded image is still occupying storage. With the other
+             // image scanning out, a stalled fence would prevent any redraw.
+@@ -427,7 +493,11 @@
+                 return;
+             }
+             const auto acquire = m_deviceOperations.pollOwnership(m_device, frame.acquireOwnership);
+-            if (acquire == VK_NOT_READY) { pending = true; continue; }
++            if (acquire == VK_NOT_READY) {
++                // A submitted release follows acquire and rendering on this queue.
++                defer(frame, frame.ownership.inFlight ? frame.ownership : frame.acquireOwnership);
++                continue;
++            }
+             if (acquire != VK_SUCCESS) { m_completionTimer.stop(); fatal(QStringLiteral("Vulkan acquire ownership fence failed")); return; }
+             m_deviceOperations.retireOwnership(m_device, m_commandPool, &frame.acquireOwnership);
+             if (!frame.ownership.fence && !frame.ownership.command) {
+@@ -436,7 +506,7 @@
+                     continue;
+             }
+             const auto result = m_deviceOperations.pollOwnership(m_device, frame.ownership);
+-            if (result == VK_NOT_READY) { pending = true; continue; }
++            if (result == VK_NOT_READY) { defer(frame, frame.ownership); continue; }
+             if (result != VK_SUCCESS) { m_completionTimer.stop(); fatal(QStringLiteral("Vulkan ownership fence failed")); return; }
+             m_deviceOperations.retireOwnership(m_device, m_commandPool, &frame.ownership);
+             if (frame.droppedBeforeKms) {
+@@ -456,13 +526,18 @@
+                 m_kmsQueuedToken = token;
+             }
+         }
+-        if (!pending) m_completionTimer.stop();
++        if (tokenToWait)
++            waitForOwnership(tokenToWait, fenceToWait, int(std::max(qint64(1), remaining)));
++        else if (pending)
++            m_completionTimer.start(1); // adapters without a waitable Vulkan fence
+         if (notifyAvailability) frameAvailable(); // Last: observers may destroy the allocator.
+     }
+     void drainOwnership() {
+         m_completionTimer.stop();
+-        // Lifecycle barrier only, after renderer released its scene resources.
+-        // All per-frame paths above use fence polling and never queue-wait-idle.
++        // Invalidate queued replies and end the borrow before destroying any
++        // fence or device. Only lifecycle teardown joins the worker.
++        m_waitingToken = 0;
++        m_fencePool.waitForDone();
+         bool outstanding = false;
+         for (const auto &frame : m_frames)
+             outstanding |= frame.acquireOwnership.inFlight || frame.ownership.inFlight;
+@@ -675,6 +750,8 @@
+     }
+     QElapsedTimer m_ownershipDeadline;
+     QTimer m_completionTimer;
++    QThreadPool m_fencePool;
++    uint64_t m_waitingToken = 0;
+     uint64_t m_kmsQueuedToken = 0;
+     bool m_scanoutFrozen = false;
+     std::shared_ptr<const char> m_lifetime = std::make_shared<const char>(0);

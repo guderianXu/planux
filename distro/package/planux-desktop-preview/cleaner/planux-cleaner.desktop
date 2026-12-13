@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Planux Cleaner
+Name[zh_CN]=磁盘清理
+Comment=Analyze disk space and review files before cleanup
+Comment[zh_CN]=分析磁盘占用，检查并清理文件
+Exec=planux-cleaner
+Icon=planux-cleaner
+Terminal=false
+Categories=System;Utility;Filesystem;
+Keywords=disk;storage;cache;cleanup;

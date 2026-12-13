@@ -12,20 +12,78 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", help="ext4 root filesystem")
     parser.add_argument("--codex-only", action="store_true", help="check the command-line image")
+    parser.add_argument("--without-sway", action="store_true", help="check a standalone Plaos installation")
     args = parser.parse_args()
     required = {
         "/sbin/init": True,
         "/bin/planux-sh": True,
         "/bin/dash": True,
         "/usr/bin/codex": True,
+        "/usr/bin/btop": True,
+        "/usr/lib/locale/locale-archive": False,
         "/usr/lib/planux-codex/bin/codex": True,
+        "/usr/lib/planux-codex/bin/codex-code-mode-host": True,
+        "/usr/lib/planux-codex/bin/codex-exec-server": True,
+        "/usr/lib/planux-codex/codex-resources/voice/bin/codex-voice-host": True,
         "/usr/lib/planux-codex/codex-resources/bwrap": True,
-        "/usr/lib/planux-codex/codex-path/rg": True,
+        "/usr/bin/rg": True,
         "/usr/lib/planux-codex/codex-package.json": False,
     }
+    expected_links = {
+        "/usr/lib/planux-codex/sh": "/bin/dash",
+        "/usr/lib/planux-codex/codex-path/rg": "/usr/bin/rg",
+    }
+    excluded = []
     if not args.codex_only:
         required.update({
+            "/usr/bin/desktop-preview": True,
+            "/usr/bin/planux-codex": True,
+            "/usr/share/applications/planux-codex.desktop": False,
+            "/usr/share/icons/hicolor/scalable/apps/planux-codex.svg": False,
+            "/etc/fonts/conf.d/56-planux-ui.conf": False,
+            **{f"/usr/share/fonts/noto/NotoSansCJKsc-{weight}.otf": False
+               for weight in ("Regular", "Medium", "Bold")},
+            **{f"/usr/share/fonts/inter/Inter-{weight}.ttf": False
+               for weight in ("Regular", "Medium", "SemiBold", "Bold")},
+            "/usr/libexec/planux-renderers": False,
+            "/usr/sbin/lock-setup": True,
+            "/etc/pam.d/passwd": False,
+            "/usr/bin/dbus-run-session": True,
+            "/usr/bin/macos-desktop-compositor": True,
+            "/usr/bin/codex-computer": True,
+            "/usr/libexec/plaos-computer": True,
+            "/usr/libexec/plaos-computer-view": True,
+            "/etc/codex/skills/plaos-computer-use/SKILL.md": False,
+            "/etc/codex/skills/plaos-computer-use/agents/openai.yaml": False,
+            "/usr/lib/qt6/plugins/platforms/libqmacoslinux-drm.so": False,
+            "/usr/libexec/planux-run-plaos": True,
+            "/usr/libexec/planux-plaos-shell": True,
+            "/usr/libexec/planux-lock-native": True,
+            "/usr/bin/lock-session": True,
+            "/etc/pam.d/planux-lock": False,
+            "/usr/libexec/planux-run-desktop-shell": True,
+            "/usr/lib/libweston-15/vulkan-renderer.so": False,
+            "/usr/lib/libweston-15/gl-renderer.so": False,
+            "/usr/bin/jq": True,
+            "/usr/lib/libvulkan_radeon.so": False,
+            "/usr/share/vulkan/icd.d/radeon_icd.json": False,
+            "/usr/bin/vulkaninfo": True,
+            "/usr/bin/planux-session": True,
+            "/usr/libexec/planux-greeter": True,
+            "/usr/libexec/planux-greeter-broker": True,
+            "/usr/libexec/planux-greeter-ui": True,
+            "/usr/libexec/planux-start-session": True,
+            "/usr/bin/macos-desktop-ime-engine": True,
+            "/usr/lib/qt6/plugins/platforminputcontexts/libmacoslinux-wayland.so": False,
+            "/usr/share/rime-data/pinyin_simp.schema.yaml": False,
+            "/usr/share/rime-data/pinyin_simp.dict.yaml": False,
             "/usr/bin/clash-verge": True,
+            "/usr/bin/firefox": True,
+            "/usr/lib/firefox/firefox": True,
+            "/usr/lib/firefox/libxul.so": False,
+            "/usr/lib/firefox/browser/omni.ja": False,
+            "/usr/share/applications/firefox.desktop": False,
+            "/etc/xdg/mimeapps.list": False,
             "/usr/bin/verge-mihomo": True,
             "/usr/bin/verge-mihomo-alpha": True,
             "/usr/bin/gsettings": True,
@@ -38,7 +96,59 @@ def main():
             "/usr/lib/Clash Verge/resources/Country.mmdb": False,
             "/usr/lib/Clash Verge/resources/ASN.mmdb": False,
         })
+        recovery = {
+            "/usr/bin/sway": True,
+            "/etc/planux-sway.conf": False,
+            "/usr/libexec/planux-run-sway": True,
+            "/usr/lib/libwlroots-0.20.so": False,
+        }
+        if args.without_sway:
+            excluded.extend(recovery)
+        else:
+            required.update(recovery)
+        version = (Path(__file__).resolve().parents[1] / "package/planux-nvidia/version").read_text().strip()
+        required.update({
+            "/usr/bin/nvidia-smi": True,
+            "/usr/bin/nvitop": True,
+            "/usr/bin/nvidia-modprobe": True,
+            "/usr/libexec/planux-nvidia-init": True,
+            "/etc/modprobe.d/planux-nvidia.conf": False,
+            "/usr/share/glvnd/egl_vendor.d/10_nvidia.json": False,
+            "/usr/share/glvnd/egl_vendor.d/50_mesa.json": False,
+            "/usr/share/egl/egl_external_platform.d/15_nvidia_gbm.json": False,
+            "/usr/share/egl/egl_external_platform.d/10_nvidia_wayland.json": False,
+            "/usr/share/vulkan/icd.d/nvidia_icd.json": False,
+            "/usr/bin/cc": True,
+            "/usr/bin/c++": True,
+            "/usr/bin/ld": True,
+            "/etc/profile.d/cuda.sh": False,
+            "/usr/local/cuda/bin/nvcc": True,
+            "/usr/local/cuda/bin/nvcc.bin": True,
+            "/usr/local/cuda/bin/ptxas": True,
+            "/usr/local/cuda/nvvm/bin/cicc": True,
+            "/usr/local/cuda/host/bin/clang": True,
+            "/usr/local/cuda/host/bin/clang++.cfg": False,
+            "/usr/local/cuda/include/cuda_runtime.h": False,
+        })
+        expected_links["/usr/bin/nvcc"] = "../local/cuda/bin/nvcc"
+        expected_links["/bin/sh"] = "dash"
+        expected_links["/usr/lib/libnvidia-ml.so.1"] = f"libnvidia-ml.so.{version}"
+        for library in ("libcudart.so.13", "libnvrtc.so.13", "libnvJitLink.so.13", "libcublas.so.13"):
+            expected_links[f"/usr/lib/{library}"] = f"../local/cuda/lib/{library}"
+        for library in ("EGL_nvidia", "GLX_nvidia", "nvidia-allocator", "nvidia-ml", "cuda"):
+            required[f"/usr/lib/lib{library}.so.{version}"] = False
+        for chip in ("tu10x", "ga10x"):
+            for kind in ("gsp", "ucodes"):
+                required[f"/lib/firmware/nvidia/{version}/{kind}_{chip}.bin"] = False
+    interpreter = "/lib64/ld-linux-x86-64.so.2"
     failures = []
+    for path in excluded:
+        result = subprocess.run(
+            ["debugfs", "-R", f'stat "{path}"', args.image],
+            capture_output=True, text=True, check=True,
+        )
+        if "Inode:" in result.stdout:
+            failures.append(f"unexpected Sway recovery file: {path}")
     for path, executable in required.items():
         result = subprocess.run(
             ["debugfs", "-R", f'stat "{path}"', args.image],
@@ -50,15 +160,22 @@ def main():
             failures.append(f"missing or empty file: {path}")
         elif executable and not int(mode[1], 8) & 0o111:
             failures.append(f"not executable: {path}")
-    link = subprocess.run(
-        ["debugfs", "-R", "stat /usr/lib/planux-codex/sh", args.image],
-        capture_output=True, text=True, check=True,
-    )
-    if 'Fast link dest: "/bin/dash"' not in link.stdout:
-        failures.append("Codex POSIX shell link is missing or incorrect")
-    # Local host test binaries must never be mistaken for target build output.
+    for path, destination in expected_links.items():
+        link = subprocess.run(
+            ["debugfs", "-R", f'stat "{path}"', args.image],
+            capture_output=True, text=True, check=True,
+        )
+        if f'Fast link dest: "{destination}"' not in link.stdout:
+            failures.append(f"missing or incorrect link: {path}")
+    # All profiles and bundled Codex executables use the same glibc loader.
     with tempfile.TemporaryDirectory(prefix="planux-elf-") as directory:
-        for path in ("/sbin/init", "/bin/planux-sh"):
+        elf_paths = ["/sbin/init", "/bin/planux-sh", "/bin/dash", "/usr/bin/rg", "/usr/bin/btop"]
+        elf_paths.extend(path for path, executable in required.items()
+                         if executable and path.startswith("/usr/lib/planux-codex/"))
+        if not args.codex_only:
+            elf_paths.extend(["/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/bin/planux-codex"])
+            elf_paths.extend(["/usr/lib/firefox/firefox", "/usr/bin/clash-verge", "/usr/bin/jq"])
+        for path in elf_paths:
             binary = Path(directory) / Path(path).name
             subprocess.run(
                 ["debugfs", "-R", f'dump "{path}" "{binary}"', args.image],
@@ -67,13 +184,14 @@ def main():
             result = subprocess.run(
                 ["readelf", "-l", str(binary)], capture_output=True, text=True,
             )
-            if result.returncode or "interpreter: /lib/ld-musl-x86_64.so.1]" not in result.stdout:
+            if result.returncode or f"interpreter: {interpreter}]" not in result.stdout:
                 failures.append(f"incorrect target ELF interpreter: {path}")
     if failures:
         raise SystemExit("Built-in applications check failed:\n" + "\n".join(failures))
-    print("Built-in applications present: " + (
-        "Codex CLI" if args.codex_only else "Codex CLI, Clash Verge and Mihomo"
-    ))
+    applications = ["Codex CLI", "btop"]
+    if not args.codex_only:
+        applications.extend(["Planux Codex", "Firefox ESR", "Clash Verge", "Mihomo", "nvitop"])
+    print("Built-in applications present: " + ", ".join(applications))
 
 
 if __name__ == "__main__":

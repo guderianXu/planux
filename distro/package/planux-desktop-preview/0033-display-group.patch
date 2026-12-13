@@ -1,0 +1,840 @@
+--- a/linux-desktop/native-session/CMakeLists.txt
++++ b/linux-desktop/native-session/CMakeLists.txt
+@@ -26,7 +26,7 @@
+     platform_backing_store.cpp platform_backing_store.h
+     platform_cursor.cpp platform_cursor.h
+     logind_bridge.cpp logind_bridge.h seat_session.cpp
+-    native_lock.cpp native_lock.h lock_output.cpp
++    native_lock.cpp native_lock.h lock_output.cpp display_group.cpp display_layout.h
+     drm_output.cpp drm_output.h
+     drm_scanout_blackout.cpp drm_scanout_blackout.h
+     queued_frame_state.h timing_telemetry.h
+--- a/linux-desktop/native-session/drm_output.h
++++ b/linux-desktop/native-session/drm_output.h
+@@ -1,6 +1,8 @@
+ #pragma once
+ 
+ #include "logind_bridge.h"
++#include "display_layout.h"
++#include <QJsonArray>
+ #include "../rendering/vulkan_output_contract.h"
+ #include <QMetaType>
+ Q_DECLARE_METATYPE(MacosVulkanPresentationTiming)
+@@ -30,10 +32,30 @@
+     bool updateHardwareCursor(const QImage &image, const QPoint &position, const QPoint &hotspot,
+                               bool shapeChanged, QString *error = nullptr);
+     void disableHardwareCursor();
+-    bool hardwareCursorActive() const { return m_cursorActive; }
++    bool hardwareCursorActive() const {
++        if (m_cursorActive) return true;
++        for (const auto *peer : m_peers) if (peer->m_cursorActive) return true;
++        return false;
++    }
+     bool hardwareCursorFailed() const { return m_cursorFailed; }
+     bool hardwareCursorNeedsShape() const { return m_cursorSupported && !m_cursorActive; }
+-    void setPlanuxLocked(bool locked) { m_planuxLocked = locked; }
++    void setPlanuxLocked(bool locked) {
++        m_planuxLocked = locked;
++        for (auto *head : m_peers) head->m_planuxLocked = locked;
++    }
++    QString renderNode() const { return m_renderNode; }
++    bool crossGpu() const {
++        if (!m_renderCard.isEmpty() && m_renderCard != m_devicePath) return true;
++        for (const auto *peer : m_peers)
++            if (peer->m_devicePath != m_devicePath) return true;
++        return false;
++    }
++    QVector<QRect> viewports() const;
++    QJsonArray outputStatus();
++    bool usesDevice(uint major, uint minor) const;
++    bool shareFrame(uint32_t source, int dmaFd, uint32_t fourcc, uint32_t pitch,
++                    uint32_t offset, uint64_t modifier);
++    void unshareFrame(uint32_t source, bool usable);
+     bool paintLock(int dots, const QString &message, bool verify);
+     bool canQueueFrame() const { return !m_planuxLocked && !m_scanoutSealed && !m_paused && !m_quiescing && m_modeSet && m_pendingBuffer < 0 && !m_externalPending; }
+     quint64 queuedFrames() const { return m_queuedFrames; }
+@@ -95,6 +117,25 @@
+ 
+ private:
+     friend class DrmOutputTestAccess;
++    bool initializeGroup(const QString &preferred, QString *error);
++    QVector<DrmOutput *> group();
++    void watchGroup();
++    void drainCard(int fd);
++    bool refreshRoute(QString *error);
++    bool copyPeers(const QImage &image, int index);
++    bool routeCursor(const QImage &, const QPoint &, const QPoint &, bool, QString *);
++    bool showLocalCursor(const QImage &, const QPoint &, const QPoint &, bool, QString *);
++    void hideLocalCursor();
++    bool paintLocalLock(int dots, const QString &message, bool verify);
++    struct Import { uint32_t fb = 0; uint32_t handle = 0; };
++    QHash<uint32_t, Import> m_imports;
++    QVector<DrmOutput *> m_peers;
++    QString m_renderCard, m_renderNode;
++    PlanuxDisplay::Head m_route;
++    bool m_follower = false;
++    bool m_externalScanout = false;
++    int m_eventFd = -1;
++    QHash<quintptr, int> m_pendingHeads;
+     static void pageFlipHandler(int fd, unsigned sequence, unsigned sec,
+                                 unsigned usec, void *data);
+     bool selectAndAcquire(const QString &path, QString *error);
+--- a/linux-desktop/native-session/drm_output.cpp
++++ b/linux-desktop/native-session/drm_output.cpp
+@@ -1,4 +1,6 @@
+ #include "drm_output.h"
++#include "drm_scanout_blackout.h"
++#include <QDeadlineTimer>
+ #include "drm_mode_selection.h"
+ #include "output_selection.h"
+ #include "drm_flip_identity.h"
+@@ -97,6 +99,8 @@
+     if (!bridge)
+         return error ? (*error = QStringLiteral("missing logind bridge"), false) : false;
+     m_bridge = bridge;
++    if (qgetenv("PLANUX_DESKTOP") == "plaos")
++        return initializeGroup(overridePath, error);
+     QList<Candidate> candidates;
+     if (!overridePath.isEmpty()) {
+         if (!QFileInfo(overridePath).isAbsolute())
+@@ -176,14 +180,14 @@
+         m_bridge->discardDevice(m_device);
+         return error ? (*error = QStringLiteral("DRM candidate has no connected output"), false) : false;
+     }
+-    if (!selectConnector(error) || !allocateBuffers(error) || !setMode(error)) {
++    if (!selectConnector(error) || !allocateBuffers(error) || (!m_route.connector && !setMode(error))) {
+         destroyBuffers(true);
+         m_bridge->discardDevice(m_device);
+         return false;
+     }
+     m_paused = false;
+     m_quiescing = false;
+-    createNotifier();
++    if (!m_route.connector) createNotifier();
+     return true;
+ }
+ 
+@@ -192,6 +196,13 @@
+     drmModeRes *resources = drmModeGetResources(m_device.fd);
+     if (!resources)
+         return error ? (*error = QStringLiteral("drmModeGetResources failed: %1").arg(QString::fromLocal8Bit(strerror(errno))), false) : false;
++    if (m_route.connector) {
++        m_connector = m_route.connector;
++        m_crtc = m_route.pipe.crtc;
++        m_mode = m_route.mode;
++        m_connectorName = QFileInfo(m_devicePath).fileName() + "-" + QString::number(m_connector);
++        m_geometry = m_route.rect;
++    } else {
+     struct Choice { drmModeConnectorPtr connector = nullptr; drmModeEncoderPtr encoder = nullptr; int score = -1; } choice;
+     for (int i = 0; i < resources->count_connectors; ++i) {
+         drmModeConnectorPtr connector = drmModeGetConnector(m_device.fd, resources->connectors[i]);
+@@ -258,6 +269,9 @@
+     m_mode = selectedMode;
+     m_connectorName = QStringLiteral("%1-%2").arg(choice.connector->connector_type).arg(choice.connector->connector_type_id);
+     m_geometry = QRect(0, 0, int(m_mode.hdisplay), int(m_mode.vdisplay));
++    drmModeFreeEncoder(choice.encoder);
++    drmModeFreeConnector(choice.connector);
++    }
+     m_savedCrtc = drmModeGetCrtc(m_device.fd, m_crtc);
+     // A CRTC snapshot does not include its connector routing. Preserve every
+     // original clone connector, rather than reconnecting our selected output
+@@ -289,8 +303,6 @@
+     m_cursorWidth = uint32_t(qBound<uint64_t>(1, cursorWidth, maxCursorDimension));
+     m_cursorHeight = uint32_t(qBound<uint64_t>(1, cursorHeight, maxCursorDimension));
+     m_cursorFailed = false;
+-    drmModeFreeEncoder(choice.encoder);
+-    drmModeFreeConnector(choice.connector);
+     drmModeFreeResources(resources);
+     if (!m_savedCrtc || !routingSaved)
+         return error ? (*error = QStringLiteral("could not save current CRTC state and connector routing"), false) : false;
+@@ -343,6 +355,7 @@
+         if (error) *error = QStringLiteral("drmModeSetCrtc failed: %1").arg(QString::fromLocal8Bit(strerror(errno)));
+         return false;
+     }
++    m_externalScanout = false;
+     m_front = 0;
+     m_pendingBuffer = -1;
+     m_modeSet = true;
+@@ -360,6 +373,13 @@
+ 
+ bool DrmOutput::updateHardwareCursor(const QImage &image, const QPoint &position,
+                                      const QPoint &hotspot, bool shapeChanged, QString *error)
++{
++    if (m_peers.isEmpty()) return showLocalCursor(image, position, hotspot, shapeChanged, error);
++    return routeCursor(image, position, hotspot, shapeChanged, error);
++}
++
++bool DrmOutput::showLocalCursor(const QImage &image, const QPoint &position,
++                                const QPoint &hotspot, bool shapeChanged, QString *error)
+ {
+     const qint64 cursorStart = m_cursorIoctlTiming.nowNs();
+     if (m_planuxLocked || m_scanoutSealed || !m_cursorSupported || m_cursorFailed || m_paused || !m_modeSet || m_device.fd < 0)
+@@ -372,7 +392,7 @@
+             return false;
+         }
+         if (m_cursorActive)
+-            disableHardwareCursor();
++            hideLocalCursor();
+         if (!m_cursorMap) {
+             drm_mode_create_dumb create{};
+             create.width = m_cursorWidth;
+@@ -385,7 +405,8 @@
+             m_cursorHandle = create.handle;
+             m_cursorPitch = create.pitch;
+             m_cursorSize = create.size;
+-            drm_mode_map_dumb map{m_cursorHandle};
++            drm_mode_map_dumb map{};
++            map.handle = m_cursorHandle;
+             if (drmIoctl(m_device.fd, DRM_IOCTL_MODE_MAP_DUMB, &map) < 0) {
+                 drm_mode_destroy_dumb destroy{m_cursorHandle};
+                 drmIoctl(m_device.fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy);
+@@ -455,6 +476,12 @@
+ 
+ void DrmOutput::disableHardwareCursor()
+ {
++    hideLocalCursor();
++    for (auto *peer : m_peers) peer->hideLocalCursor();
++}
++
++void DrmOutput::hideLocalCursor()
++{
+     if (m_scanoutSealed) return; // The atomic transaction owns all plane changes.
+     if (m_cursorActive && m_device.fd >= 0 && m_crtc)
+         drmModeSetCursor(m_device.fd, uint32_t(m_crtc), 0, 0, 0);
+@@ -470,7 +497,14 @@
+     // premultiplied pixels are valid XRGB scanout bytes (alpha is ignored).
+     const bool scanoutCompatible = image.format() == QImage::Format_ARGB32
+         || image.format() == QImage::Format_ARGB32_Premultiplied;
+-    const QImage converted = scanoutCompatible ? image : image.convertToFormat(QImage::Format_ARGB32);
++    QImage converted = scanoutCompatible ? image : image.convertToFormat(QImage::Format_ARGB32);
++    if (!m_peers.isEmpty()) {
++        if (!copyPeers(converted, next)) {
++            if (error) *error = QStringLiteral("incomplete raster canvas");
++            return false;
++        }
++        converted = converted.copy(m_route.rect);
++    }
+     const int width = qMin(converted.width(), int(m_mode.hdisplay));
+     const int height = qMin(converted.height(), int(m_mode.vdisplay));
+     const QRect bounds(QPoint(), QSize(width, height));
+@@ -515,6 +549,10 @@
+ {
+     if (m_device.fd < 0 || m_connector == 0)
+         return false;
++    for (auto *head : m_peers)
++        if (!head->supportsFormatModifier(format, modifier)) return false;
++    if (m_route.connector && drmSetClientCap(m_device.fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1))
++        return false;
+     drmModePlaneResPtr planes = drmModeGetPlaneResources(m_device.fd);
+     if (!planes)
+         return false;
+@@ -527,10 +565,14 @@
+         // IN_FORMATS, accept only a modifier explicitly listed for this format.
+         // AddFB2WithModifiers remains the final kernel validation.
+         drmModeObjectPropertiesPtr properties = drmModeObjectGetProperties(m_device.fd, plane->plane_id, DRM_MODE_OBJECT_PLANE);
++        bool primary = !m_route.connector;
+         bool hasFormatsBlob = false;
+         if (properties) {
+             for (uint32_t p = 0; p < properties->count_props; ++p) {
+                 drmModePropertyPtr property = drmModeGetProperty(m_device.fd, properties->props[p]);
++                if (property && !std::strcmp(property->name, "type") && m_route.connector)
++                    primary = properties->prop_values[p] == DRM_PLANE_TYPE_PRIMARY
++                        && (plane->possible_crtcs & (1u << m_route.pipe.index));
+                 if (property && std::strcmp(property->name, "IN_FORMATS") == 0 && (property->flags & DRM_MODE_PROP_BLOB)) {
+                     drmModePropertyBlobPtr blob = drmModeGetPropertyBlob(m_device.fd, properties->prop_values[p]);
+                     if (blob && blob->data && blob->length >= sizeof(drm_format_modifier_blob)) {
+@@ -556,6 +598,7 @@
+         }
+         if (!hasFormatsBlob && plane->count_formats > 0)
+             found = std::find(plane->formats, plane->formats + plane->count_formats, format) != plane->formats + plane->count_formats && modifier == 0;
++        found = found && primary;
+         drmModeFreePlane(plane);
+     }
+     drmModeFreePlaneResources(planes);
+@@ -565,6 +608,15 @@
+ void DrmOutput::sealScanout()
+ {
+     m_scanoutSealed = true;
++    QSet<QString> sealed{m_devicePath};
++    for (auto *head : m_peers) {
++        head->m_scanoutSealed = true;
++        if (!sealed.contains(head->m_devicePath) && head->hasCurrentDevice()) {
++            sealed.insert(head->m_devicePath);
++            if (!DrmScanout::disableAll(head->deviceFd()))
++                emit outputFailed(QStringLiteral("could not disable secondary DRM card"));
++        }
++    }
+     m_queuedFrame = {};
+     m_imageDirty = false;
+ }
+@@ -654,6 +706,13 @@
+                 .arg(QString::fromLocal8Bit(strerror(errno)));
+         return false;
+     }
++    m_externalScanout = false;
++    for (auto *head : m_peers) {
++        if (!head->restoreSafeFramebuffer(error)) {
++            m_quiescing = false;
++            return false;
++        }
++    }
+     m_front = blank;
+     m_externalPending = false;
+     m_externalToken = 0;
+@@ -687,18 +746,42 @@
+         return error ? (*error = QStringLiteral("DRM page flip must run on the GUI thread"), false) : false;
+     if (m_pendingFlipCookie || m_pendingBuffer >= 0 || m_externalPending)
+         return error ? (*error = QStringLiteral("DRM page flip already pending"), false) : false;
+-    const quintptr cookie = flipCookies.allocate();
+-    if (!cookie)
+-        return error ? (*error = QStringLiteral("DRM page flip identity exhausted"), false) : false;
+-    m_pendingFlipCookie = cookie;
+-    liveFlips.insert(cookie, {this, m_device.fd, bufferIndex, external, token, m_flipGeneration});
+-    if (drmModePageFlip(m_device.fd, uint32_t(m_crtc), framebuffer,
+-                       DRM_MODE_PAGE_FLIP_EVENT, reinterpret_cast<void *>(cookie)) != 0) {
+-        const int savedErrno = errno;
+-        retirePendingFlip();
+-        if (error) *error = QStringLiteral("DRM page flip failed: %1")
+-                               .arg(QString::fromLocal8Bit(strerror(savedErrno)));
+-        return false;
++    // Submit followers first. A first Vulkan modeset establishes each
++    // viewport synchronously. Later flips preserve its CRTC source offset.
++    auto heads = m_peers;
++    heads.append(this);
++    for (auto *head : heads) {
++        const int fd = head->m_eventFd >= 0 ? head->m_eventFd : head->deviceFd();
++        const uint32_t fb = head == this ? framebuffer :
++            (external ? head->m_imports.value(framebuffer).fb : head->m_fb[bufferIndex]);
++        if (!fb || (head->m_route.connector && !head->hasCurrentDevice())) {
++            retirePendingFlip();
++            if (error) *error = QStringLiteral("missing framebuffer or stale output lease");
++            return false;
++        }
++        if (external && head != this && !head->m_externalScanout) {
++            uint32_t connector = head->m_connector;
++            const auto origin = head->m_route.rect.topLeft();
++            if (drmModeSetCrtc(fd, head->m_crtc, fb, origin.x(), origin.y(), &connector, 1, &head->m_mode)) {
++                retirePendingFlip();
++                if (error) *error = QStringLiteral("secondary Vulkan modeset failed");
++                return false;
++            }
++            head->m_externalScanout = true;
++            continue;
++        }
++        const quintptr cookie = flipCookies.allocate();
++        if (!cookie || drmModePageFlip(fd, head->m_crtc, fb,
++                                       DRM_MODE_PAGE_FLIP_EVENT, reinterpret_cast<void *>(cookie))) {
++            const int savedErrno = errno;
++            retirePendingFlip();
++            if (error) *error = QStringLiteral("DRM page flip failed: %1")
++                                   .arg(QString::fromLocal8Bit(strerror(savedErrno)));
++            return false;
++        }
++        m_pendingFlipCookie = cookie;
++        m_pendingHeads.insert(cookie, fd);
++        liveFlips.insert(cookie, {this, fd, bufferIndex, external, token, m_flipGeneration});
+     }
+     m_pendingBuffer = bufferIndex;
+     m_externalPending = external;
+@@ -708,7 +791,9 @@
+ 
+ void DrmOutput::retirePendingFlip()
+ {
+-    if (m_pendingFlipCookie) liveFlips.remove(m_pendingFlipCookie);
++    for (auto it = m_pendingHeads.cbegin(); it != m_pendingHeads.cend(); ++it)
++        liveFlips.remove(it.key());
++    m_pendingHeads.clear();
+     m_pendingFlipCookie = 0;
+ }
+ 
+@@ -726,9 +811,13 @@
+         return;
+     const FlipSubmission completed = *found;
+     QPointer<DrmOutput> output = completed.output;
+-    if (!output || output->m_pendingFlipCookie != cookie
+-        || output->m_flipGeneration != completed.generation)
+-        return;
++    if (!output || output->m_flipGeneration != completed.generation
++        || !output->m_pendingHeads.remove(cookie)) return;
++    liveFlips.remove(cookie);
++    // Retain the render token until the last CRTC releases the old buffer.
++    if (!output->m_pendingHeads.isEmpty()) return;
++    if (completed.bufferIndex >= 0)
++        for (auto *head : output->m_peers) head->m_front = completed.bufferIndex;
+     output->retirePendingFlip();
+     if (completed.bufferIndex >= 0)
+         output->m_front = completed.bufferIndex;
+@@ -748,8 +837,12 @@
+     const bool haveDispatch = clock_gettime(CLOCK_MONOTONIC, &dispatch) == 0;
+     const uint64_t dispatchNs = haveDispatch
+         ? uint64_t(dispatch.tv_sec) * 1000000000ull + uint64_t(dispatch.tv_nsec) : 0;
++    if (fd != output->m_eventFd && output->m_eventFd >= 0) {
++        // A follower can finish last on a different clock and sequence.
++        sequence = sec = usec = 0;
++    }
+     const MacosVulkanPresentationTiming timing{sequence, sec, usec,
+-        output->m_timestampMonotonic ? MACOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC : 0u,
++        output->m_timestampMonotonic && (sec || usec) ? MACOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC : 0u,
+         dispatchNs};
+     if (output->m_timestampMonotonic && haveDispatch) {
+         const uint64_t eventNs = uint64_t(sec) * 1000000000ull + uint64_t(usec) * 1000ull;
+@@ -783,6 +876,11 @@
+ 
+ void DrmOutput::drainEvents()
+ {
++    drainCard(m_device.fd);
++}
++
++void DrmOutput::drainCard(int fd)
++{
+     if (m_paused || m_device.fd < 0)
+         return;
+     drmEventContext context{};
+@@ -790,7 +888,7 @@
+     context.page_flip_handler = &DrmOutput::pageFlipHandler;
+     const QPointer<DrmOutput> guard(this);
+     const quint64 generation = m_flipGeneration;
+-    const int handled = drmHandleEvent(m_device.fd, &context);
++    const int handled = drmHandleEvent(fd, &context);
+     if (!guard || m_flipGeneration != generation) return;
+     if (handled != 0) {
+         emit outputFailed(QStringLiteral("drmHandleEvent failed: %1").arg(QString::fromLocal8Bit(strerror(errno))));
+@@ -807,14 +905,18 @@
+ {
+     if (m_pendingBuffer < 0 && !m_externalPending)
+         return true;
+-    pollfd pfd{m_device.fd, POLLIN, 0};
+-    const int result = ::poll(&pfd, 1, 2000);
+-    if (result <= 0)
+-        return error ? (*error = QStringLiteral("pending DRM page flip did not complete"), false) : false;
++    QDeadlineTimer deadline(2000);
+     const QPointer<DrmOutput> guard(this);
+     const quint64 generation = m_flipGeneration;
+-    drainEvents();
+-    return guard && m_flipGeneration == generation && m_pendingBuffer < 0 && !m_externalPending;
++    while (!m_pendingHeads.isEmpty()) {
++        pollfd pending{m_pendingHeads.cbegin().value(), POLLIN, 0};
++        if (deadline.hasExpired() || ::poll(&pending, 1, int(deadline.remainingTime())) <= 0
++            || pending.revents != POLLIN)
++            return error ? (*error = QStringLiteral("DRM output group did not complete"), false) : false;
++        drainCard(pending.fd);
++        if (!guard || m_flipGeneration != generation) return false;
++    }
++    return m_pendingBuffer < 0 && !m_externalPending;
+ }
+ 
+ bool DrmOutput::forcePause()
+@@ -873,6 +975,7 @@
+     }
+     if (m_device.fd >= 0 && m_bridge)
+         m_bridge->releaseDevice(&m_device);
++    const QRect previousCanvas = m_geometry;
+     m_device = fresh;
+     if (m_scanoutSealed) {
+         // The new descriptor is handed to the atomic worker without
+@@ -883,7 +986,8 @@
+     }
+     uint64_t monotonic = 0;
+     m_timestampMonotonic = drmGetCap(m_device.fd, DRM_CAP_TIMESTAMP_MONOTONIC, &monotonic) == 0 && monotonic == 1;
+-    if (!selectConnector(error) || !allocateBuffers(error) || !setMode(error)) {
++    if ((m_route.connector && !refreshRoute(error)) ||
++        !selectConnector(error) || !allocateBuffers(error) || !setMode(error)) {
+         destroyBuffers(true);
+         bridge->releaseDevice(&m_device);
+         emit outputFailed(error ? *error : QStringLiteral("DRM resume failed"));
+@@ -891,7 +995,12 @@
+     }
+     m_paused = false;
+     m_quiescing = false;
+-    createNotifier();
++    if (m_route.connector) {
++        m_geometry = previousCanvas;
++        for (auto *head : m_peers)
++            if (!head->resume(bridge, error)) return false;
++        if (!m_follower) watchGroup();
++    } else createNotifier();
+     // Screen::m_frame is authoritative after resume. Do not replay a source
+     // image here: invalidateOutputState schedules the no-input full recovery.
+     return true;
+@@ -901,6 +1010,13 @@
+ {
+     invalidateFlipEvents();
+     destroyNotifier();
++    for (auto *peer : m_peers) {
++        if (deviceUsable) peer->pause();
++        else peer->forcePause();
++    }
++    m_imports.clear();
++    m_eventFd = -1;
++    m_externalScanout = false;
+     m_disabledScanoutObserved = false;
+     const bool canIoctl = deviceUsable && m_device.fd >= 0;
+     if (canIoctl)
+--- a/linux-desktop/native-session/platform_integration.h
++++ b/linux-desktop/native-session/platform_integration.h
+@@ -57,6 +57,7 @@
+     void closeVulkanRenderFd() const;
+     int vulkanScanoutFd() const;
+     QString vulkanRenderNodePath() const;
++    DrmOutput *scanoutGroup() const { return m_output.data(); }
+     bool queueVulkanFramebuffer(uint32_t fb, uint64_t token, QString *error);
+     bool waitVulkanFramebuffer(QString *error);
+     bool restoreSafeFramebufferAndWait(QString *error);
+--- a/linux-desktop/native-session/platform_integration.cpp
++++ b/linux-desktop/native-session/platform_integration.cpp
+@@ -107,6 +107,10 @@
+     if (!context) return;
+     if (!inputReady) { failSession(error); return; }
+     m_input->setCursor(static_cast<MacosLinuxCursor *>(m_screen->cursor()));
++    m_input->setViewports(m_output->viewports());
++    QVariantList displays;
++    for (const auto &rect : m_output->viewports()) displays.append(rect);
++    if (qApp) qApp->setProperty("planuxDisplays", displays);
+     if (qgetenv("PLANUX_DESKTOP") == "plaos") {
+         m_lock.reset(new PlanuxNativeLock({
+             [this](bool locked) {
+@@ -209,8 +213,7 @@
+     if (qApp) qApp->setProperty("macosNativeSessionActive", false);
+     if (!context || !m_logind->isCurrentPause(request)) return;
+     const bool sealed = m_output && m_output->scanoutSealed();
+-    const bool isOutput = m_output && m_output->deviceMajor() == request.major
+-        && m_output->deviceMinor() == request.minor;
++    const bool isOutput = m_output && m_output->usesDevice(request.major, request.minor);
+     if (sealed && isOutput && m_blackoutJob) {
+         if (cooperative) {
+             // The worker owns a duplicate of the file. Keep the cooperative
+@@ -428,6 +431,7 @@
+     for (const QString &item : std::as_const(m_stateHistory)) states.append(item);
+     QJsonObject root;
+     root.insert(QStringLiteral("pid"), qint64(getpid()));
++    if (m_output) root.insert(QStringLiteral("outputs"), m_output->outputStatus());
+     root.insert(QStringLiteral("state"), m_lastState);
+     root.insert(QStringLiteral("presentedFrames"), qint64(m_presentedFrames));
+     root.insert(QStringLiteral("refreshRateHz"), m_screen ? m_screen->refreshRate() : 0.0);
+@@ -575,7 +579,9 @@
+ uint MacosLinuxIntegration::vulkanScanoutMinor() const { return m_output ? m_output->deviceMinor() : 0; }
+ bool MacosLinuxIntegration::vulkanEnabled() const { return qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE") == QStringLiteral("vulkan"); }
+ bool MacosLinuxIntegration::vulkanOffscreenEnabled() const { return qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE") == QStringLiteral("vulkan-offscreen"); }
+-QString MacosLinuxIntegration::vulkanRenderNodePath() const { if (!m_output || m_output->deviceFd() < 0) return {}; char *path = drmGetRenderDeviceNameFromFd(m_output->deviceFd()); const QString result = path ? QString::fromLocal8Bit(path) : QString(); if (path) std::free(path); return result; }
++QString MacosLinuxIntegration::vulkanRenderNodePath() const { if (!m_output || m_output->deviceFd() < 0) return {};
++    if (!m_output->renderNode().isEmpty()) return m_output->renderNode();
++    char *path = drmGetRenderDeviceNameFromFd(m_output->deviceFd()); const QString result = path ? QString::fromLocal8Bit(path) : QString(); if (path) std::free(path); return result; }
+ int MacosLinuxIntegration::vulkanRenderFd() const { if (m_vulkanRenderFd < 0) { const QString path = vulkanRenderNodePath(); if (path.isEmpty()) return -1; m_vulkanRenderFd = ::open(path.toLocal8Bit().constData(), O_RDWR | O_CLOEXEC); } return m_vulkanRenderFd; }
+ void MacosLinuxIntegration::closeVulkanRenderFd() const { if (m_vulkanRenderFd >= 0) { ::close(m_vulkanRenderFd); m_vulkanRenderFd = -1; } }
+ int MacosLinuxIntegration::vulkanScanoutFd() const { return m_output ? m_output->deviceFd() : -1; }
+--- a/linux-desktop/native-session/input_backend.h
++++ b/linux-desktop/native-session/input_backend.h
+@@ -10,6 +10,7 @@
+ #include <QSocketNotifier>
+ #include <QPointF>
+ #include <QSize>
++#include <QRect>
+ #include <QHash>
+ #include <QSet>
+ #include <libinput.h>
+@@ -33,6 +34,7 @@
+                 QString *error);
+     bool addDevice(LogindBridge *bridge, uint major, uint minor, QString *error);
+     void setTargetWindow(QWindow *window);
++    void setViewports(const QVector<QRect> &views) { m_views = views; }
+     void setNativeLock(PlanuxNativeLock *lock) { m_lock = lock; }
+     void resetLockInput() { resetInputState(false); }
+     void setCursor(MacosLinuxCursor *cursor);
+@@ -84,6 +86,7 @@
+     void dispatch();
+ 
+ private:
++    QVector<QRect> m_views;
+     PlanuxNativeLock *m_lock = nullptr;
+     friend class InputBackendTestAccess;
+     struct DeviceFd {
+--- a/linux-desktop/native-session/input_backend.cpp
++++ b/linux-desktop/native-session/input_backend.cpp
+@@ -1,5 +1,6 @@
+ #include "input_backend.h"
+ #include "native_lock.h"
++#include "display_layout.h"
+ #include "../src/input/keyboard_event_source.h"
+ #include "platform_cursor.h"
+ #include "../src/input/native_touchpad_gesture_protocol.h"
+@@ -648,8 +649,8 @@
+     if (!m_targetWindow) return;
+     NativePointerMotion motion(m_pointer, delta, unaccelerated, timestampUsec, relative);
+     const auto clampToOutput = [this](QPointF point) {
+-        return QPointF(std::clamp(point.x(), 0.0, double(std::max(0, m_screenSize.width() - 1))),
+-                       std::clamp(point.y(), 0.0, double(std::max(0, m_screenSize.height() - 1))));
++        return PlanuxDisplay::clamp(QPointF(std::clamp(point.x(), 0.0, double(std::max(0, m_screenSize.width() - 1))),
++                       std::clamp(point.y(), 0.0, double(std::max(0, m_screenSize.height() - 1)))), m_views);
+     };
+     motion.next = clampToOutput(motion.next);
+     ++m_motionEvents;
+--- a/linux-desktop/native-session/vulkan_output_platform.cpp
++++ b/linux-desktop/native-session/vulkan_output_platform.cpp
+@@ -518,6 +518,16 @@
+             setError(error, errorSize, queryError.toUtf8().constData());
+             return false;
+         }
++        // Prefer portable linear storage when another GPU scans out.
++        if (m_integration->scanoutGroup()->crossGpu()) {
++            for (const auto &candidate : candidates) {
++                if (candidate.modifier == DRM_FORMAT_MOD_LINEAR &&
++                    m_integration->supportsVulkanFormatModifier(DRM_FORMAT_XRGB8888, candidate.modifier)) {
++                    *modifier = candidate.modifier;
++                    return true;
++                }
++            }
++        }
+         for (const VulkanDmaBufModifier &candidate : candidates) {
+             if (m_integration->supportsVulkanFormatModifier(
+                     DRM_FORMAT_XRGB8888, candidate.modifier)) {
+@@ -569,6 +579,14 @@
+             setError(error, errorSize,
+                      "KMS AddFB2WithModifiers rejected selected GBM image");
+             destroyVulkanDmaBufImport(&imported);
++            return false;
++        }
++        if (!m_integration->scanoutGroup()->shareFrame(fb, imported.dmaFd, imported.fourcc,
++                                                        pitches[0], offsets[0], modifiers[0])) {
++            drmModeRmFB(scanoutFd, fb);
++            drmCloseBufferHandle(scanoutFd, handles[0]);
++            destroyVulkanDmaBufImport(&imported);
++            setError(error, errorSize, "secondary card rejected PRIME framebuffer");
+             return false;
+         }
+         FrameStorage frame;
+@@ -633,6 +651,8 @@
+         destroyImportedImages();
+         const int scanoutFd = m_scanoutFd;
+         for (auto &frame : m_frames) {
++            if (frame.fb && m_integration && m_integration->scanoutGroup())
++                m_integration->scanoutGroup()->unshareFrame(frame.fb, deviceUsable);
+             if (deviceUsable && frame.fb && scanoutFd >= 0)
+                 m_deviceOperations.removeFramebuffer(scanoutFd, frame.fb);
+             if (deviceUsable && frame.gemHandle && scanoutFd >= 0)
+--- a/linux-desktop/compositor/compositor_registry.cpp
++++ b/linux-desktop/compositor/compositor_registry.cpp
+@@ -301,9 +301,30 @@
+     return activate(window, &reason);
+ }
+ 
++static QRect displayForWindow(const CompositorWindow &window, const QRect &canvas)
++{
++    QRect chosen = canvas;
++    qint64 largest = -1;
++    const auto displays = qApp->property("planuxDisplays").toList();
++    for (const auto &value : displays) {
++        const auto rect = value.toRect();
++        if (!rect.isValid() || !canvas.contains(rect)) continue;
++        const auto overlap = window.displayGeometry().intersected(rect);
++        const auto area = qint64(overlap.width()) * overlap.height();
++        if (area > largest) { chosen = rect; largest = area; }
++    }
++    return chosen;
++}
++
+ QRect CompositorRegistry::clientWorkArea(const CompositorWindow *window) const
+ {
+-    const QRect area = m_workAreaGeometry.isValid() ? m_workAreaGeometry : m_outputGeometry;
++    QRect area = displayForWindow(*window, m_outputGeometry);
++    if (area.topLeft() == m_outputGeometry.topLeft() && m_workAreaGeometry.isValid()) {
++        area = area.marginsRemoved(QMargins(m_workAreaGeometry.left() - m_outputGeometry.left(),
++            m_workAreaGeometry.top() - m_outputGeometry.top(),
++            m_outputGeometry.right() - m_workAreaGeometry.right(),
++            m_outputGeometry.bottom() - m_workAreaGeometry.bottom()));
++    }
+     return area.adjusted(0, qBound(0, window->titleBarHeight(), area.height() - 1), 0, 0);
+ }
+ 
+@@ -311,8 +332,9 @@
+ {
+     // EWMH fullscreen covers the whole monitor. Wine can leave fullscreen
+     // again if the configured X11 rectangle excludes the shell's menu band.
+-    if (window.isX11()) return m_outputGeometry;
+-    return m_outputGeometry.adjusted(0, m_fullscreenMenuTopInset, 0, 0);
++    const QRect monitor = displayForWindow(window, m_outputGeometry);
++    if (window.isX11() || monitor.left() != m_outputGeometry.left()) return monitor;
++    return monitor.adjusted(0, m_fullscreenMenuTopInset, 0, 0);
+ }
+ 
+ bool CompositorRegistry::canInteractWithFrame(const CompositorWindow *window) const
+--- a/linux-desktop/native-session/drm_scanout_blackout.h
++++ b/linux-desktop/native-session/drm_scanout_blackout.h
+@@ -2,6 +2,7 @@
+ 
+ #include <QString>
+ #include <atomic>
++#include <vector>
+ 
+ namespace DrmScanout {
+ 
+@@ -25,7 +26,8 @@
+  */
+ bool disableAll(int fd, QString *error = nullptr, const std::atomic_bool *cancelled = nullptr);
+ 
+-// Only the selected connector, CRTC and lock framebuffer may be active.
++struct LockPlane { unsigned connector, crtc, fb; };
++bool verifyLocks(int fd, const std::vector<LockPlane> &expected);
+ bool verifyLock(int fd, unsigned connector, unsigned crtc, unsigned fb);
+ 
+ } // namespace DrmScanout
+--- a/linux-desktop/native-session/drm_scanout_blackout.cpp
++++ b/linux-desktop/native-session/drm_scanout_blackout.cpp
+@@ -241,33 +241,44 @@
+ 
+ bool DrmScanout::verifyLock(int fd, unsigned connector, unsigned crtc, unsigned fb)
+ {
++    return verifyLocks(fd, {{connector, crtc, fb}});
++}
++
++bool DrmScanout::verifyLocks(int fd, const std::vector<LockPlane> &expected)
++{
++    std::map<unsigned, unsigned> routes, buffers;
++    std::set<unsigned> activeCrtcs;
++    for (const auto &head : expected) {
++        if (!head.connector || !head.crtc || !head.fb ||
++            !routes.emplace(head.connector, head.crtc).second ||
++            !buffers.emplace(head.crtc, head.fb).second) return false;
++        activeCrtcs.insert(head.crtc);
++    }
+     Topology topology;
+     std::vector<Property> properties;
+-    if (!connector || !crtc || !fb || !readTopology(fd, topology, nullptr)
++    if (expected.empty() || !readTopology(fd, topology, nullptr)
+         || !readScanoutProperties(fd, topology, properties, nullptr)
+         || !confirmExclusiveMaster(fd, topology, properties, nullptr))
+         return false;
+-    bool routed = false, activeCrtc = false, bound = false;
+-    // readScanoutProperties emits one link per connector, then a pair
+-    // (active, mode) or (CRTC, FB) for each CRTC or plane in topology order.
++    // Consume each expected route, enabled CRTC and primary FB exactly once.
+     auto value = properties.cbegin();
+     for (const auto &[id, type] : topology) {
+         const auto first = (value++)->value;
+         if (type == DRM_MODE_OBJECT_CONNECTOR) {
+-            if (first != (id == connector ? crtc : 0)) return false;
+-            routed |= id == connector;
++            if (first && (!routes.count(id) || routes.at(id) != first)) return false;
++            if (first) routes.erase(id);
+         } else {
+             const auto second = (value++)->value;
+             if (type == DRM_MODE_OBJECT_CRTC) {
+-                if (first != (id == crtc) || (second != 0) != (id == crtc)) return false;
+-                activeCrtc |= id == crtc;
++                if (first != activeCrtcs.erase(id) || (second != 0) != (first != 0)) return false;
+             } else if (first || second) {
+-                if (bound || first != crtc || second != fb) return false;
+-                bound = true;
++                if (!buffers.count(first) || buffers.at(first) != second) return false;
++                buffers.erase(first);
+             }
+         }
+     }
+-    return routed && activeCrtc && bound && confirmTopology(fd, topology, nullptr);
++    return routes.empty() && buffers.empty() && activeCrtcs.empty() &&
++           confirmTopology(fd, topology, nullptr) && confirmExclusiveMaster(fd, topology, properties, nullptr);
+ }
+ 
+ bool DrmScanout::disableAll(int fd, QString *error, const std::atomic_bool *cancelled)
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -187,7 +187,14 @@
+         const bool renderMatch = drm.renderMajor == identity->render_major
+             && drm.renderMinor == identity->render_minor;
+         if (!renderMatch) return false;
+-        if (identity->scanout_major != 0 || identity->scanout_minor != 0) {
++        const auto prime = qApp->property("planuxPrimeGpu").toList();
++        if (prime.size() == 2) {
++            // The render-only GPU must still match BOTH of its own DRM nodes.
++            // The other GPU's KMS acceptance is established by import and flip.
++            if (!drm.hasPrimary || drm.primaryMajor != prime[0].toUInt()
++                || drm.primaryMinor != prime[1].toUInt()) return false;
++            *method = QStringLiteral("PRIME render+primary identity, separate KMS scanout");
++        } else if (identity->scanout_major != 0 || identity->scanout_minor != 0) {
+             if (!drm.hasPrimary
+                 || drm.primaryMajor != identity->scanout_major
+                 || drm.primaryMinor != identity->scanout_minor) return false;
+--- a/linux-desktop/compositor/compositor_application.cpp
++++ b/linux-desktop/compositor/compositor_application.cpp
+@@ -806,6 +806,12 @@
+         shell->setProgram(shellPath);
+         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+         environment.insert(QStringLiteral("MACOS_DESKTOP_COMPOSITOR_SOCKET"), control->socketPath());
++        const auto displays = qApp->property("planuxDisplays").toList();
++        if (displays.size() > 1) {
++            const auto primary = displays.first().toRect();
++            environment.insert(QStringLiteral("PLANUX_PRIMARY_WIDTH"), QString::number(primary.width()));
++            environment.insert(QStringLiteral("PLANUX_PRIMARY_HEIGHT"), QString::number(primary.height()));
++        }
+         environment.insert(QStringLiteral("MACOS_DESKTOP_COMPOSITOR_EPOCH"), m_epoch);
+         environment.insert(QStringLiteral("MACOS_DESKTOP_COMPOSITOR_TOKEN"), m_token);
+         if (standaloneSession)
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -469,6 +469,9 @@
+     const int previewHeightValue = qEnvironmentVariableIntValue("MACOS_PREVIEW_HEIGHT") > 0
+         ? qEnvironmentVariableIntValue("MACOS_PREVIEW_HEIGHT") : 720;
+     engine.rootContext()->setContextProperty(QStringLiteral("previewWidth"), previewWidthValue);
++    engine.rootContext()->setContextProperty(QStringLiteral("planuxPrimarySize"),
++        QSize(qEnvironmentVariableIntValue("PLANUX_PRIMARY_WIDTH"),
++              qEnvironmentVariableIntValue("PLANUX_PRIMARY_HEIGHT")));
+     engine.rootContext()->setContextProperty(QStringLiteral("previewHeight"), previewHeightValue);
+     engine.rootContext()->setContextProperty(QStringLiteral("runtimeModeName"),
+                                                isQtCompositorSession(mode) ? QStringLiteral("qt-compositor-session")
+--- a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
++++ b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+@@ -236,6 +236,17 @@
+     // is not inferred from the reference evidence.
+     property var panelHost: null
+     readonly property bool waylandPanelMode: panelHost !== null
++    readonly property bool hasPrimarySize: waylandPanelMode && typeof planuxPrimarySize !== "undefined"
++        && planuxPrimarySize.width > 0 && planuxPrimarySize.height > 0
++    readonly property real primaryWidth: hasPrimarySize ? Math.min(width, planuxPrimarySize.width) : width
++    readonly property real primaryHeight: hasPrimarySize ? Math.min(height, planuxPrimarySize.height) : height
++    Item {
++        id: primaryPanel
++        parent: desktop.waylandPanelMode ? desktop.panelHost.contentItem : desktop
++        width: desktop.primaryWidth
++        height: desktop.primaryHeight
++        z: 30
++    }
+     readonly property Item topBarItem: topBar
+     readonly property Item dockItem: dock
+     // Derived from the existing Dock fish state; this changes only at motion
+@@ -373,7 +384,7 @@
+     }
+     TopBar {
+         id: topBar
+-        parent: desktop.waylandPanelMode ? desktop.panelHost.contentItem : desktop
++        parent: desktop.hasPrimarySize ? primaryPanel : (desktop.waylandPanelMode ? desktop.panelHost.contentItem : desktop)
+         z: 30
+         anchors.top: parent.top
+         anchors.left: parent.left
+@@ -427,7 +438,7 @@
+     }
+     Dock {
+         id: dock
+-        parent: desktop.waylandPanelMode ? desktop.panelHost.contentItem : desktop
++        parent: desktop.hasPrimarySize ? primaryPanel : (desktop.waylandPanelMode ? desktop.panelHost.contentItem : desktop)
+         // The side Dock overlaps the desktop item column. Its actual tiles
+         // must receive input above those items in this Linux scene.
+         z: 20
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -1321,12 +1321,12 @@
+         notificationController: root.standaloneSession ? linuxServices : null
+         bluetoothController: root.bluetoothController
+         inputRouter: root.notificationInputRouter
+-        bottomInset: Math.max(0, y + height - root.height + root.controlCenterBottomReserve)
++        bottomInset: Math.max(0, y + height - desktopSurface.primaryHeight + root.controlCenterBottomReserve)
+         parent: root.waylandMode ? waylandPanel.contentItem : root.contentItem
+-        width: Math.min(656, root.width - 16)
+-        height: Math.min(967, root.height - 16)
+-        x: Math.max(8, root.width - width - 18)
+-        y: Math.max(8, Math.min(40, root.height - height - 8))
++        width: Math.min(656, desktopSurface.primaryWidth - 16)
++        height: Math.min(967, desktopSurface.primaryHeight - 16)
++        x: Math.max(8, desktopSurface.primaryWidth - width - 18)
++        y: Math.max(8, Math.min(40, desktopSurface.primaryHeight - height - 8))
+         z: 100
+         fixtureModules: root.controlCenterModules
+         // Cross-QQuickWindow sampling is invalid on Wayland. Keep the

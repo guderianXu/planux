@@ -1,17 +1,18 @@
 #!/bin/dash
 set -eu
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin
+if [ -r /etc/profile.d/cuda.sh ]; then
+    . /etc/profile.d/cuda.sh
+fi
 # The desktop terminal invokes its shell with -l -i.
 export HOME=/data SHELL=/bin/dash
 export LANG=C.UTF-8
 export XDG_RUNTIME_DIR=/run/planux-preview
 export GSETTINGS_BACKEND=keyfile
 export PLANUX_NO_STATUS_NOTIFIER=1
-# WebKit's DMA-BUF renderer can leave a blank window on software DRM.
-export WEBKIT_DISABLE_DMABUF_RENDERER=1
 export WAYLAND_DISPLAY=wayland-0
 export LIBSEAT_BACKEND=builtin
-export SEATD_VTBOUND=${SEATD_VTBOUND:-0}
+export SEATD_VTBOUND=1
 
 umask 077
 mkdir -p "${XDG_RUNTIME_DIR}" /dev/pts
@@ -26,34 +27,73 @@ dbus-uuidgen --ensure=/etc/machine-id
 cp /etc/machine-id /var/lib/dbus/machine-id
 
 if [ ! -S /run/udev/control ]; then
+    # Only the first graphical launch owns the framebuffer. Release it before
+    # handing the VT to Weston, even when device setup exits early.
+    splash=
+    stop_splash() {
+        if [ -n "$splash" ]; then
+            kill "$splash" 2>/dev/null || :
+            wait "$splash" 2>/dev/null || :
+        fi
+    }
+    case ${1:-plaos} in
+        plaos|sway)
+            if [ -x /usr/libexec/planux-boot-splash ]; then
+                /usr/libexec/planux-boot-splash &
+                splash=$!
+                trap stop_splash EXIT
+            fi ;;
+    esac
+    /usr/libexec/planux-nvidia-init || echo 'Planux: NVIDIA initialization incomplete.' >&2
     udevd --daemon
     udevadm trigger --type=subsystems --action=add
     udevadm trigger --type=devices --action=add
     udevadm settle --timeout=10
+    stop_splash
+    trap - EXIT
 fi
 
-read -r cmdline < /proc/cmdline
-case " $cmdline " in
-    *" planux.sway=1 "*) exec /usr/bin/planux-sway-session ;;
+# PID 1 makes the same session choice for login, power management and launch.
+session=${1:-plaos}
+case "$session" in
+    sway|plaos) export PLANUX_DESKTOP="$session"; exec /usr/bin/planux-session ;;
+    weston) ;;
+    *) exit 2 ;;
 esac
 
-weston --backend=drm --renderer=pixman --idle-time=0 \
-    --socket="${WAYLAND_DISPLAY}" --config=/etc/planux-preview.ini &
-weston_pid=$!
-trap 'kill "${weston_pid}" 2>/dev/null || :; wait "${weston_pid}" || :' EXIT
+IFS= read -r cmdline < /proc/cmdline
+# Weston preview and Sway share the selection policy and Qt startup checks.
+. /usr/libexec/planux-renderers
+select_renderers gl
 trap 'exit 0' HUP INT TERM
-
-for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    if [ -S "${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}" ]; then
-        export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
-        export MACOS_SHELL_RENDER_MODE=software
-        export MACOS_PREVIEW_WIDTH=1152 MACOS_PREVIEW_HEIGHT=704
-        export MACOS_SHELL_RENDER_TELEMETRY_JSON="${XDG_RUNTIME_DIR}/shell-render.json"
-        dbus-run-session -- /usr/bin/macos-desktop-shell --preview
-        exit
-    fi
-    kill -0 "${weston_pid}" 2>/dev/null || break
-    sleep 1
+export QT_QPA_PLATFORM=wayland MACOS_PREVIEW_WIDTH=1152 MACOS_PREVIEW_HEIGHT=704
+for renderer in $renderers; do
+    rm -f "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" "$XDG_RUNTIME_DIR/shell-ready"
+    set --
+    if [ -n "$display" ]; then set -- "--drm-device=$display"; fi
+    weston --backend=drm --renderer="$renderer" "$@" --idle-time=0 \
+        --socket="${WAYLAND_DISPLAY}" --config=/etc/planux-preview.ini &
+    weston_pid=$!
+    trap 'stop_renderer "$weston_pid"' EXIT
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$weston_pid" 2>/dev/null || break
+        if [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+            # Once the compositor is serving clients, Qt owns its own retries.
+            # A later application or D-Bus error is not a DRM startup failure.
+            if [ "$renderer" = pixman ]; then export WEBKIT_DISABLE_DMABUF_RENDERER=1; fi
+            result=0
+            dbus-run-session -- /usr/libexec/planux-run-desktop-shell "$renderer" || result=$?
+            if kill -0 "$weston_pid" 2>/dev/null || [ -s "$XDG_RUNTIME_DIR/shell-ready" ]; then
+                exit "$result"
+            fi
+            break
+        fi
+        sleep 1
+    done
+    stop_renderer "$weston_pid"
+    trap - EXIT
+    echo "Planux: Weston $renderer preview failed" >&2
+    export PLANUX_RENDERER_REASON="weston-$renderer-startup-failed"
 done
-echo 'Planux desktop preview: Weston did not provide a Wayland socket.' >&2
+echo 'Planux desktop preview: could not start the graphical session.' >&2
 exit 1

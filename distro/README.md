@@ -1,6 +1,6 @@
 # Planux
 
-Planux 0.2 is a source-built x86_64 command-line Linux system for QEMU. Its guest commands, shell, and init are maintained as C source in `src/`. The guest does **not** include BusyBox, Ubuntu, systemd, or a package manager. Buildroot runs only on the host to cross-compile the image, using upstream release archives without Git history.
+Planux 0.2 is a source-built x86_64 Linux system with a command-line image and a desktop image that boots directly on UEFI hardware. Its commands, shell, and init are maintained as C source in `src/`. The system omits BusyBox, Ubuntu, systemd, and a package manager. Buildroot runs on the build host and cross-compiles the image from pinned upstream release archives.
 
 ## Components
 
@@ -8,65 +8,106 @@ Planux 0.2 is a source-built x86_64 command-line Linux system for QEMU. Its gues
 | --- | --- |
 | Image builder | Buildroot 2026.08.1, pinned by SHA-256 in `build.sh` |
 | Kernel | Linux 6.18.63 long-term branch, pinned by kernel.org SHA-256 |
-| C library | musl, selected in the Buildroot defconfig |
-| Guest init and commands | Planux C source in `src/`, MIT licensed |
-| Filesystems | ext4 release image and separate ext4 persistent data disk |
+| C library | glibc for all x86_64 profiles |
+| Init and commands | Planux C source in `src/`, MIT licensed |
+| Filesystems | Persistent ext4 root with `/data`, plus an EFI System Partition on UEFI images |
 
 Planux 0.2 provides `sh`, `ls`, `cp`, `cat`, `mkdir`, `rm`, `pwd`, `echo`, `printf`, `touch`, `uname`, `sleep`, `true`, `false`, `suspend`, `hibernate`, `poweroff`, and `reboot`. `sh` supports basic quoting, `$NAME` expansion, pipelines, `<`, `>`, `>>`, `;`, script files, and the `cd`, `export`, `unset`, `exit`, and `help` builtins. It is an initial shell, not yet a complete POSIX `sh`: globbing, functions, loops, job control, and command substitution are still to be implemented. See `docs/planux-c-design.md`.
 
 For colored output, use `echo -e '\033[31mred\033[0m'` or `printf '\033[32m%s\033[0m\n' green`. `ls` colors file types on an interactive terminal; use `ls --color=always` to retain colors when redirecting output, or `ls --color=never` to suppress them. `printf` currently supports `%s`, `%d`, `%c`, `%b`, `%%`, and common backslash escapes.
 
-## Build and run in WSL
+## Build in WSL
 
-From PowerShell:
+Both builds need Python 3.11 or newer, Git, and Rust 1.99.1 installed
+through rustup in WSL for Codex CLI. Install the GNU toolchain with
+`rustup toolchain install 1.99.1 --profile minimal --target x86_64-unknown-linux-gnu`.
+Cargo downloads locked dependencies on the first build.
+
+From PowerShell, run the host tests and build the command-line kernel and
+ext4 filesystem with these commands.
 
 ```powershell
+wsl.exe --exec bash /mnt/e/code/planux/distro/tests/commands.sh
 wsl.exe --exec bash /mnt/e/code/planux/distro/build.sh
-wsl.exe --exec bash /mnt/e/code/planux/distro/run.sh
 ```
 
-The VM opens a root shell on the serial console. Type `help` to see the builtins and commands, and `poweroff` to shut down. There is no network service or password login in this development VM.
+Buildroot caches downloads and build output in `~/.cache/planux-dist` inside
+WSL. The glibc builds use new cache directories named `output-c-glibc`,
+`output-desktop-glibc*` and `output-uefi-glibc*`. Earlier build trees and
+published images are left in place. The command-line build publishes `bzImage` and `rootfs.ext4` under
+`release/0.2`, alongside `buildroot.config`, `components.json`, and
+`SHA256SUMS`. The command-line system opens a local root shell on tty1.
+Type `help` for the command list and `poweroff` to shut down.
 
-Type `suspend` to keep the current session in memory while the system sleeps. The bracketed value in `cat /sys/power/mem_sleep` shows the mode Linux uses. To wake the QEMU guest, press `Ctrl+A` then `C` to switch to the QEMU monitor, enter `system_wakeup`, then press `Ctrl+A` and `C` again to return to the guest. The launcher uses QEMU's PC machine, which was verified to support repeated ACPI S3 sleep and wake cycles.
+## Desktop image
 
-Buildroot downloads and outputs live under `~/.cache/planux-dist` inside WSL. The release files are in `release/0.2`; `buildroot.config`, `components.json`, and `SHA256SUMS` record the configuration, component inventory, and output hashes. QEMU uses a disposable write layer so the release system image stays unchanged. Changes outside `/data` disappear when the VM shuts down. User files at `/data` persist in `release/data.qcow2`. Keep a backup of that disk before major upgrades.
-
-The build script rebuilds the Planux C package on each run while reusing the cross compiler. A platform configuration change triggers a full rebuild from cached, pinned sources. Shut down the VM before publishing a rebuilt image. Run `wsl.exe --exec bash /mnt/e/code/planux/distro/tests/commands.sh` to check the C commands on the host before a full image build.
-
-## Optional desktop preview image
-
-The desktop profile builds Qt 6.12.0, its Linux graphics dependencies,
-and the C++/QML Shell from pinned sources. Buildroot uses a separate
-output directory and publishes the files to `release/desktop-0.2`.
-The development session starts Weston on the QEMU virtio GPU and opens the
-Shell with `--preview` using Qt Quick software rendering. The serial
-console remains available for diagnostics and `poweroff`.
-
-Open **Lock Screen Preview** from the desktop's application list, or run
-`lock-preview` from the guest console while the desktop is active. The
-window demonstrates the lock screen layout and simulated feedback.
-
-From PowerShell with WSL and WSLg:
+Initialize the pinned sources and build the desktop filesystem before
+creating a bootable UEFI disk image.
 
 ```powershell
-git submodule update --init -- 3rdparty/plaos 3rdparty/clash-verge-rev
+git submodule update --init -- 3rdparty/plaos 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
 wsl.exe --exec bash /mnt/e/code/planux/distro/build-desktop.sh
-wsl.exe --exec bash /mnt/e/code/planux/distro/run-desktop.sh
 ```
 
-The desktop build snapshots the commit pinned by Planux's
-[`plaos` submodule](https://github.com/guderianXu/plaos)
-under `3rdparty/`. Use `--sway` on both commands to build and run the
-Sway development image.
+The desktop profile builds Qt 6.12.0 and the C++/QML shell from the
+[pinned Plaos source](https://github.com/guderianXu/plaos). One desktop
+filesystem includes Plaos, Sway and Weston. The default build publishes to
+`release/desktop-nvidia-0.2`. Planux starts the native Plaos session by
+default, with Sway available for startup recovery. The UEFI builder accepts
+`--plaos` for explicit native selection, `--sway` for direct Sway login
+and `--weston` for the development preview. The kernel
+option `planux.desktop=weston|sway|plaos` takes precedence over the older
+`planux.sway=1` flag. The last recognized explicit choice wins.
 
-The preview VM uses a temporary root overlay and a separate disposable
-data disk. If the owner's private UI ZIP is available under
-`desktop-source/releases/private-ui-assets-27.0.1-26A434/`, the launcher
-checks its SHA-256 and seeds the data disk before starting the VM.
-The desktop loads those files through `MACOS_UI_ASSETS_ROOT`.
-Without the bundle, the desktop uses the project's Linux resources.
+Set `PLANUX_DESKTOP_SWAY=0` for both desktop and UEFI builds to omit Sway
+and wlroots. This profile has separate output and release paths containing
+`-no-sway` and rejects `--sway`. The `planux-session` package handles the
+desktop account, greeter handoff, seatd and D-Bus in both profiles. Weston
+still hosts the greeter. If Vulkan fails before the first confirmed frame
+without Sway installed, Plaos retries once with native software rendering.
+An established session always returns to the login supervisor on exit.
 
-## Boot the desktop preview on x86-64 UEFI hardware
+The [native Plaos session](../docs/plaos-native-session.md) runs its own
+Wayland compositor on DRM through seatd. The compositor and Shell default
+to Vulkan. Use `planux.render=software` to request raster rendering.
+Connected displays extend horizontally by default (`planux.outputs=extend`).
+Use `planux.outputs=mirror` for mirroring or `planux.gpu=card1` to select
+a Vulkan renderer independently of the cards driving the displays. Cross-GPU
+scanout requires compatible PRIME DMA-BUF import. Plaos watches DRM hotplug
+events and reconfigures docked displays during the session. In extended mode,
+use **System Settings → Displays** to drag monitors, choose the primary display
+and adjust scale, rotation and refresh rate. VRR is opt-in on supported
+outputs. Confirm the preview within 15 seconds to remember that monitor
+combination across logins and dock changes. You can also edit
+[`~/.config/planux/displays.json`](../docs/plaos-native-session.md#自定义排列).
+Wayland applications see one output per connector, with logical geometry,
+surface enter/leave events, fractional scale hints and viewporter support.
+The Shell retains one logical desktop. Native Vulkan renders each monitor's
+viewport at its own pixel size with a separate pair of scanout buffers,
+frame deadlines, GPU fences and KMS page flips. A pending flip on one
+monitor leaves the others free to submit. Each display has its own Qt Quick
+scene graph and render control. The first scene handles input and window
+management and passes its texture to its output worker. Each additional
+worker records and submits its own scene, drawing directly to scanout unless
+rotation or color processing needs an intermediate texture. Each additional
+display keeps an incremental window model and coalesces changes until its
+next frame. The shared GUI thread handles QML bindings and layout, yielding
+between ready scenes. Each worker computes occlusion after synchronization
+so the GUI can process input while the scene graph is traversed.
+Outputs use distinct graphics queues where available and serialize host
+submissions to any shared queue. Only a desktop screenshot requires
+assembling the views. Software rendering keeps group flips.
+If any output fails to present at startup, the configured recovery path runs.
+
+Press **Super+L** or use the desktop menu to lock. The native session checks
+the lock framebuffer on every configured display before sleep. It requires
+fresh PAM authentication after wake. Physical multi-GPU scanout, suspend
+and resume still need hardware testing.
+
+Open **Lock Screen Preview** from the desktop application list to see
+the lock screen layout and simulated feedback.
+
+## Boot the desktop on x86-64 UEFI hardware
 
 Build the desktop image once, then build the UEFI disk image:
 
@@ -74,40 +115,77 @@ Build the desktop image once, then build the UEFI disk image:
 wsl.exe --exec bash /mnt/e/code/planux/distro/build-uefi.sh
 ```
 
-The result is `release/uefi-0.2/planux-uefi-x86_64.img`. Write the entire
-image to a dedicated USB drive of at least 4 GB using a raw image writer,
+The result is `release/uefi-nvidia-0.2/planux-uefi-nvidia-x86_64.img`. Write the entire
+image to a dedicated USB drive of at least 8 GB using a raw image writer,
 then select that drive's UEFI entry from the firmware boot menu. Writing
 the image replaces the drive's contents. The firmware must allow the
 unsigned EFI executable.
 
 The EFI System Partition contains the Linux EFI stub. The kernel finds
 the ext4 root partition by GPT partition UUID. It includes USB mass
-storage, NVMe, AHCI, the firmware framebuffer and Intel/AMD DRM drivers.
-The image boots the desktop preview with Weston and uses the USB root
-filesystem for persistent `/data`. Closing the preview or losing the
-graphics session returns to the local Planux root console. This is a
-development image with a root preview session.
+storage, NVMe, AHCI, the firmware framebuffer and Intel, AMD and NVIDIA
+DRM drivers. NVIDIA hardware uses the official driver only.
+On the first Plaos or Sway launch, the Moonveil splash runs alongside
+device discovery on a compatible 32-bit framebuffer. Its light bar loops
+until discovery finishes. The launcher stops it before Weston starts,
+even if the intro is still playing. A missing framebuffer skips the artwork.
+To check the animation without building an image, run
+`bash distro/tests/boot-splash.sh` from the repository root on a Linux host
+with Qt 6 SVG. An optional output directory receives six seconds of preview frames.
 
-For a local UEFI image containing the same private resources, run:
+The default boot starts the graphical greeter, then runs Plaos as the
+`planux` user. Weston hosts the greeter and exits before the desktop starts.
+Ending an established session returns to the greeter. The USB root filesystem
+persists `/data` and `/home/planux`. The explicit Weston development preview
+runs as root and provides a local root console.
+
+For a local image with private UI resources, place the owner's ZIP under
+`desktop-source/releases/private-ui-assets-27.0.1-26A434/`. The UEFI
+builder verifies its SHA-256 before installing it under `/data/.planux-ui-assets`.
+Without this option the desktop uses the project's Linux resources.
 
 ```powershell
 wsl.exe --exec bash /mnt/e/code/planux/distro/build-uefi.sh --private-assets
 ```
 
 The private image is written to
-`release/uefi-private-0.2/planux-uefi-private-x86_64.img`.
+`release/uefi-private-nvidia-0.2/planux-uefi-private-nvidia-x86_64.img`.
 Keep it with the other owner-only resources.
 
-### Sway laptop image
+### Optional Apple wallpaper gallery
 
-Build the desktop and UEFI images with `--sway`. On first boot the
+Plaos reads the gallery from the desktop user's data directory at startup.
+The local UI ZIP and the wallpaper catalog are separate. On a development
+host with Python 3.10+ and curl, run the following from the repository root.
+
+```sh
+python3 distro/tools/prepare-apple-wallpapers.py "$HOME/.cache/planux-dist/apple-wallpaper-gallery"
+```
+
+Copy the resulting directory to the desktop user's
+`~/.local/share/MacOSDesktopResearch/MacOS Desktop/apple-wallpaper-gallery/`
+and restart Plaos. If `XDG_DATA_HOME` is set, use that in place of
+`~/.local/share`. Keep the catalog and media local to that account and out of
+the system image and version control. Preserve an existing `media/` directory
+when refreshing the catalog.
+
+The helper fetches the macOS 27 aerial catalog, Chinese names and landscape
+thumbnails. Plaos downloads a selected movie through curl and uses FFmpeg
+to generate its full-size poster. Some movies are hundreds of megabytes.
+The helper does not fetch the separate classic HEIC collection. Without
+a gallery, local images and the photo picker remain available.
+
+### Plaos and Sway laptop sessions
+
+Use the shared desktop filesystem. On first boot the
 graphical greeter asks for a password for `planux`. Use the same password
 to log in on subsequent boots and unlock the desktop. The menu bar
 shows kernel battery status and exposes Wi-Fi, power profiles, and session
 actions when the corresponding device or service is available.
 
+To select Sway directly for a recovery disk, use the following command.
+
 ```bash
-bash distro/build-desktop.sh --sway
 bash distro/build-uefi.sh --sway
 ```
 
@@ -116,33 +194,263 @@ the power daemon sleeps. The compositor keeps the session covered until
 the sleep request ends. `doctor` reports the active renderer and the last
 sleep transition. Physical lid wake and external-display behavior depend
 on the notebook and its firmware.
-The Sway QEMU launcher uses standard VGA for suspend testing. Virtio VGA
-is still available by setting `PLANUX_DESKTOP_VIDEO=virtio`.
 
-Set `PLANUX_UEFI_SWAP_MIB` when building the UEFI image to add a dedicated
+Set `PLANUX_UEFI_SWAP_MIB` for the default Plaos session or Sway to add a dedicated
 swap partition for disk hibernation. Choose enough space for the saved
 session. The hibernation variant has a separate output name and requires a
 USB drive that fits the expanded image.
 
-Set `PLANUX_UEFI_RENDERER=gpu` when building a Sway UEFI image to try
-Sway GLES2 and Qt OpenGL. Early Sway GPU failure falls back to Pixman.
-Qt can fall back to software independently inside the existing session.
-For Intel Crocus or Iris, set `PLANUX_DESKTOP_INTEL_IRIS=1` on both build
-commands to select the separate LLVM-enabled build.
+### Desktop rendering
+
+With `PLANUX_UEFI_RENDERER=auto`, Weston and Sway select a GPU with a
+connected display and an accessible render node. They ignore disconnected
+cards. When several cards drive displays, the compositor manages routing.
+The compositor checks Vulkan support on the actual device. Planux includes
+NVIDIA's official Vulkan driver and Mesa RADV for AMD. For Intel, set
+`PLANUX_DESKTOP_INTEL_IRIS=1` on both desktop and UEFI build commands
+to include Crocus, Iris and ANV.
+
+| Component | First choice | First fallback | Software |
+| --- | --- | --- | --- |
+| Weston preview | Vulkan | GL | Pixman |
+| Sway | Vulkan | GLES2 | Pixman |
+| Qt Quick Shell under Weston or Sway | Vulkan/QRhi | OpenGL | Qt Quick software |
+| Native Plaos compositor and Shell | Vulkan/QRhi | Sway if installed, otherwise native software | Explicit software mode |
+
+Under Weston and Sway, Qt starts at the compositor's selected tier.
+The Shell validates its graphics API and Vulkan device internally and reports
+its first desktop frame to the launcher. Qt can retry inside the existing
+session. After startup a Shell failure does not trigger compositor fallback.
+Pixman sessions disable WebKit DMA-BUF. Login and lock UIs retain software
+rendering. Native Plaos also verifies compositor presentation before accepting
+a session.
+
+If no usable display GPU is found, Weston and Sway default to software. Set `PLANUX_UEFI_RENDERER=gpu` to attempt acceleration
+explicitly or `PLANUX_UEFI_RENDERER=software` for recovery. Both sessions also
+accept `auto`, `gpu` or `software` in `/etc/planux-renderer`. A kernel option
+such as `planux.render=software` takes priority. Use `doctor` to see the
+selected compositor and Shell backends and the last fallback reason.
+
+### NVIDIA graphics
+
+The desktop and UEFI builds use the [NVIDIA 621.73.03 Vulkan
+developer beta](https://developer.nvidia.com/vulkan-driver). The UEFI builder
+compiles the [pinned open modules](https://github.com/NVIDIA/open-gpu-kernel-modules/tree/621.73.03)
+for its own kernel and checks their version, firmware list and dependency
+index. The desktop package verifies the matching x86-64 installer by SHA-256
+and extracts it without running NVIDIA's installer on the host. The GSP
+firmware, microcode and proprietary userspace are covered by the vendor
+license installed under `/usr/share/licenses/planux-nvidia`. Buildroot
+excludes the archive from source redistribution.
+
+Desktop and UEFI releases retain the `-nvidia` suffix. GLVND dispatches
+EGL and GLX between Mesa and NVIDIA. The package also installs the NVIDIA GBM and Wayland integration,
+Vulkan ICD, NVML, `nvidia-smi` and CUDA driver libraries.
+
+The desktop includes CUDA Toolkit 13.5.1 with the runtime, NVRTC,
+NVJitLink, cuBLAS, CUPTI, NVIDIA development tools and a native Clang host
+compiler. The toolkit is under `/usr/local/cuda`. `nvcc` is on the default
+PATH and applications can load the CUDA libraries from the system library
+path. The desktop uses Dash for `/bin/sh` so the POSIX shell commands
+launched by `nvcc` work. The desktop session and login shells set
+`CUDA_HOME` and `CUDA_PATH`. The following checks show the compiler
+version and whether the driver sees your GPU.
+
+```sh
+nvcc --version
+nvidia-smi
+```
+
+cuDNN and machine learning frameworks are separate packages.
+
+Before udev coldplug, Planux tries the official modules on NVIDIA display
+controllers. The open modules target supported Turing and newer GPUs.
+If the driver cannot bind a card, Planux reports the failure and continues
+desktop startup without loading another NVIDIA driver. A working Intel or
+AMD GPU can still drive the display. Software rendering requires a usable
+display device, such as the firmware framebuffer. The UEFI build uses the
+versioned GSP firmware from the official package and requires `modinfo`
+on the build host.
+
+On the target, run `nvidia-smi` to verify communication with the official
+driver.
+Run `vulkaninfo --summary` to check the Vulkan driver and devices.
+A Vulkan device listing alone does not identify the GPU
+driving the desktop.
+
+Run `bash distro/tests/desktop-policy.sh` to verify session selection,
+shared paths and cache invalidation without building an image.
+Run `bash distro/tests/nvidia.sh` for the Buildroot configurations and
+Weston, Sway and Qt fallback tests. The latter also run separately with
+`bash distro/tests/desktop-renderers.sh`. `bash distro/tests/nvidia-startup.sh` simulates PCI binding
+and driver initialization failures. With the official archive in the Buildroot download cache,
+`bash distro/tests/nvidia-userspace.sh` verifies firmware and loads the
+vendor libraries on a glibc host with X11, Wayland, DRM and GBM libraries.
+`bash distro/tests/nvidia-open-modules.sh` uses a prepared Planux UEFI
+kernel and desktop toolchain to check the modules and their kmod index.
+These tests use temporary directories and never build images or load kernel modules.
 
 ### Built-in desktop applications
 
+The native Plaos compositor runs the project's own text-input-v3 adapter
+and `macos-desktop-ime-engine` with librime and the Simplified Pinyin schema.
+Use the input menu or the configured shortcut (Ctrl+Space or Caps Lock by
+default) to switch between Pinyin and ABC. The user dictionary lives in
+`~/.local/share/macos-linux/ime/rime`. The Sway and Weston fallback sessions
+do not run the Plaos compositor or its input method.
+
 The desktop follows the [Planux and Plaos window and menu convention](../docs/desktop-conventions.md).
 
-Codex CLI is included in both the command-line and desktop images. Clash
-Verge Rev is included in the desktop images and the UEFI images built from
-them. Neither application needs to be installed after booting the system.
-The pinned versions are Codex CLI 0.173.0 and Clash Verge Rev 2.5.10.
+Codex CLI is included in both the command-line and desktop images. Firefox ESR
+and Clash Verge Rev are included in the desktop and UEFI images. The pinned
+versions are Codex CLI 0.177.3, Firefox ESR 153.8.0, and Clash Verge Rev 2.5.10.
 
-Open a terminal and run `codex`. The image includes OpenAI's standalone
-x86-64 musl distribution, including the sandbox and search tools. Once
-online, use `codex login --device-auth` to sign in from a browser on
+Run `btop` in a terminal on either the command-line or desktop system to
+monitor CPU, memory, disks, network activity, processes and supported
+GPUs. The desktop also includes `nvitop` for GPU
+utilization, VRAM and per-process activity. Its GPU data requires a
+working NVIDIA driver and NVML. Use `nvidia-smi` to check the driver.
+
+Open **Firefox ESR** from the application launcher or run `firefox`. Firefox
+is the desktop default for web links and HTML files. The desktop build verifies
+Mozilla's source archive and compiles it against the selected desktop sysroot. The
+Linux build host needs Clang, LLD, LLVM tools and the libclang development
+library from LLVM 20, plus Python 3.12, `cbindgen` 0.29.4 or newer, and Node.js. Set
+`PLANUX_FIREFOX_PYTHON` for a different Python 3.12 location,
+`PLANUX_FIREFOX_LLVM_DIR` if LLVM
+is installed outside `/usr/lib/llvm-20`, and `PLANUX_FIREFOX_TOOLS_PATH` for
+other locations of Node or cbindgen. Buildroot provides Rust, NASM, target
+libraries and a pinned WASI SDK. The browser receives updates through Planux
+image builds. Right-click Firefox in the Dock to open a new window.
+
+In the Sway session, click a running application to focus its most recently
+used window. Right-click its icon to select a specific window, hide the app
+or use the window controls. By default, minimized external windows appear
+after the Dock divider with a yellow minus badge. Click one to restore it.
+**Super + −** also works as a scratchpad shortcut.
+
+Run `bash distro/tests/dock-windows.sh` as a regular Linux user to exercise
+the patched Plaos Dock and window models in an isolated headless Sway session.
+The test uses foot windows with test application IDs. It needs Sway, swaymsg,
+foot, patch, CMake, Ninja, a C++20 compiler, pkg-config, development files for
+GIO, X11, Wayland and Qt 6.4+ (Quick, Network, Test and Wayland support),
+Qt Quick QML modules and the SVG image plugin. It leaves system images untouched.
+
+Planux builds Codex CLI, its execution server, code mode host and sandbox
+from the pinned OpenAI sources for `x86_64-unknown-linux-gnu`. It uses
+Buildroot's ripgrep and extracts only the GNU voice runtime from OpenAI's
+Linux npm archive. The V8 library and Rust bindings are pinned by SHA-256.
+
+Open a terminal and run `codex`. Once online, use `codex login --device-auth` to sign in from a browser on
 another device.
+
+### Planux Codex desktop client
+
+Launch **Planux Codex** from the application launcher or run `planux-codex`.
+For a WSLg session, launch it from PowerShell with
+`wsl.exe -d planux_os -u planux --cd ~ --exec /usr/bin/planux-codex`.
+This is a Planux Qt Quick client for the local `codex app-server`. It shares
+the CLI account and local conversation history. Press **Ctrl+,** to open
+settings. Use **Esc** to return from a form or go back to the conversation.
+The current draft stays in place. In **设置 → 账户与登录**
+choose ChatGPT device login, a local Codex `auth.json`, or OpenAI API key
+login. Importing a file replaces the current CLI login after confirmation.
+It requires file-based credential storage. The client checks the file with
+`codex login status` in a temporary directory before committing it with
+owner-only permissions. This checks the format, not the online validity.
+Select a project with **Ctrl+O** or the folder menu in the composer, start
+a conversation with **Ctrl+N**, attach an image with **+**, and send with
+**Enter**. **Shift+Enter** inserts a newline. **Ctrl+.** interrupts a turn.
+**Ctrl+K** searches the 60 most recently updated conversations. The client
+handles one active turn at a time. Command and file approvals apply once.
+
+**桌面控制** starts enabled when the local `plaos` MCP server and Wayland
+are available. Planux Codex and `codex-computer` automatically approve
+the Plaos tools for temporary Firefox and Notes workspaces. Command and
+file approvals are unchanged. Select **关闭控制** to turn it off in the
+desktop client. The client remembers this choice until you select **启用控制**.
+Switching restarts the connection and closes temporary workspaces.
+Neither launcher writes to your Codex configuration.
+
+Run `bash distro/tests/codex-desktop.sh` for a host-only UI test with an
+offline JSON-RPC peer. It needs Qt 6.4+ development files, Qt Quick Controls,
+Dialogs, Shapes, the SVG image plugin, CMake, a C++17 compiler, Python 3,
+Xvfb, xauth and xdotool. No account or model access is needed.
+
+#### Models and cloud workspaces
+
+Use **设置 → 模型服务** to add OpenAI, DeepSeek, Ollama or another
+Responses API provider. Enter the base URL and a comma-separated list
+of model IDs. The server must implement streaming `POST /responses` and
+the tool features your tasks need. HTTP is accepted only on loopback.
+Ollama usually uses `http://127.0.0.1:11434/v1` and needs a model already
+installed on that host. DeepSeek uses `https://api.deepseek.com`.
+Adding OpenAI here keeps the CLI's ChatGPT login active alongside an API key.
+Keys are stored in plaintext in the user's private file
+`~/.config/Planux/Planux Codex/providers.json` (mode 0600 under the default
+XDG configuration). The browser never receives this file. Use trusted services
+only, as Codex can send project context and tool results to the selected provider.
+Changing providers starts a separate conversation. Reopening an existing
+conversation restores its provider and model.
+
+**Codex Cloud** in the folder menu opens the hosted workspace selector.
+In a terminal use `codex --cloud` or `codex --cloud --env ENV_ID`. This
+CLI release does not offer the same switch for the local app-server.
+Hosted tasks have their own environment and history.
+
+#### Independent web client
+
+In **设置 → 网页访问**, choose a port from 1024 to 65535 and start the
+service. The default is loopback on port 8765. Copy the access code into the
+browser sign-in screen. Closing the native window leaves the service running.
+Reopen settings to stop it and invalidate the code. Web access is off by default
+and does not restart automatically when the host shuts down.
+
+For a terminal-only session, run `planux-codex --web 8765`. It prints the
+access code on an interactive terminal. For remote access, use an encrypted
+tunnel to the loopback listener, or select **网络 · HTTPS** and provide a
+PEM certificate chain and matching unencrypted private key. The equivalent
+command is `planux-codex --web 8765 /path/fullchain.pem /path/privkey.pem`.
+This mode listens on all IPv4 interfaces. Use a hostname covered by the
+certificate and restrict access to trusted networks. The application does
+not change firewall rules or WSL port forwarding.
+
+Each host user has one web service. Anyone with the code can read the
+user's visible conversations, work in host folders, and approve commands.
+Web tabs share the web selection. The native window and web service have
+separate selections, drafts and app-server processes. Both use the same
+user's local history and refresh the last 60 conversations while idle.
+Open a conversation again to read changes from the other client. A per-thread
+lock prevents simultaneous turns in the same conversation. The web service
+does not require Wayland and leaves Plaos desktop control off. Restart the
+web service after switching the CLI account.
+
+Run `python3 distro/tests/codex-web.py` inside Planux to exercise web
+authentication, local model routing and bidirectional history with an isolated
+profile and loopback Responses API fixture.
+
+### Plaos Computer Use skill
+
+The desktop package installs [`$plaos-computer-use`](package/planux-desktop-preview/computer/skills/plaos-computer-use/SKILL.md)
+in `/etc/codex/skills` for all users. With desktop control enabled in Planux
+Codex or the CLI, ask for a task in a background workspace, or mention
+`$plaos-computer-use` explicitly. The desktop client checks the system skill
+for the selected project and attaches its path to explicit mentions when enabled.
+Open **桌面控制** to check both the skill and the MCP tools. Use **刷新** after
+updating the installed skill.
+
+From a Wayland desktop terminal, run `codex-computer` to start Codex with
+the [Plaos workspace tools](package/planux-desktop-preview/computer/README.md)
+enabled for that invocation. Try asking it to open a temporary Firefox
+workspace and show the list at `about:about`, or to type into a temporary
+note. Click the preview to take
+over, then use **交还 AI** to resume. **暂停** blocks new input and screenshots.
+**结束** discards the session. The ordinary `codex` command is unchanged.
+
+Each workspace uses a private Wayland compositor, clipboard and input seat.
+It cannot take control of an existing host window through these tools. Guest
+screenshots may go to the model. The application runs with the desktop
+user's filesystem and network permissions. Use non-sensitive test data.
 
 Open **Clash Verge** from the application launcher, or run `clash-verge`
 from the desktop terminal. Import a subscription and enable **System
@@ -157,74 +465,42 @@ submodule. GTK and WebKitGTK come from Buildroot. The build uses the
 upstream release's verified static Mihomo binaries and GeoIP/GeoSite data.
 The build host needs Linux npm, `dpkg-deb`, and the Rust version listed
 in the submodule's `rust-toolchain.toml` with the
-`x86_64-unknown-linux-musl` target. Set `PLANUX_DESKTOP_TOOLS_PATH`
+`x86_64-unknown-linux-gnu` target. Set `PLANUX_DESKTOP_TOOLS_PATH`
 when these tools live outside the default host paths. The build uses the
 Node and pnpm versions pinned in the submodule's `.tool-versions`.
 
-The build checks that the applications are actually present in the ext4
-image before publishing it. The UEFI builder also rejects older desktop
-images without these applications; rebuild the desktop image first.
-To repeat this check manually:
+The desktop and UEFI builds check the application files and login tools
+in the ext4 image. Run this check directly with the following command.
 
 ```bash
-python3 distro/tools/check-builtin-apps.py distro/release/desktop-sway-0.2/rootfs.ext4
-python3 distro/tests/guest_apps.py --screenshot distro/release/desktop-sway-0.2/builtin-apps.png
+python3 distro/tools/check-builtin-apps.py distro/release/desktop-nvidia-0.2/rootfs.ext4
 ```
 
-The second command boots a disposable Sway VM, runs Codex and Mihomo,
-opens Clash Verge as the desktop user, and captures its window. It needs
-QEMU with KVM access on the build host.
+On a fresh Planux desktop, run `/bin/dash distro/tests/desktop-apps.sh`
+from a checkout to check installed application versions, the default web
+handler and the system theme.
 
-On the installed Sway system, Codex settings are stored in
+In Plaos and Sway sessions, Codex settings are stored in
 `/home/planux/.codex`, and Clash Verge data in
 `/home/planux/.local/share/io.github.clash-verge-rev.clash-verge-rev`.
-These persist on the UEFI system disk. The preview VM remains disposable.
+These persist on the UEFI system disk.
 Account login and proxy subscriptions are configured by the user on first
 use. This integration runs Mihomo as the desktop user; system service/TUN
 mode requires additional integration and is not enabled by this image.
 
-## Codex debug VM
-
-This launcher uses the standalone Linux Codex CLI already installed in
-WSL. Start it from PowerShell:
-
-```powershell
-wsl.exe --exec bash -lc 'bash /mnt/e/code/planux/distro/run-codex.sh'
-```
-
-In the guest, run `codex login --device-auth` and complete the sign-in
-on your usual browser. Then run `codex`. The debug VM uses QEMU's
-virtual network and DHCP. When WSL has an HTTP proxy on IPv4 loopback,
-the launcher can pass the proxy port to the guest. To select a
-different local port, set `PLANUX_CODEX_PROXY_PORT` in WSL.
-
-The first boot copies the installed CLI bundle and the WSL CA bundle
-into a separate data disk under `~/.cache/planux-dist/codex-vm`.
-`/data/.codex` keeps the guest's login and settings on that disk.
-The guest uses the Planux shell, whose limited shell syntax can affect
-the scripts that Codex runs.
-
 ### Local subscription proxy
 
-When the private WSL directory `~/.cache/planux-dist/private-proxy` contains
-an executable `mihomo` and a `subscription.url` file, the Codex launcher
-attaches them on a separate read-only disk. Init starts Mihomo on
-`127.0.0.1:17890` and sets the shell's HTTP and HTTPS proxy after
-the listener is ready. Mihomo refreshes the subscription in the background.
-The existing WSL proxy can fetch the subscription and is used when the
-subscription has no loaded nodes. Use `PLANUX_PROXY_BUNDLE` to point at
-a different private directory.
-
-For a physical boot with a mounted `/data`, keep those same two files
-under `/data/.planux-proxy`. Init looks for that directory on boot.
-Keep the directory and subscription file private. The common release
-image contains only the startup code.
+To configure a local proxy for the system shell, place an executable
+`mihomo` and a private `subscription.url` file in `/data/.planux-proxy`.
+Init checks that directory at boot. It starts the listener on
+`127.0.0.1:17890` and sets the shell's HTTP and HTTPS proxy when ready.
+The release image contains no subscription.
 
 ## SSH and Git
 
 The image includes the OpenSSH client (`ssh`, `scp`, `sftp`, and
-`ssh-keygen`) and Git with SSH and HTTPS transport. Connect to Wi-Fi on
-hardware, or use the network-enabled Codex launcher for QEMU.
+`ssh-keygen`) and Git with SSH and HTTPS transport. Connect to a network before
+using remote repositories.
 
 ```sh
 ssh-keygen -t ed25519
@@ -232,10 +508,9 @@ ssh researcher@workstation.example.org
 git clone https://example.org/team/project.git
 ```
 
-The shell account's home is `/data`. Keep your own SSH key under
-`/data/.ssh` and working repositories under `/data` so they survive a
-normal VM reboot. Before connecting with a new key, register its public
-half with the destination account. Use `git commit -m 'message'` for
+The local root shell uses `/data` as its home. The Plaos and Sway desktop user
+uses `/home/planux`. Keep SSH keys in the account's `~/.ssh` directory
+and register the public key with the destination account. Use `git commit -m 'message'` for
 terminal commits. Git workflows that run shell scripts still depend on
 the capabilities of the shell or interpreter used by those scripts.
 
@@ -274,8 +549,7 @@ on the configured resume device.
 The CPU report lists Intel performance and efficiency core IDs when exposed
 by the kernel, the active CPU idle driver, and each frequency policy's
 driver, governor, and energy-performance preference (EPP). It also shows
-the AMD preferred-core ranking when available. Virtual machines can
-omit these hardware attributes.
+the AMD preferred-core ranking when available.
 
 The kernel enables idle tick suppression and includes the `intel_idle`
 driver for supported Intel processors.
@@ -284,29 +558,30 @@ driver for supported Intel processors.
 during the latest suspend and resume cycle, with handler names when
 available. A shared IRQ can list multiple handlers. The report is read-only.
 
+### Idle performance baseline
+
+Run `planux-bench idle 60 > before.txt` in a writable directory after the
+session settles. Repeat under the same conditions after a change and run
+`planux-bench compare before.txt after.txt`. The tool samples Linux counters
+twice, with no background daemon. It reports whole-system and per-process
+CPU, available memory, Shell and compositor PSS, context switches and battery
+discharge power when available. See the [measurement guide](../docs/performance-baseline.md)
+for units, limitations and host-only tests.
+
 ## Sleep and disk hibernation
 
-Start the separate persistent VM to try disk hibernation:
+Build the Plaos or Sway UEFI image with a dedicated swap partition using
+`PLANUX_UEFI_SWAP_MIB`, then check the active resume swap with `doctor`.
 
-```powershell
-wsl.exe --exec bash /mnt/e/code/planux/distro/run.sh --hibernate
-```
+With resume swap active, `suspend` saves the session to disk before
+suspending to memory. If power is lost, boot the same system disk to
+recover the session. Leave the kernel and filesystems unchanged while
+a session is hibernating.
 
-With resume swap active, `suspend` uses safe sleep. It saves the session
-to disk first and then puts the machine to sleep with memory powered.
-A normal wake uses memory. If power is lost after the snapshot is saved,
-start the same VM again to recover the session from disk.
-
-Use `suspend --then-hibernate` for safe sleep with a two hour deadline
-for powering off. Early wake cancels the deadline. Set
-`PLANUX_HIBERNATE_AFTER` in WSL to change the delay in seconds. Use
-`hibernate` to save and power off immediately.
-
-This VM has its own `/data`, system disk, and 3 GiB resume swap in
-`release/sleep-vm`. Its kernel is kept with the disks so rebuilt release
-images cannot replace the kernel needed by a saved session. Keep the set
-together and start it with the same QEMU version and host CPU. While a
-session is hibernating, leave its disks for the resume boot to reopen.
+Use `suspend --then-hibernate` to power off after two hours of sleep.
+Early wake cancels the deadline. The kernel parameter
+`planux.hibernate_after=<seconds>` overrides the delay (5 to 86400).
+Use `hibernate` to save the session and power off immediately.
 
 On a laptop, the Planux C power process listens for the Linux lid switch.
 A closed lid starts safe sleep when resume swap is active. Opening the
@@ -329,6 +604,8 @@ the early boot can restore the image before mounting the system disks.
 Without an active resume swap, closing the lid can still suspend to memory.
 Firmware lid wake and device recovery need validation on the target laptop.
 
-## Planux 0.1 fallback
+## Archived Planux 0.1
 
-The previously verified BusyBox-based release remains in `release/0.1`. Its scripts are `build-0.1.sh` and `run-0.1.sh`. The even earlier Linux 7.4-rc3 experiment remains under `../vm/`. The 0.1 and 0.2 QEMU scripts share the same persistent `/data` disk, so run only one VM at a time.
+The historical BusyBox recipe, defconfig and overlay live under `archive/0.1/`.
+Its separate entry point is `archive/0.1/build-0.1.sh`. Existing 0.1 releases
+remain in `release/0.1`.

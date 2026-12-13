@@ -1,0 +1,262 @@
+Use the Planux seatd transport with Plaos native device leases.
+
+--- a/linux-desktop/native-session/CMakeLists.txt
++++ b/linux-desktop/native-session/CMakeLists.txt
+@@ -14,7 +14,7 @@
+ pkg_check_modules(LIBINPUT REQUIRED IMPORTED_TARGET libinput)
+ pkg_check_modules(UDEV REQUIRED IMPORTED_TARGET libudev)
+ pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
+-pkg_check_modules(SYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
++pkg_check_modules(SEAT REQUIRED IMPORTED_TARGET libseat)
+ 
+ qt_add_plugin(qmacoslinux-drm CLASS_NAME MacosLinuxDrmPlugin)
+ target_sources(qmacoslinux-drm PRIVATE
+@@ -25,7 +25,7 @@
+     platform_window.cpp platform_window.h
+     platform_backing_store.cpp platform_backing_store.h
+     platform_cursor.cpp platform_cursor.h
+-    logind_bridge.cpp logind_bridge.h
++    logind_bridge.cpp logind_bridge.h seat_session.cpp
+     drm_output.cpp drm_output.h
+     drm_scanout_blackout.cpp drm_scanout_blackout.h
+     queued_frame_state.h timing_telemetry.h
+@@ -40,8 +40,9 @@
+ target_link_libraries(qmacoslinux-drm PRIVATE
+     Qt6::Core Qt6::Gui Qt6::DBus Qt6::GuiPrivate Vulkan::Vulkan
+     PkgConfig::GBM PkgConfig::DRM PkgConfig::LIBINPUT PkgConfig::UDEV
+-    PkgConfig::XKBCOMMON PkgConfig::SYSTEMD
+-)
++    PkgConfig::XKBCOMMON PkgConfig::SEAT
++)
++target_compile_definitions(qmacoslinux-drm PRIVATE PLANUX_SEATD)
+ target_include_directories(qmacoslinux-drm PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+ set_target_properties(qmacoslinux-drm PROPERTIES
+     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/platforms"
+--- a/linux-desktop/native-session/logind_bridge.h
++++ b/linux-desktop/native-session/logind_bridge.h
+@@ -82,6 +82,7 @@
+         uint major = 0;
+         uint minor = 0;
+         int baseFd = -1;
++        int seatDevice = -1;
+         quint64 instance = 0;
+         quint64 openFileGeneration = 0;
+         bool input = false;
+@@ -93,6 +94,15 @@
+         bool ackPending = false;
+     };
+ 
++#ifdef PLANUX_SEATD
++    struct libseat *m_nativeSeat = nullptr;
++    class QSocketNotifier *m_seatEvents = nullptr;
++    bool m_enabled = false;
++    bool openSeatDevice(Lease &lease, QString *error);
++    void closeSeatDevice(Lease &lease);
++    void enableSeat();
++    void disableSeat();
++#endif
+     bool verifyIdentity(const QString &role, QString *error);
+     bool callTakeControl(bool force, QString *error);
+     bool releaseLease(const LogindDevice &device, QString *error);
+--- a/linux-desktop/native-session/logind_bridge.cpp
++++ b/linux-desktop/native-session/logind_bridge.cpp
+@@ -15,7 +15,9 @@
+ 
+ #include <cstdio>
+ #include <cstdlib>
++#ifndef PLANUX_SEATD
+ #include <systemd/sd-login.h>
++#endif
+ #include <cerrno>
+ #include <dirent.h>
+ #include <fcntl.h>
+@@ -23,6 +25,7 @@
+ 
+ namespace {
+ NativeLifetimeSequence identities;
++#ifndef PLANUX_SEATD
+ bool sameSessionForPid(pid_t pid, const QString &sessionId)
+ {
+     char *session = nullptr;
+@@ -97,6 +100,7 @@
+     return sdString(rc, value);
+ }
+ 
++#endif
+ bool fail(QString *error, const QString &message)
+ {
+     if (error)
+@@ -104,6 +108,7 @@
+     return false;
+ }
+ 
++#ifndef PLANUX_SEATD
+ bool checkedDescriptor(const QDBusUnixFileDescriptor &descriptor, int *out, QString *error)
+ {
+     if (!descriptor.isValid())
+@@ -115,6 +120,7 @@
+     *out = duplicate;
+     return true;
+ }
++#endif
+ }
+ 
+ LogindBridge::LogindBridge(QObject *parent)
+@@ -163,6 +169,7 @@
+     return it == m_leases.cend() ? nullptr : &it.value();
+ }
+ 
++#ifndef PLANUX_SEATD
+ bool LogindBridge::verifyIdentity(const QString &role, QString *error)
+ {
+     if (role != QStringLiteral("macos-linux-wayland"))
+@@ -339,6 +346,8 @@
+     return QDBusConnection::systemBus().call(message, QDBus::Block);
+ }
+ 
++#endif
++
+ bool LogindBridge::matchesBorrow(const LogindDevice &device) const
+ {
+     const auto it = m_borrows.constFind(device.borrowId);
+@@ -392,6 +401,14 @@
+         // nested acquisitions must see the pending lifetime, not an empty slot.
+         m_deviceEpoch = fresh.instance;
+         m_leases.insert(leaseKey(major, minor), fresh);
++#ifdef PLANUX_SEATD
++        lease = findLease(major, minor);
++        lease->acquiring = false;
++        if (!openSeatDevice(*lease, error)) {
++            m_leases.remove(leaseKey(major, minor));
++            return false;
++        }
++#else
+         const QPointer<LogindBridge> guard(this);
+         const quint64 control = m_controlGeneration;
+         const auto reply = callSession(QStringLiteral("TakeDevice"), {major, minor});
+@@ -416,6 +433,7 @@
+             releaseLease(identity, nullptr);
+             return fail(error, QStringLiteral("device acquisition was invalidated or returned an invalid descriptor"));
+         }
++#endif
+     }
+     if (lease->input != input || lease->paused || lease->acquiring || lease->retiring || lease->baseFd < 0)
+         return fail(error, QStringLiteral("requested logind device is unavailable"));
+@@ -493,6 +511,9 @@
+     lease->paused = true;
+     lease->pauseSerial = 0;
+     lease->ackPending = false;
++#ifdef PLANUX_SEATD
++    closeSeatDevice(*lease);
++#else
+     const QPointer<LogindBridge> guard(this);
+     const QDBusMessage reply = callSession(QStringLiteral("ReleaseDevice"), {device.major, device.minor});
+     if (!guard) return false;
+@@ -500,6 +521,7 @@
+     lease = findLease(device.major, device.minor);
+     if (!lease || lease->instance != device.leaseInstance) return false;
+     if (lease->baseFd >= 0) ::close(lease->baseFd);
++#endif
+     m_leases.remove(leaseKey(device.major, device.minor));
+     return true;
+ }
+@@ -518,6 +540,7 @@
+         && lease->pauseSerial == request.serial && lease->pauseKind == request.kind;
+ }
+ 
++#ifndef PLANUX_SEATD
+ LogindPauseCompletion LogindBridge::completePause(const LogindPauseRequest &source, QString *error)
+ {
+     const LogindPauseRequest request = source;
+@@ -538,6 +561,8 @@
+     return LogindPauseCompletion::Completed;
+ }
+ 
++#endif
++
+ void LogindBridge::onPauseDevice(uint major, uint minor, const QString &kind)
+ {
+     Lease *lease = findLease(major, minor);
+@@ -581,6 +606,7 @@
+     emit deviceResumed(major, minor);
+ }
+ 
++#ifndef PLANUX_SEATD
+ bool LogindBridge::release(QString *error)
+ {
+     if (m_closing) return true;
+@@ -620,3 +646,4 @@
+     if (!ok) return fail(error, QStringLiteral("logind shutdown retired outstanding tickets or encountered a service error"));
+     return true;
+ }
++#endif
+--- a/linux-desktop/src/linux_adapters/desktop_settings_controller.cpp
++++ b/linux-desktop/src/linux_adapters/desktop_settings_controller.cpp
+@@ -20,6 +20,10 @@
+ namespace {
+ const QString planuxControl = QStringLiteral("/usr/bin/planux-desktopctl");
+ bool planuxMenuEnabled() { return qEnvironmentVariableIntValue("PLANUX_DESKTOP_MENU") == 1; }
++// Both desktop compositors require a provisioned account before sleep.
++bool planuxLockSupported() {
++    return planuxMenuEnabled() && QFile::exists(QStringLiteral("/etc/planux-lock-enabled"));
++}
+ 
+ class PlanuxPowerTransport final : public Login1Transport {
+ public:
+@@ -241,8 +245,8 @@
+     }
+     // logind permission is necessary but not sufficient for secure sleep.
+     // Keep its raw result visible while refusing the unsupported session path.
+-    const bool safeSuspend = planuxMenuEnabled() && value.value("canSuspend").toBool();
+-    value["canLock"] = planuxMenuEnabled() && QFile::exists(QStringLiteral("/etc/planux-lock-enabled"));
++    const bool safeSuspend = planuxLockSupported() && value.value("canSuspend").toBool();
++    value["canLock"] = planuxLockSupported();
+     value["canSuspend"] = safeSuspend;
+     value["secureLockAvailable"] = value["canLock"];
+     value["safeSuspendAvailable"] = safeSuspend;
+@@ -445,7 +449,7 @@
+ }
+ 
+ void Worker::requestPower(QString action, quint64 generation, QString requestId) {
+-    if (action == QStringLiteral("Suspend") && !planuxMenuEnabled()) {
++    if (action == QStringLiteral("Suspend") && !planuxLockSupported()) {
+         emit responseReady(QStringLiteral("power"), {{"accepted", false}, {"busy", false},
+             {"error", QStringLiteral("Secure compositor lock is unavailable; suspend is disabled")},
+             {"action", action}, {"capability", QStringLiteral("blocked-until-secure-lock")},
+@@ -1266,14 +1270,14 @@
+ }
+ 
+ bool DesktopSettingsController::lockDesktop() {
+-    return standalone_ && planuxMenuEnabled() && QFile::exists(QStringLiteral("/etc/planux-lock-enabled"))
++    return standalone_ && planuxLockSupported()
+         && QProcess::startDetached(QStringLiteral("/usr/bin/lock-session"), {});
+ }
+ 
+ QVariantMap DesktopSettingsController::requestSystemAction(QString action, bool confirmed) {
+     if (!QSet<QString>{"suspend", "reboot", "powerOff"}.contains(action)) return {{"accepted", false}, {"busy", false}, {"error", "unknown action"}};
+     if (!confirmed || !standalone_) return {{"accepted", false}, {"busy", false}, {"error", "confirmation and standalone session required"}};
+-    if (action == QStringLiteral("suspend") && !planuxMenuEnabled())
++    if (action == QStringLiteral("suspend") && !planuxLockSupported())
+         return {{"accepted", false}, {"busy", false}, {"error", "Secure compositor lock is unavailable; suspend is disabled"}};
+     if (busy_.contains("power-action")) return {{"accepted", false}, {"busy", true}, {"error", "power action busy"}};
+     const QString managerAction = action == "suspend" ? "Suspend" : action == "reboot" ? "Reboot" : "PowerOff";
+--- a/linux-desktop/compositor/session_lock_supervisor.cpp
++++ b/linux-desktop/compositor/session_lock_supervisor.cpp
+@@ -7,6 +7,8 @@
+ #include <QTimer>
+ #include <fcntl.h>
+ #include <sys/socket.h>
++#include <sys/syscall.h>
++#include <linux/close_range.h>
+ #include <unistd.h>
+ #include <utility>
+ #include <wayland-server-core.h>
+@@ -92,7 +94,7 @@
+     m_process.setChildProcessModifier([fd] {
+         // Preserve Qt's exec-error pipe until exec, while excluding any
+         // transient compositor descriptors that were created without CLOEXEC.
+-        if (close_range(3, ~0u, CLOSE_RANGE_CLOEXEC) != 0
++        if (syscall(SYS_close_range, 3, ~0u, CLOSE_RANGE_CLOEXEC) != 0
+             || fcntl(fd, F_SETFD, 0) != 0) _exit(126);
+     });
+     m_process.start(m_program, {QStringLiteral("--wayland-fd"), QString::number(fd)});

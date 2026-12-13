@@ -1,0 +1,8 @@
+Build the per-task nested Wayland compositor alongside the native desktop.
+
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -134,2 +134,3 @@
+     add_subdirectory(compositor)
++    add_subdirectory(computer)
+ endif()

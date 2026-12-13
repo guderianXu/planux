@@ -1,0 +1,12 @@
+config BR2_PACKAGE_PLANUX_BTOP
+	bool "btop"
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_TOOLCHAIN_GCC_AT_LEAST_14
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	depends on BR2_USE_WCHAR
+	depends on !BR2_STATIC_LIBS
+	help
+	  Interactive terminal monitor for CPUs, memory, disks, network,
+	  processes and supported GPUs.
+
+	  https://github.com/aristocratos/btop

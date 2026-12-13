@@ -1,0 +1,16 @@
+config BR2_PACKAGE_PLANUX_SESSION
+	bool "Planux desktop login session"
+	depends on BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW
+	depends on BR2_TOOLCHAIN_HEADERS_AT_LEAST_4_14 # shadow
+	select BR2_PACKAGE_PLANUX_GREETER
+	select BR2_PACKAGE_PLANUX_DESKTOP_MENU
+	select BR2_PACKAGE_DASH
+	select BR2_PACKAGE_DBUS
+	select BR2_PACKAGE_LINUX_PAM
+	select BR2_PACKAGE_SHADOW
+	select BR2_PACKAGE_SEATD
+	select BR2_PACKAGE_SEATD_DAEMON
+	select BR2_PACKAGE_XKEYBOARD_CONFIG
+	help
+	  Create the desktop account and launch the authenticated Plaos
+	  session. An optional Sway installation provides a recovery session.

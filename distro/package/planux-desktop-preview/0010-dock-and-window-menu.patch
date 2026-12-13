@@ -1,0 +1,595 @@
+Refine the Planux Dock and use translucent, content-sized Dock menus.
+
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -312,6 +312,7 @@
+         qml/MacosDesktop/BuiltinAppMenu.qml
+         qml/MacosDesktop/AppleMenuItem.qml
+         qml/MacosDesktop/Dock.qml
++        qml/MacosDesktop/DockMenuSymbol.qml
+         qml/MacosDesktop/DockDropPolicy.js
+         qml/MacosDesktop/DockApplicationActions.js
+         qml/MacosDesktop/DockLabelWarmup.qml
+--- a/linux-desktop/qml/MacosDesktop/Dock.qml
++++ b/linux-desktop/qml/MacosDesktop/Dock.qml
+@@ -169,7 +169,7 @@
+     readonly property real crossInsets: innerInset + outerInset
+     // Optical calibration is based on UI64/artwork52, not effective slot68.
+     readonly property real iconToSlotRatio: configuredTileSize / nativeInitialTileSize
+-    readonly property real edgeGap: verticalDock ? 12 : 6
++    readonly property real edgeGap: verticalDock ? 12 : 5
+     // Observed26A434 producer0x100081314: O=(base thickness+10)*q, no fish.
+     readonly property real nativeAutoHideTravel: tileSize + crossInsets + 10
+     readonly property real autoHideOffset: nativeAutoHideTravel * hideProgress
+@@ -499,6 +499,8 @@
+             menuPanelFocused = Boolean(dock.Window.window && dock.Window.window.active)
+             fishRamp.stop()
+         }
++        // Copy presentation data before an application update can retire the delegate.
++        dockMenu.caption = tile && !tile.isDivider ? tile.title : ""
+         dockMenu.openDock(entries, anchor, dockPosition)
+     }
+ 
+@@ -638,8 +640,7 @@
+             if (checked) current = record
+             canCloseAll = canCloseAll && record.canClose === true
+             hasVisibleWindow = hasVisibleWindow || record.minimized !== true
+-            entries.push({id: "window", desktopId: desktopId, record: record, checked: checked, label: String(record.title || "窗口")
+-                + (record.minimized === true ? "（已最小化）" : "")})
++            entries.push({id: "window", desktopId: desktopId, record: record, checked: checked, label: String(record.title || "窗口"), minimized: record.minimized === true})
+         }
+         if (entries.length) entries.push({separator: true})
+         if (!app.windowOnly) {
+@@ -654,7 +655,7 @@
+             const options = [pinOption(app.key || key), loginOption(key)]
+             const path = applicationModel.dockApplicationLocation(desktopId)
+             if (path) options.push({id: "reveal-dock-path", path: path, label: "在访达中显示"})
+-            entries.push({label: "选项", children: options})
++            entries.push({label: "选项", children: options}, {separator: true})
+         }
+         if (current) {
+             entries.push({id: "show-all-windows", desktopId: desktopId, label: "显示所有窗口"})
+@@ -822,7 +823,7 @@
+         : (compact ? compactDockTileCount : fullDockTileCount)
+     readonly property int separatorCount: managedDock ? managedDividerCount : (compact ? compactDockSeparatorCount : fullDockSeparatorCount)
+     readonly property int itemCount: visibleTileCount + separatorCount
+-    readonly property real gapFraction: 0.125 // Linux adapter; no compact/full discontinuity
++    readonly property real gapFraction: 0.012 // Linux adapter; no compact/full discontinuity
+     // UI/icon points, native slot points, and the final Linux viewport scale
+     // are distinct units. U below is our layout adapter, not native animated U.
+     readonly property real nativeInitialTileSize: configuredTileSize + 2 * nativeInsetForSize(configuredTileSize)
+@@ -848,7 +849,7 @@
+     readonly property real tileSize: nativeTileSize * linuxViewportSafetyScale
+     readonly property real horizontalGap: tileSize * gapFraction
+     readonly property real separatorThickness: nativeTileSize / nativeInitialTileSize * linuxViewportSafetyScale
+-    readonly property real separatorSpan: tileSize * 0.75
++    readonly property real separatorSpan: tileSize * 0.88
+     readonly property real layoutEpsilon: 0.01 // prevent floating-point Flow wrap; never part of nominal geometry
+     readonly property real nominalRowLength: rawRowLength * viewportFitScale
+     readonly property real nominalHorizontalRowWidth: nominalRowLength
+@@ -909,7 +910,7 @@
+                 : dock.width - liveHorizontalPanelHeight - edgeGap + autoHideTranslation)
+             : livePanelStart + fitAxisTranslation
+         var top = verticalDock ? livePanelStart + fitAxisTranslation
+-            : dock.height - liveHorizontalPanelHeight - 6 + autoHideTranslation
++            : dock.height - liveHorizontalPanelHeight - edgeGap + autoHideTranslation
+         var right = left + (verticalDock ? liveHorizontalPanelHeight : liveHorizontalPanelWidth)
+         var bottom = top + (verticalDock ? liveVerticalPanelHeight : liveHorizontalPanelHeight)
+         if (!verticalDock) top = Math.min(top,
+@@ -935,7 +936,7 @@
+         // the Dock's activation band follows its live axis but reaches the
+         // real screen edge on the cross-axis. The visual GlassSurface and
+         // tile geometry stay inset; only the hit region fills the measured
+-        // bottom 6 px or the LEFT/RIGHT edgeGap. Hidden input remains empty
++        // bottom or side edgeGap. Hidden input remains empty
+         // above, and edgeRevealBounds remains the separate 12 px wake strip.
+         if (verticalDock) {
+             if (dockPosition === "LEFT") left = viewport.x
+@@ -999,15 +1000,15 @@
+         }
+         readonly property string label: dock.hoveredTile ? dock.hoveredTile.title : ""
+         visible: label !== "" && dock.visible && dock.hideProgress < 0.001 && !dockMenu.opened
+-        width: Math.min(parent ? parent.width - 16 : 300, tooltipText.implicitWidth + 24)
+-        height: 28
++        width: Math.min(parent ? parent.width - 16 : 300, 360, tooltipText.implicitWidth + 24)
++        height: 30
+         x: Math.max(8, Math.min((parent ? parent.width : 1280) - width - 8,
+             dock.verticalDock ? (dock.dockPosition === "LEFT" ? iconRect.x + iconRect.width + 10
+                 : iconRect.x - width - 10) : iconRect.x + (iconRect.width - width) / 2))
+         y: Math.max(8, Math.min((parent ? parent.height : 800) - height - 8,
+             dock.verticalDock ? iconRect.y + (iconRect.height - height) / 2 : iconRect.y - height - 10))
+-        radius: 7
+-        color: ThemeTokens.isDark ? "#ed353638" : "#f2f6f6f6"
++        radius: 10
++        color: ThemeTokens.isDark ? "#f22b2d33" : "#f5f7f8fa"
+         border.color: ThemeTokens.isDark ? "#55ffffff" : "#40000000"
+         border.width: 1
+         Text {
+@@ -1018,6 +1019,7 @@
+             anchors.rightMargin: 12
+             horizontalAlignment: Text.AlignHCenter
+             verticalAlignment: Text.AlignVCenter
++            textFormat: Text.PlainText
+             text: nameTooltip.label
+             elide: Text.ElideRight
+             color: ThemeTokens.isDark ? "#ffffff" : "#242424"
+@@ -1555,9 +1557,9 @@
+         if (bundle === "com.apple.finder") {
+             const entries = [finderWindowOpen ? {id: "finder-show", label: "访达窗口", checked: foregroundState.kind === "builtin" && foregroundState.displayName === "访达"}
+                 : {id: "finder-new", label: "新建访达窗口"}]
+-            if (managedDock) entries.push({label: "选项", children: [loginOption("builtin:" + bundle)]})
++            if (managedDock) entries.push({separator: true}, {label: "选项", children: [loginOption("builtin:" + bundle)]})
+             if (finderWindowOpen) {
+-                entries.push({id: "show-all-windows", bundle: bundle, title: title, label: "显示所有窗口"})
++                entries.push({separator: true}, {id: "show-all-windows", bundle: bundle, title: title, label: "显示所有窗口"})
+                 entries.push({id: "hide-builtin", bundle: bundle, label: "隐藏"})
+             }
+             showDockMenu(entries, anchor, tile)
+@@ -1566,7 +1568,7 @@
+         if (bundle === "org.macoslinux.TextEdit") {
+             const rows = textEditorWindows.map(function(window) {
+                 return {id: "text-editor-window", path: window.path,
+-                    label: window.title + (window.minimized ? "（已最小化）" : ""), checked: window.current}
++                    label: window.title, minimized: window.minimized === true, checked: window.current}
+             })
+             rows.push({separator: true}, {id: "show-all-windows", bundle: bundle, title: title, label: "显示所有窗口"},
+                 {id: "hide-builtin", bundle: bundle, label: "隐藏"}, {id: "quit-builtin", title: title, label: "退出"})
+@@ -1588,16 +1590,16 @@
+             for (var i = terminalWindowRecords.length - 1; i >= 0; --i) {
+                 var terminalRecord = terminalWindowRecords[i]
+                 entries.push({id: "terminal-window", window: terminalRecord.window,
+-                    label: terminalRecord.title + (terminalRecord.minimized ? "（已最小化）" : ""),
++                    label: terminalRecord.title, minimized: terminalRecord.minimized === true,
+                     checked: terminalRecord.current === true})
+             }
+             if (entries.length) entries.push({separator: true})
+-            entries.push({id: "terminal-new-window", label: "新建窗口"})
++            entries.push({id: "terminal-new-window", label: "新建窗口"}, {separator: true})
+         }
+         if (managedDock && key) {
+             const options = [pinOption(key)]
+             if (builtin && bundle !== "com.apple.apps.launcher") options.push(loginOption("builtin:" + bundle))
+-            entries.push({label: "选项", children: options})
++            entries.push({label: "选项", children: options}, {separator: true})
+         }
+         entries.push({id: "open", title: title, bundle: bundle, label: running ? "显示" : "打开"})
+         if (running) {
+@@ -1752,7 +1754,7 @@
+         x: dock.verticalDock ? (dock.dockPosition === "RIGHT" ? dock.width - width - dock.edgeGap : dock.edgeGap)
+             : dock.livePanelStart + dock.fitAxisTranslation
+         y: dock.verticalDock ? dock.livePanelStart + dock.fitAxisTranslation
+-            : parent.height - height - 6
++            : parent.height - height - dock.edgeGap
+         width: dock.verticalDock ? dock.liveHorizontalPanelHeight : dock.liveHorizontalPanelWidth
+         height: dock.verticalDock ? dock.liveVerticalPanelHeight : dock.liveHorizontalPanelHeight
+         variant: "dock"
+@@ -1761,8 +1763,8 @@
+         backdropItem: dock.backdropItem
+         backdropMappingRevision: [dock.x, dock.y, dock.width, dock.height, dock.autoHideTranslation, x, y, width, height,
+             dock.backdropItem ? dock.backdropItem.width : 0, dock.backdropItem ? dock.backdropItem.height : 0].join(":")
+-        cornerRadius: Math.min(20 * dock.viewportFitScale, Math.min(width, height) / 2)
+-        opacity: dock.compositorGlass ? 0 : ThemeTokens.dockGlassOpacity
++        cornerRadius: Math.min(24 * dock.viewportFitScale, Math.min(width, height) * 0.26)
++        opacity: dock.compositorGlass ? 0 : 1
+         transform: Translate {
+             x: dock.hideTranslationX
+             y: dock.hideTranslationY
+--- a/linux-desktop/qml/MacosDesktop/DockTile.qml
++++ b/linux-desktop/qml/MacosDesktop/DockTile.qml
+@@ -97,7 +97,7 @@
+         anchors.centerIn: parent
+         width: tile.verticalDock ? tile.dockOwner.separatorSpan : tile.width
+         height: tile.verticalDock ? tile.height : tile.dockOwner.separatorSpan
+-        color: "#70ffffff"
++        color: ThemeTokens.isDark ? "#66ffffff" : "#56344354"
+         transform: Translate {
+             x: tile.isDivider && !tile.verticalDock ? tile.dockOwner.fishOffset(tile.tileCenterAxis) + tile.dockOwner.fitAxisTranslation : 0
+             y: tile.isDivider && tile.verticalDock ? tile.dockOwner.fishOffset(tile.tileCenterAxis) + tile.dockOwner.fitAxisTranslation : 0
+@@ -148,26 +148,22 @@
+ 
+         Rectangle {
+             anchors.fill: parent
+-            radius: Math.min(18, Math.min(width, height) / 2)
+-            // macOS does not put a light capsule behind every hovered icon.
+-            // Keep the visual surface quiet; context selection is conveyed by
+-            // the menu while the live rect remains explicit.
+-            color: tile.contextSelected || tile.activeFocus
+-                   || (tile.dockKey !== "" && tile.dockOwner.dockDropBefore === tile.dockKey)
+-                   ? "#18ffffff" : "transparent"
+-            border.color: tile.contextSelected ? "#55ffffff" : "transparent"
+-            border.width: tile.contextSelected ? 1 : 0
++            radius: Math.min(width, height) * 0.28
++            anchors.margins: Math.max(2, (Math.min(parent.width, parent.height) - tile.artworkSpan) / 2 - 3)
++            color: tile.dockKey !== "" && tile.dockOwner.dockDropBefore === tile.dockKey ? "#36ffffff" : "transparent"
++            border.color: ThemeTokens.accent
++            border.width: tile.activeFocus && !tile.contextSelected ? 1 : 0
+         }
+         Rectangle {
+             anchors.horizontalCenter: parent.horizontalCenter
+             anchors.bottom: parent.bottom
+-            anchors.bottomMargin: 1
+-            width: 5
+-            height: 5
+-            radius: 3
+-            color: "#f3f7ff"
++            anchors.bottomMargin: 0
++            width: Math.max(3, Math.min(5, Math.round(tile.tileSize * 0.074)))
++            height: width
++            radius: width / 2
++            color: ThemeTokens.isDark ? "#f7f9ff" : "#0c0b0e"
+             visible: tile.running
+-            opacity: tile.focused ? 1.0 : 0.78
++            opacity: tile.focused ? 1.0 : 0.88
+         }
+         Text {
+             anchors.centerIn: parent
+@@ -186,6 +182,9 @@
+         Image {
+             id: icon
+             objectName: "dockTileArtwork"
++            opacity: tile.contextSelected ? 0.74 : 1
++            scale: pointer.pressed && !pointer.contextPress && !pointer.suppressClick ? 0.94 : 1
++            Behavior on scale { NumberAnimation { duration: tile.dockOwner && tile.dockOwner.resolvedDockValue("reduceMotion", false) ? 0 : 85; easing.type: Easing.OutQuad } }
+             readonly property bool hasOpticalBounds: Number(tile.opticalMetrics.width || 0) > 0
+             width: hasOpticalBounds ? Number(tile.opticalMetrics.sourceWidth) * tile.artworkScale : tile.artworkSpan
+             height: hasOpticalBounds ? Number(tile.opticalMetrics.sourceHeight) * tile.artworkScale : tile.artworkSpan
+--- a/linux-desktop/qml/MacosDesktop/GlassSurface.qml
++++ b/linux-desktop/qml/MacosDesktop/GlassSurface.qml
+@@ -4,6 +4,10 @@
+ Item {
+     id: surface
+     property string variant: "module"
++    readonly property bool dockSurface: variant === "dock"
++    readonly property bool opaqueDock: dockSurface && ThemeTokens.reduceTransparency
++    readonly property bool blurDock: dockSurface && !opaqueDock && backdropItem !== null
++        && GraphicsInfo.api !== GraphicsInfo.Software
+     property bool subdued: false
+     property bool fallback: false
+     // The Dock's private material controller selects a CoreUI/GlassMaterial
+@@ -27,19 +31,19 @@
+         anchors.fill: parent
+         source: assetProvider["wallpaper/macos-forest-hires.png"]
+         fillMode: Image.PreserveAspectCrop
+-        visible: !surface.samplesBackdrop && surface.variant !== "module"
++        visible: !surface.samplesBackdrop && surface.variant === "panel"
+         opacity: surface.fallback ? 0.01 : (surface.variant === "panel" ? 0.04 : 0.02)
+         smooth: true
+     }
+ 
+-    // Keep the Dock's existing backdrop path unchanged. Module sampling uses
+-    // coordinates mapped through Loader/grid/scene ancestry instead of x/y
+-    // offsets, which keeps the sampled wallpaper aligned with the module.
++    // Never draw the rectangular capture itself. Use the existing rounded
++    // shader on GPU and a more opaque gradient on the software renderer.
+     ShaderEffectSource {
+         id: backdropTexture
+         anchors.fill: parent
+-        visible: surface.samplesBackdrop && surface.variant === "dock"
+-        sourceItem: surface.backdropItem
++        visible: false
++        sourceItem: surface.blurDock ? surface.backdropItem : null
++        textureSize: Qt.size(Math.max(1, Math.ceil(width / 4)), Math.max(1, Math.ceil(height / 4)))
+         sourceRect: {
+             var revision = surface.backdropMappingRevision
+             var localGeometry = surface.x + surface.y + surface.width + surface.height
+@@ -54,11 +58,12 @@
+     ShaderEffect {
+         id: dockBackdrop
+         anchors.fill: parent
+-        visible: surface.samplesBackdrop && surface.variant === "dock"
++        visible: surface.blurDock
+         property var source: backdropTexture
+-        property vector2d texelSize: Qt.vector2d(1 / Math.max(1, width), 1 / Math.max(1, height))
+-        fragmentShader: "qrc:/shaders/backdrop-blur.frag.qsb"
+-        opacity: 0.86
++        property vector2d texelSize: Qt.vector2d(2.2 / Math.max(1, width), 2.2 / Math.max(1, height))
++        property vector2d itemSize: Qt.vector2d(width, height)
++        property real cornerRadius: surface.cornerRadius
++        fragmentShader: "qrc:/shaders/module-backdrop.frag.qsb"
+     }
+ 
+     // Module source is texture-only, never drawn as an unmasked rectangle.
+@@ -93,17 +98,18 @@
+     }
+     Rectangle {
+         anchors.fill: parent
+-        anchors.margins: surface.variant === "dock" ? -6 : 4
+-        anchors.topMargin: surface.variant === "dock" ? 5 : 8
+-        anchors.bottomMargin: surface.variant === "dock" ? -3 : 4
+-        radius: surface.cornerRadius + (surface.variant === "dock" ? 6 : 2)
++        anchors.margins: surface.dockSurface ? -3 : 4
++        anchors.topMargin: surface.dockSurface ? 2 : 8
++        anchors.bottomMargin: surface.dockSurface ? -6 : 4
++        radius: surface.cornerRadius + (surface.dockSurface ? 3 : 2)
+         color: "#80000000"
+-        opacity: surface.variant === "dock" ? 0.34 : 0.42
++        opacity: surface.dockSurface ? 0.19 : 0.42
+         z: -1
+     }
+     Rectangle {
+         anchors.fill: parent
+         radius: surface.cornerRadius
++        visible: !surface.dockSurface
+         color: surface.fallback ? "#d71f2735" : (surface.variant === "dock" ? "#a31b2430" : "#a91f2736")
+         opacity: surface.surfaceOpacity
+         gradient: Gradient {
+@@ -125,10 +131,34 @@
+         layer.enabled: true
+     }
+     Rectangle {
++        visible: surface.dockSurface
++        anchors.fill: parent
++        radius: surface.cornerRadius
++        antialiasing: true
++        opacity: surface.opaqueDock ? 1 : Math.min(0.94, ThemeTokens.dockGlassOpacity
++            + (surface.blurDock ? -0.43 : -0.18))
++        gradient: Gradient {
++            GradientStop { position: 0; color: ThemeTokens.isDark ? "#454b56" : "#f8f6f6" }
++            GradientStop { position: 0.35; color: ThemeTokens.isDark ? "#303640" : "#e2dee0" }
++            GradientStop { position: 1; color: ThemeTokens.isDark ? "#20232c" : "#cbcacf" }
++        }
++        border.width: 1
++        border.color: ThemeTokens.isDark ? "#76ffffff" : "#faffffff"
++    }
++    Rectangle {
++        visible: surface.dockSurface
++        anchors.fill: parent
++        anchors.margins: -1
++        radius: surface.cornerRadius + 1
++        color: "transparent"
++        antialiasing: true
++        border.color: "#38121a28"
++    }
++    Rectangle {
+         anchors.left: parent.left
+         anchors.right: parent.right
+         anchors.top: parent.top
+-        visible: surface.variant !== "module"
++        visible: surface.variant === "panel"
+         height: 1
+         radius: 1
+         color: "#9cffffff"
+--- a/linux-desktop/qml/MacosDesktop/DesktopContextMenu.qml
++++ b/linux-desktop/qml/MacosDesktop/DesktopContextMenu.qml
+@@ -18,8 +18,21 @@
+     property bool opened: false
+     signal actionTriggered(string action, var record)
+     property int currentIndex: -1
+-    property int rowHeight: 34
+-    property int separatorHeight: 9
++    readonly property bool dockStyle: menuKind === "dock" || menuKind === "dock-sub"
++    property string caption: ""
++    Accessible.role: Accessible.PopupMenu
++    Accessible.name: caption
++    readonly property bool hasMarks: dockStyle && actions.some(entry => entry.checked || entry.minimized)
++    readonly property int textInset: hasMarks ? 30 : 17
++    property real tipX: 0
++    property bool bottomTip: false
++    // Tint the background only. The labels and selection keep their full contrast.
++    readonly property real tintAlpha: ThemeTokens.reduceTransparency ? 1
++        : (ThemeTokens.isDark ? 0.80 : 0.76)
++    readonly property color panelColor: ThemeTokens.isDark
++        ? Qt.rgba(0.20, 0.20, 0.22, tintAlpha) : Qt.rgba(0.965, 0.961, 0.969, tintAlpha)
++    property int rowHeight: dockStyle ? 26 : 34
++    property int separatorHeight: dockStyle ? 11 : 9
+     property int maxMenuHeight: 360
+     property int scrollOffset: 0
+     property var returnFocusItem: null
+@@ -31,23 +44,37 @@
+     readonly property rect inputRect: opened ? Qt.rect(x, y, width, height) : Qt.rect(0, 0, 0, 0)
+ 
+     visible: opened
+-    width: 236
+-    height: Math.min(maxMenuHeight, Math.max(42, menu.actions.reduce(function(total, action) { return total + (action.separator === true ? separatorHeight : rowHeight) }, 0) + 12))
++    FontMetrics { id: metrics; font.pixelSize: 14 }
++    width: {
++        if (!dockStyle) return 236
++        var ideal = menuKind === "dock" ? 148 : 133
++        for (const entry of actions) {
++            if (!entry.separator)
++                ideal = Math.max(ideal, Math.ceil(metrics.advanceWidth(entry.label || "")) + textInset + (entry.children ? 48 : 34))
++        }
++        return Math.min(ideal, 300, parent ? parent.width - 16 : 300)
++    }
++    readonly property real rowsHeight: actions.reduce(function(total, action) {
++        return total + (action.separator === true ? separatorHeight : rowHeight)
++    }, 0)
++    height: Math.min(maxMenuHeight, Math.max(42, rowsHeight + 12))
+     z: 200
+ 
+     function placeAt(anchor, edge) {
+         var host = menu.parent
+         if (!host) return
++        bottomTip = edge === "BOTTOM"
+         maxMenuHeight = Math.max(42, Math.min(420, host.height - 16,
+-            edge === "BOTTOM" ? anchor.y - 15 : host.height))
+-        var px = anchor.x + (anchor.width - width) / 2
+-        var py = anchor.y - height - 7
++            bottomTip ? anchor.y - 30 : host.height))
++        var px = anchor.x + anchor.width / 2 - 29
++        var py = anchor.y - height - 22
+         if (edge !== "BOTTOM") {
+-            px = edge === "LEFT" ? anchor.x + anchor.width + 7 : anchor.x - width - 7
++            px = edge === "LEFT" ? anchor.x + anchor.width + 15 : anchor.x - width - 15
+             py = anchor.y + (anchor.height - height) / 2
+         }
+-        x = Math.max(8, Math.min(px, host.width - width - 8))
+-        y = Math.max(8, Math.min(py, host.height - height - 8))
++        x = Math.round(Math.max(8, Math.min(px, host.width - width - 8)))
++        y = Math.round(Math.max(8, Math.min(py, host.height - height - 8)))
++        tipX = Math.max(22, Math.min(width - 22, anchor.x + anchor.width / 2 - x))
+     }
+ 
+     function openDock(entries, anchor, edge) {
+@@ -120,7 +147,7 @@
+         if (subMenu.opened && subMenuIndex === index) return
+         subMenu.actions = item.children
+         subMenu.maxMenuHeight = Math.max(42, Math.min(420, parent.height - 16))
+-        var rowY = 6 - flick.contentY
++        var rowY = (dockStyle ? 0 : 6) - flick.contentY
+         for (var i = 0; i < index; ++i) rowY += actions[i].separator ? separatorHeight : rowHeight
+         var side = x + width + subMenu.width + 12 <= parent.width ? x + width + 4 : x - subMenu.width - 4
+         subMenu.x = Math.max(8, Math.min(side, parent.width - subMenu.width - 8))
+@@ -150,13 +177,46 @@
+         if (restoreFocus && target && target.visible !== false && target.forceActiveFocus) target.forceActiveFocus()
+     }
+ 
++    // Soft shadow without a per-frame blur pass on software-rendered desktops.
++    Repeater {
++        model: menu.dockStyle && menu.opened ? 5 : 0
++        delegate: Rectangle {
++            anchors.fill: parent
++            anchors.margins: -1 - index * 2
++            anchors.topMargin: -index
++            anchors.bottomMargin: -3 - index * 3
++            radius: 16 + index * 2
++            color: index === 0 ? "#24081221" : "#0a081221"
++        }
++    }
++    Canvas {
++        visible: menu.bottomTip
++        x: Math.round(menu.tipX) - 14
++        y: menu.height - 1
++        width: 28; height: 12
++        property color ink: menu.panelColor
++        onInkChanged: requestPaint()
++        onPaint: {
++            const ctx = getContext("2d")
++            ctx.reset()
++            ctx.fillStyle = ink
++            ctx.beginPath()
++            ctx.moveTo(0, 0)
++            ctx.bezierCurveTo(8, 0, 10, 11, 14, 11)
++            ctx.bezierCurveTo(18, 11, 20, 0, 28, 0)
++            ctx.closePath()
++            ctx.fill()
++        }
++    }
+     Rectangle {
+         anchors.fill: parent
+-        radius: 12
+-        color: ThemeTokens.isDark ? "#e62a2b2f" : "#f2ffffff"
+-        border.color: ThemeTokens.isDark ? "#50ffffff" : "#5dffffff"
++        radius: menu.dockStyle ? 14 : 12
++        antialiasing: true
++        color: menu.dockStyle ? menu.panelColor : (ThemeTokens.isDark ? "#e62a2b2f" : "#f2ffffff")
++        border.color: menu.dockStyle ? (ThemeTokens.isDark ? "#4dffffff" : "#69ffffff")
++            : (ThemeTokens.isDark ? "#50ffffff" : "#5dffffff")
+         border.width: 1
+-        layer.enabled: true
++        layer.enabled: !menu.dockStyle
+     }
+     MouseArea {
+         anchors.fill: parent
+@@ -191,13 +251,28 @@
+             }
+             else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { layer.activateCurrent(); event.accepted = true }
+         }
++        Rectangle {
++            // Give long window lists a position indicator without consuming
++            // pointer events or taking space from the keyboard selection.
++            visible: menu.dockStyle && flick.contentHeight > flick.height
++            anchors.right: parent.right
++            anchors.rightMargin: 3
++            y: flick.y + (flick.height - height) * flick.contentY / Math.max(1, flick.contentHeight - flick.height)
++            height: Math.max(18, flick.height * flick.visibleArea.heightRatio)
++            width: 3; radius: 1.5
++            color: ThemeTokens.isDark ? "#69ffffff" : "#55000000"
++        }
+         Flickable {
+             id: flick
+             anchors.fill: parent
+             anchors.margins: 6
+-            contentHeight: menu.actions.reduce(function(total, action) { return total + (action.separator === true ? menu.separatorHeight : menu.rowHeight) }, 0)
++            boundsBehavior: menu.dockStyle ? Flickable.StopAtBounds : Flickable.DragAndOvershootBounds
++            contentHeight: menu.rowsHeight
+             contentY: 0
+-            onContentYChanged: menu.scrollOffset = Math.round(contentY)
++            onContentYChanged: {
++                menu.scrollOffset = Math.round(contentY)
++                if (menu.dockStyle && menu.subMenuIndex >= 0) menu.closeSubMenu()
++            }
+             clip: true
+             Column {
+                 width: flick.width
+@@ -207,31 +282,51 @@
+             delegate: Item {
+                 width: flick.width
+                 height: modelData.separator === true ? menu.separatorHeight : menu.rowHeight
++                Accessible.role: modelData.separator ? Accessible.Separator : Accessible.MenuItem
++                Accessible.name: (modelData.label || "") + (modelData.minimized ? "（已最小化）" : "")
++                Accessible.onPressAction: if (!modelData.separator && modelData.enabled !== false) menu.choose(index, true)
++                readonly property bool highlighted: index === menu.currentIndex && modelData.enabled !== false
++                readonly property color labelColor: modelData.enabled === false ? ThemeTokens.tertiaryText
++                    : highlighted ? ThemeTokens.selectedText : (menu.dockStyle && !ThemeTokens.isDark ? "#19191b" : ThemeTokens.textStrong)
+                 Rectangle {
+                     anchors.left: parent.left
+                     anchors.right: parent.right
+                     anchors.verticalCenter: parent.verticalCenter
+                     height: 1
+-                    color: ThemeTokens.divider
++                    anchors.leftMargin: menu.dockStyle ? menu.textInset - 6 : 0
++                    anchors.rightMargin: menu.dockStyle ? 11 : 0
++                    color: menu.dockStyle ? (ThemeTokens.isDark ? "#29ffffff" : "#200d1826") : ThemeTokens.divider
+                     visible: modelData.separator === true
+                 }
+                 Rectangle {
+                     anchors.fill: parent
+                     anchors.margins: 1
+                     radius: 7
+-                    color: index === menu.currentIndex && modelData.enabled !== false ? ThemeTokens.accent : "transparent"
++                    color: parent.highlighted ? ThemeTokens.accent : "transparent"
+                     visible: modelData.separator !== true
++                }
++                Loader {
++                    active: menu.opened && menu.dockStyle && (modelData.checked === true || modelData.minimized === true)
++                    x: 5
++                    anchors.verticalCenter: parent.verticalCenter
++                    readonly property color markInk: parent.labelColor
++                    sourceComponent: DockMenuSymbol {
++                        width: 14; height: 14
++                        symbol: modelData.minimized ? "minimized" : "check"
++                        ink: parent.markInk
++                    }
+                 }
+                 Text {
+                     anchors.left: parent.left
+                     anchors.right: parent.right
+-                    anchors.leftMargin: 12
++                    anchors.leftMargin: menu.dockStyle ? menu.textInset - 6 : 12
+                     anchors.rightMargin: modelData.children ? 30 : 12
+                     anchors.verticalCenter: parent.verticalCenter
+-                    text: (modelData.checked ? "✓  " : "") + (modelData.label || "")
+-                    elide: Text.ElideRight
+-                    color: modelData.enabled === false ? ThemeTokens.tertiaryText : (index === menu.currentIndex ? "white" : ThemeTokens.textStrong)
+-                    font.pixelSize: 13
++                    text: (!menu.dockStyle && modelData.checked ? "✓  " : "") + (modelData.label || "")
++                    textFormat: menu.dockStyle ? Text.PlainText : Text.AutoText
++                    elide: menu.dockStyle && modelData.record ? Text.ElideMiddle : Text.ElideRight
++                    color: parent.labelColor
++                    font.pixelSize: menu.dockStyle ? 14 : 13
+                     visible: modelData.separator !== true
+                 }
+                 Text {
+@@ -239,8 +334,19 @@
+                     anchors.rightMargin: 12
+                     anchors.verticalCenter: parent.verticalCenter
+                     text: "›"
+-                    visible: Boolean(modelData.children)
+-                    color: index === menu.currentIndex ? "white" : ThemeTokens.textStrong
++                    visible: !menu.dockStyle && Boolean(modelData.children)
++                    color: parent.labelColor
++                }
++                Loader {
++                    active: menu.opened && menu.dockStyle && Boolean(modelData.children)
++                    anchors.right: parent.right
++                    anchors.rightMargin: 10
++                    anchors.verticalCenter: parent.verticalCenter
++                    readonly property color arrowInk: parent.labelColor
++                    sourceComponent: DockMenuSymbol {
++                        width: 13; height: 13; symbol: "chevron"
++                        ink: parent.arrowInk
++                    }
+                 }
+                 MouseArea {
+                     id: actionMouse

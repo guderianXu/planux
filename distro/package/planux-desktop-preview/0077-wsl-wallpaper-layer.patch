@@ -1,0 +1,317 @@
+Subject: [PATCH] Present WSL aerials directly underneath the shell in the compositor
+
+--- a/linux-desktop/compositor/CMakeLists.txt
++++ b/linux-desktop/compositor/CMakeLists.txt
+@@ -165,6 +165,14 @@
+ )
+ 
+ add_dependencies(macos-desktop-compositor qmacoslinux-headless)
++target_sources(macos-desktop-compositor PRIVATE
++    ../src/linux_adapters/wallpaper_video_item.cpp ../src/linux_adapters/wallpaper_video_item.h)
++if(WALLPAPER_MOVIE_FOUND)
++    target_sources(macos-desktop-compositor PRIVATE ../src/linux_adapters/wallpaper_movie_source.cpp)
++    set_source_files_properties(../src/linux_adapters/wallpaper_video_item.cpp PROPERTIES
++        COMPILE_DEFINITIONS "MACOS_WALLPAPER_MOVIE_SOURCE=1;MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT=1")
++    target_link_libraries(macos-desktop-compositor PRIVATE PkgConfig::WALLPAPER_MOVIE)
++endif()
+ 
+ target_link_libraries(macos-desktop-compositor PRIVATE
+     Threads::Threads
+@@ -428,6 +436,12 @@
+         ../native-session/vulkan_dmabuf_import.cpp "${DMABUF_DIR}/linux-dmabuf-protocol.c"
+         ${CAPTURE_CONTROL_SOURCES})
+     add_dependencies(test_protected_scene qmacoslinux-headless macos-desktop-lock-client)
++    target_sources(test_protected_scene PRIVATE
++        ../src/linux_adapters/wallpaper_video_item.cpp ../src/linux_adapters/wallpaper_video_item.h)
++    if(WALLPAPER_MOVIE_FOUND)
++        target_sources(test_protected_scene PRIVATE ../src/linux_adapters/wallpaper_movie_source.cpp)
++        target_link_libraries(test_protected_scene PRIVATE PkgConfig::WALLPAPER_MOVIE)
++    endif()
+     target_compile_definitions(test_protected_scene PRIVATE
+         PROTECTION_TEST_LOCK_CLIENT="$<TARGET_FILE:macos-desktop-lock-client>"
+         PROTECTION_TEST_QPA_DIR="${CMAKE_BINARY_DIR}/plugins/platforms"
+--- a/linux-desktop/compositor/compositor_scene.h
++++ b/linux-desktop/compositor/compositor_scene.h
+@@ -16,6 +16,7 @@
+ class TextInputV3Adapter;
+ class CompositorVulkanRenderer;
+ class ScreenshotSelectionOverlay;
++class WallpaperVideoItem;
+ 
+ class CompositorScene final : public QObject
+ {
+@@ -26,6 +27,7 @@
+                     TextInputV3Adapter *ime = nullptr, QObject *parent = nullptr);
+ 
+     ~CompositorScene() override;
++    WallpaperVideoItem *wslWallpaper() const { return m_wslWallpaper; }
+ 
+     bool isValid() const { return m_valid; }
+     QString errorString() const { return m_errorString; }
+@@ -55,6 +57,7 @@
+     void fatalRendererError(const QString &message);
+ 
+ private:
++    WallpaperVideoItem *m_wslWallpaper = nullptr;
+     CaptureGate m_captureGate;
+     bool m_securityIsolated = false;
+     void isolate();
+--- a/linux-desktop/compositor/compositor_scene.cpp
++++ b/linux-desktop/compositor/compositor_scene.cpp
+@@ -1,5 +1,6 @@
+ #include <QTimer>
+ #include "compositor_scene.h"
++#include "../src/linux_adapters/wallpaper_video_item.h"
+ #include "wayland_fifo.h"
+ #include "output_layout.h"
+ #include "compositor_registry.h"
+@@ -165,6 +166,18 @@
+         return;
+     }
+     root->setParentItem(m_window->contentItem());
++    // Keep the animated background out of the nested client's shared-memory buffers.
++    if (m_wslWindow && renderMode == QStringLiteral("wsl-opengl")) {
++        if (auto *world = root->findChild<QQuickItem *>(QStringLiteral("compositorBackdropWorld"))) {
++            auto *video = new WallpaperVideoItem(world);
++            m_wslWallpaper = video;
++            video->setZ(-1);
++            const auto fit = [world, video] { video->setSize(world->size()); };
++            connect(world, &QQuickItem::widthChanged, video, fit);
++            connect(world, &QQuickItem::heightChanged, video, fit);
++            fit();
++        }
++    }
+     m_screenshotOverlay = new ScreenshotSelectionOverlay(m_window);
+     m_window->installEventFilter(this);
+     m_valid = true;
+--- a/linux-desktop/compositor/compositor_application.cpp
++++ b/linux-desktop/compositor/compositor_application.cpp
+@@ -1,5 +1,7 @@
+ #include "window_transition_log.h"
+ #include "compositor_application.h"
++#include "../src/linux_adapters/wallpaper_video_item.h"
++#include <QStandardPaths>
+ #include "wayland_fifo.h"
+ #include "wayland_pointer_capture.h"
+ #include "../src/input/native_pointer_cursor.h"
+@@ -622,6 +624,19 @@
+     const bool standaloneSession = ownedShellExpected
+         && qEnvironmentVariable("MACOS_DESKTOP_SESSION_MODE") == QStringLiteral("standalone");
+     auto *control = new CompositorControl(registry, m_epoch, m_token, &compositor);
++    if (auto *video = scene->wslWallpaper()) {
++        QObject::connect(control, &CompositorControl::wallpaperRequested, video, [video](const QString &id) {
++            const QDir data(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
++            const QString path = data.filePath(QStringLiteral("MacOSDesktopResearch/MacOS Desktop/apple-wallpaper-gallery/media/%1.mov").arg(id));
++            video->setSource(id.isEmpty() ? QUrl{} : QUrl::fromLocalFile(path));
++        });
++        QObject::connect(video, &WallpaperVideoItem::readyChanged, control, [video, control] {
++            control->sendWallpaperReady(video->ready() ? QFileInfo(video->source().toLocalFile()).completeBaseName() : QString{});
++        });
++        QObject::connect(control, &CompositorControl::ownedShellDisconnected, video, [video] {
++            video->setSource({});
++        });
++    }
+     if (ime) {
+         // Send only the source, never composition text or surrounding text.
+         const auto publishSource = [control, ime] {
+@@ -828,6 +843,8 @@
+         shell->setProgram(shellPath);
+         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+         environment.insert(QStringLiteral("MACOS_DESKTOP_COMPOSITOR_SOCKET"), control->socketPath());
++        if (scene->wslWallpaper())
++            environment.insert(QStringLiteral("PLANUX_WSL_VIDEO_LAYER"), QStringLiteral("1"));
+         const auto displays = qApp->property("planuxDisplays").toList();
+         if (displays.size() > 1) {
+             const auto primary = displays.first().toRect();
+--- a/linux-desktop/compositor/compositor_control.h
++++ b/linux-desktop/compositor/compositor_control.h
+@@ -62,8 +62,11 @@
+     void setShellRefreshHandler(std::function<QString()> handler) { m_refreshHandler = std::move(handler); }
+     void setShellRefreshResult(const QString &result);
+ 
++    void sendWallpaperReady(const QString &mediaId);
++
+ signals:
+     void inputModeRequested(bool chinese);
++    void wallpaperRequested(const QString &mediaId);
+     void authenticatedShell(qint64 pid);
+     void ownedShellDisconnected();
+     void ownedLogoutAccepted();
+--- a/linux-desktop/compositor/compositor_control.cpp
++++ b/linux-desktop/compositor/compositor_control.cpp
+@@ -17,6 +17,7 @@
+ #include <QStandardPaths>
+ #include <QTimer>
+ #include <QUrl>
++#include <QUuid>
+ #include <QVariantMap>
+ #include <QImage>
+ #include <QDebug>
+@@ -418,6 +419,16 @@
+     sendInputSource();
+ }
+ 
++void CompositorControl::sendWallpaperReady(const QString &mediaId)
++{
++    if (!ordinaryAccessAllowed() || !m_ownedShellSocket) return;
++    auto it = m_clients.find(m_ownedShellSocket);
++    if (it == m_clients.end() || !isOwnedShell(&it.value())) return;
++    const QJsonObject event{{"event", "wallpaperReady"}, {"epoch", m_epoch}, {"mediaId", mediaId}};
++    m_ownedShellSocket->write(QJsonDocument(event).toJson(QJsonDocument::Compact) + '\n');
++    m_ownedShellSocket->flush();
++}
++
+ void CompositorControl::sendInputSource()
+ {
+     if (!ordinaryAccessAllowed() || !m_ownedShellSocket || m_inputSource.isEmpty()) return;
+@@ -553,6 +564,18 @@
+     const bool mutating = command != QStringLiteral("getSnapshot");
+     if (mutating && (!isOwnedShell(&state) || state.observer)) {
+         reject(socket, id, QStringLiteral("owned-shell-required"));
++        return;
++    }
++    if (command == QStringLiteral("setWslWallpaper")) {
++        const QString mediaId = object.value(QStringLiteral("mediaId")).toString();
++        if (qEnvironmentVariable("PLANUX_DESKTOP") != QStringLiteral("plaos-wsl")
++            || (!mediaId.isEmpty() && (QUuid(mediaId).isNull()
++                || QUuid(mediaId).toString(QUuid::WithoutBraces) != mediaId.toLower()))) {
++            reject(socket, id, QStringLiteral("invalid-wallpaper"));
++            return;
++        }
++        emit wallpaperRequested(mediaId);
++        reply(socket, id, true);
+         return;
+     }
+     if (command == QStringLiteral("getSnapshot")) {
+--- a/linux-desktop/src/applications/qt_compositor_backend.h
++++ b/linux-desktop/src/applications/qt_compositor_backend.h
+@@ -31,6 +31,7 @@
+     Q_PROPERTY(QVariantList spaces READ spaces NOTIFY snapshotChanged)
+     Q_PROPERTY(QString currentSpaceId READ currentSpaceId NOTIFY snapshotChanged)
+     Q_PROPERTY(QString inputSource READ inputSource NOTIFY inputSourceChanged)
++    Q_PROPERTY(QString activeWallpaper READ activeWallpaper NOTIFY activeWallpaperChanged)
+     Q_PROPERTY(bool currentSpaceFullscreen READ currentSpaceFullscreen NOTIFY snapshotChanged)
+     Q_PROPERTY(bool overviewVisible READ overviewVisible NOTIFY snapshotChanged)
+     Q_PROPERTY(QRect workAreaGeometry READ workAreaGeometry NOTIFY snapshotChanged)
+@@ -89,6 +90,8 @@
+     Q_INVOKABLE bool setWorkAreaGeometry(int x, int y, int width, int height,
+                                          int fullscreenMenuTopInset = 0);
+     QString inputSource() const { return m_inputSource; }
++    QString activeWallpaper() const { return m_activeWallpaper; }
++    Q_INVOKABLE void setWslWallpaper(const QString &id);
+     Q_INVOKABLE bool selectInputSource(const QString &source);
+     Q_INVOKABLE bool switchSpace(const QString &spaceId);
+     Q_INVOKABLE bool switchSpaceRelative(int delta);
+@@ -106,6 +109,7 @@
+     // Emitted only for an authenticated server-pushed Core event.
+     void brightnessShortcut(int delta);
+     void inputSourceChanged();
++    void activeWallpaperChanged();
+     void openApplicationsRequested();
+     void actionFailed(const QString &message);
+     void logoutAccepted();
+@@ -225,6 +229,8 @@
+     bool m_standaloneSession = false;
+     bool m_supported = false;
+     QString m_inputSource;
++    QString m_activeWallpaper;
++    QString m_requestedWallpaper;
+     bool m_authenticated = false;
+     bool m_helloSent = false;
+     QString m_message;
+--- a/linux-desktop/src/applications/qt_compositor_backend.cpp
++++ b/linux-desktop/src/applications/qt_compositor_backend.cpp
+@@ -163,6 +163,10 @@
+ void QtCompositorBackend::socketDisconnected()
+ {
+     m_authenticated = false;
++    if (!m_activeWallpaper.isEmpty()) {
++        m_activeWallpaper.clear();
++        emit activeWallpaperChanged();
++    }
+     if (!m_inputSource.isEmpty()) {
+         m_inputSource.clear();
+         emit inputSourceChanged();
+@@ -236,6 +240,13 @@
+     return QStringLiteral("shell-%1").arg(++m_requestSequence);
+ }
+ 
++void QtCompositorBackend::setWslWallpaper(const QString &id)
++{
++    m_requestedWallpaper = id;
++    if (m_authenticated)
++        sendCommand(QStringLiteral("setWslWallpaper"), {{QStringLiteral("mediaId"), id}});
++}
++
+ bool QtCompositorBackend::sendCommand(const QString &command, const QJsonObject &fields,
+                                       const QString &failureContext,
+                                       QWindow *bindingWindow,
+@@ -320,6 +331,12 @@
+ 
+ void QtCompositorBackend::handleObject(const QJsonObject &object)
+ {
++    if (object.value("event").toString() == "wallpaperReady") {
++        if (!m_authenticated || object.value("epoch").toString() != m_epoch) return;
++        m_activeWallpaper = object.value("mediaId").toString();
++        emit activeWallpaperChanged();
++        return;
++    }
+     if (object.value("event").toString() == "inputSource") {
+         if (!m_authenticated || object.value("epoch").toString() != m_epoch) return;
+         const auto source = object.value("source").toString();
+@@ -389,6 +406,7 @@
+             return;
+         }
+         m_authenticated = true;
++        if (!m_requestedWallpaper.isEmpty()) setWslWallpaper(m_requestedWallpaper);
+         m_retryTimer.stop();
+         setMessage(QStringLiteral("owned Qt compositor control active"), true);
+         retryPending();
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -366,6 +366,8 @@
+ #ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
+     if (qtCompositorSession)
+         engine.rootContext()->setContextProperty(QStringLiteral("plaosInput"), windowModel.qtCompositorBackend());
++    if (qtCompositorSession && wslOpenGL && qEnvironmentVariableIntValue("PLANUX_WSL_VIDEO_LAYER") == 1)
++        engine.rootContext()->setContextProperty(QStringLiteral("wslWallpaperHost"), windowModel.qtCompositorBackend());
+ #endif
+     QVariantMap runningComponents;
+     if (standaloneShell) {
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -10,7 +10,7 @@
+     id: root
+     objectName: "desktopSessionRoot"
+     visible: true
+-    color: "#111725"
++    color: typeof wslWallpaperHost !== "undefined" ? "transparent" : "#111725"
+     title: "MacOS Desktop"
+     width: desktopSession ? Screen.width : previewWidth
+     height: desktopSession ? Screen.height : previewHeight
+--- a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
++++ b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+@@ -94,6 +94,9 @@
+         const revision = appleGallery.cacheRevision
+         return appleGallery.cachedVideo(preferredWallpaperMedia)
+     }
++    readonly property var videoHost: typeof wslWallpaperHost !== "undefined" ? wslWallpaperHost : null
++    readonly property string videoHostId: videoHost && wallpaperMovie ? preferredWallpaperMedia : ""
++    onVideoHostIdChanged: if (videoHost) videoHost.setWslWallpaper(videoHostId)
+     readonly property string wallpaperAppearancePoster: {
+         if (!preferredWallpaperMedia) return ""
+         const revision = appleGallery.cacheRevision
+@@ -302,9 +305,11 @@
+         }
+         Loader {
+             id: wallpaperPlayback
+-            readonly property bool playing: desktop.wallpaperMovie !== "" && item !== null && item.ready
++            readonly property bool playing: desktop.videoHost
++                ? desktop.videoHostId !== "" && desktop.videoHost.activeWallpaper === desktop.videoHostId
++                : desktop.wallpaperMovie !== "" && item !== null && item.ready
+             anchors.fill: parent
+-            active: desktop.wallpaperPlayerCreated
++            active: desktop.wallpaperPlayerCreated && !desktop.videoHost
+             source: Qt.resolvedUrl("WallpaperVideoLayer.qml")
+             Binding {
+                 target: wallpaperPlayback.item

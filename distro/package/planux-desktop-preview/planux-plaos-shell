@@ -1,0 +1,28 @@
+#!/bin/dash
+set -eu
+
+# Plaos supplies the Wayland display, control connection and device UUID.
+# Feed native text fields to the compositor's text-input-v3 adapter.
+unset GTK_IM_MODULE_FILE
+# Qt only binds the seat's text-input protocol if "wayland" is in this list.
+# Both clients talk to the same Plaos compositor, with our plugin preferred.
+export QT_IM_MODULES='macoslinux-wayland;wayland'
+export QT_WAYLAND_TEXT_INPUT_PROTOCOL=zwp_text_input_v3
+export GTK_IM_MODULE=wayland QT_IM_MODULE=macoslinux-wayland
+export QT_QPA_PLATFORM=wayland
+export MACOS_SHELL_RENDER_TELEMETRY_JSON="${XDG_RUNTIME_DIR:?}/plaos/shell-render.json"
+case "${MACOS_DESKTOP_RENDER_MODE:?}" in
+    vulkan)
+        : "${MACOS_SHELL_VULKAN_DEVICE_UUID:?missing compositor Vulkan device}"
+        unset QT_QUICK_BACKEND
+        export QSG_RHI_BACKEND=vulkan QSG_RENDER_LOOP=basic MACOS_SHELL_RENDER_MODE=vulkan ;;
+    wsl-opengl)
+        [ "${PLANUX_DESKTOP:-}" = plaos-wsl ] || exit 2
+        unset QT_QUICK_BACKEND
+        export QSG_RHI_BACKEND=opengl QSG_RENDER_LOOP=basic MACOS_SHELL_RENDER_MODE=wsl-opengl ;;
+    software-raster)
+        unset QSG_RHI_BACKEND
+        export QT_QUICK_BACKEND=software MACOS_SHELL_RENDER_MODE=software ;;
+    *) exit 2 ;;
+esac
+exec /usr/bin/macos-desktop-shell "$@"

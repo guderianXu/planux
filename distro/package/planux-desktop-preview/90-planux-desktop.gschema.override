@@ -1,5 +1,9 @@
 [org.gnome.desktop.interface]
 gtk-theme='Planux'
+font-name='Inter 10.5'
+monospace-font-name='DejaVu Sans Mono 10.5'
+font-antialiasing='grayscale'
+font-hinting='slight'
 
 [org.gnome.desktop.wm.preferences]
 button-layout='close,minimize,maximize:'

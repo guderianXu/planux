@@ -1,0 +1,15 @@
+Subject: [PATCH] Include the API export macro in common.h
+
+Several internal headers use RIME_DLL via common.h. Include its definition
+directly so it is also visible when the optional logging headers are absent.
+
+--- a/src/rime/common.h
++++ b/src/rime/common.h
+@@ -7,6 +7,7 @@
+ #define RIME_COMMON_H_
+ 
+ #include <rime/build_config.h>
++#include <rime_api.h>
+ 
+ #include <filesystem>
+ #include <functional>

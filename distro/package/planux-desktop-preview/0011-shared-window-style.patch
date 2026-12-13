@@ -1,0 +1,560 @@
+Share the window metrics for Plaos frames, controls and server decorations.
+
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -116,13 +116,16 @@
+ endif()
+ 
+ set_source_files_properties(qml/shared/WindowControls.qml PROPERTIES QT_RESOURCE_ALIAS WindowControls.qml)
++set_source_files_properties(qml/shared/WindowShadow.qml PROPERTIES QT_RESOURCE_ALIAS WindowShadow.qml)
++set_source_files_properties(qml/shared/WindowStyle.qml PROPERTIES
++    QT_RESOURCE_ALIAS WindowStyle.qml QT_QML_SINGLETON_TYPE TRUE)
+ qt_add_qml_module(macos-window-controls STATIC
+     URI MacosDesktop.WindowControls
+     RESOURCE_PREFIX /qt/qml
+     VERSION 1.0
+     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/MacosDesktop/WindowControls"
+     SOURCES src/window_command.h
+-    QML_FILES qml/shared/WindowControls.qml
++    QML_FILES qml/shared/WindowControls.qml qml/shared/WindowStyle.qml qml/shared/WindowShadow.qml
+ )
+ target_include_directories(macos-window-controls PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+ target_link_libraries(macos-window-controls PRIVATE Qt6::Quick)
+--- a/linux-desktop/compositor/compositor_window.cpp
++++ b/linux-desktop/compositor/compositor_window.cpp
+@@ -2,6 +2,7 @@
+ #include <QGuiApplication>
+ #include <QSettings>
+ #include "compositor_window.h"
++#include "../planuxwindowstyle.h"
+ 
+ #include <QRandomGenerator>
+ #include <QUuid>
+@@ -139,7 +140,7 @@
+ 
+ int CompositorWindow::titleBarHeight() const
+ {
+-    constexpr int height = 32;
++    constexpr int height = PlanuxFrame::titleHeight;
+     return serverDecorated() && !m_fullscreen ? height : 0;
+ }
+ 
+--- a/linux-desktop/compositor/qml/CompositorScene.qml
++++ b/linux-desktop/compositor/qml/CompositorScene.qml
+@@ -1,4 +1,5 @@
+ import QtQuick
++import MacosDesktop.WindowControls
+ 
+ Item {
+     id: scene
+@@ -23,7 +24,7 @@
+         readonly property real pointerY: compositorSceneInput.pointerY
+         readonly property bool fullscreenSpace: scene.registry && scene.registry.currentSpaceFullscreen
+         readonly property real fullscreenTitleBarY: scene.registry ? scene.registry.fullscreenMenuTopInset : 0
+-        readonly property int fullscreenTitleBarHeight: 32
++        readonly property int fullscreenTitleBarHeight: WindowStyle.titleHeight
+         property bool fullscreenTitleBarRevealed: false
+ 
+         function updateFullscreenTitleBar() {
+--- a/linux-desktop/compositor/qml/CompositorWindowItem.qml
++++ b/linux-desktop/compositor/qml/CompositorWindowItem.qml
+@@ -1,4 +1,5 @@
+ import QtQuick
++import MacosDesktop.WindowControls
+ import QtWayland.Compositor
+ import MacosDesktop.Compositor 1.0
+ 
+@@ -270,6 +271,17 @@
+         vertexShader: "qrc:/shaders/dock-genie.vert.qsb"
+     }
+     opacity: windowPresentationOpacity
++    // CSD clients already own their shadows. Keep popup surfaces unmasked.
++    WindowShadow {
++        anchors.fill: parent
++        z: -1
++        visible: root.titleBarHeight > 0 && !root.genieActive && root.windowObject
++                 && !root.windowObject.maximized && !root.windowObject.fullscreen
++        strength: root.windowObject && root.windowObject.active
++                  ? WindowStyle.shadowAlpha : WindowStyle.inactiveShadowAlpha
++        Behavior on strength { NumberAnimation { duration: WindowStyle.transition; easing.type: Easing.OutCubic } }
++    }
++
+     transform: Scale {
+         origin.x: 0
+         origin.y: 0
+--- a/linux-desktop/compositor/qml/SystemTitleBar.qml
++++ b/linux-desktop/compositor/qml/SystemTitleBar.qml
+@@ -4,20 +4,24 @@
+ Rectangle {
+     id: bar
+     objectName: "systemTitleBar"
++    topLeftRadius: windowObject.maximized || windowObject.fullscreen ? 0 : WindowStyle.radius
++    topRightRadius: topLeftRadius
+     required property var windowObject
+     readonly property bool dark: Application.styleHints.colorScheme === Qt.Dark
+-    color: dark ? "#29292b" : "#efeff1"
++    color: dark ? WindowStyle.headerDark : WindowStyle.headerLight
+ 
+     Text {
+         anchors.fill: parent
+         anchors.leftMargin: 86
+-        anchors.rightMargin: 16
++        anchors.rightMargin: anchors.leftMargin
+         verticalAlignment: Text.AlignVCenter
+         horizontalAlignment: Text.AlignHCenter
+         elide: Text.ElideRight
+-        color: bar.dark ? "#ededee" : "#252528"
+-        opacity: bar.windowObject.active ? 1 : 0.72
+-        font.pixelSize: 13
++        color: bar.dark ? WindowStyle.textDark : WindowStyle.textLight
++        opacity: bar.windowObject.active ? 1 : WindowStyle.inactiveTitle
++        Behavior on opacity { NumberAnimation { duration: WindowStyle.transition; easing.type: Easing.OutCubic } }
++        font.pixelSize: WindowStyle.titleSize
++        font.weight: WindowStyle.titleWeight
+         text: bar.windowObject.title
+     }
+ 
+@@ -58,9 +62,9 @@
+ 
+     WindowControls {
+         anchors.left: parent.left
+-        anchors.leftMargin: 12
++        anchors.leftMargin: WindowStyle.buttonInset - (WindowStyle.buttonHit - WindowStyle.buttonDiameter) / 2
+         anchors.verticalCenter: parent.verticalCenter
+-        hitSize: 22
++        frameActive: bar.windowObject.active
+         buttonObjectNames: ["systemTitleBar-close", "systemTitleBar-minimize", "systemTitleBar-fullscreen"]
+         fullscreen: bar.windowObject.fullscreen
+ 
+--- a/linux-desktop/qml/MacosDesktop/ActivityMonitorCpuHistoryWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/ActivityMonitorCpuHistoryWindow.qml
+@@ -139,8 +139,6 @@
+         anchors.fill: parent
+         title: "CPU 历史记录"
+         subtitle: panel.overviewSubtitle()
+-        titleBarHeight: 40
+-        trafficLightsCenterY: 20
+         frameActive: panel.active
+         onCloseRequested: panel.closeFixture()
+         onMinimizeRequested: panel.minimizeFixture()
+--- a/linux-desktop/qml/MacosDesktop/ActivityMonitorInspectorWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/ActivityMonitorInspectorWindow.qml
+@@ -169,7 +169,6 @@
+     WindowFrame {
+         anchors.fill: parent
+         title: inspector.displayName
+-        titleBarHeight: 44
+         frameActive: inspector.active
+         onCloseRequested: inspector.closeInspector()
+         onMinimizeRequested: inspector.minimizeFixture()
+--- a/linux-desktop/qml/MacosDesktop/ActivityMonitorWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/ActivityMonitorWindow.qml
+@@ -4,6 +4,7 @@
+ import QtQuick.Controls
+ import QtQuick.Layouts
+ import MacosDesktop 1.0
++import MacosDesktop.WindowControls
+ 
+ AppWindow {
+     bundleIdentifier:"com.apple.ActivityMonitor"
+@@ -118,7 +119,7 @@
+         }
+     }
+     readonly property bool narrow: width < 920
+-    readonly property int toolbarHeight: narrow ? 92 : 54
++    readonly property int toolbarHeight: WindowStyle.toolbarHeight + (narrow ? WindowStyle.titleHeight : 0)
+     readonly property var stats: monitor.model.summary
+     readonly property var chartStats: monitor.hasBackend ? monitor.model.chartSummary : stats
+     readonly property var chartHistory: monitor.hasBackend ? monitor.model.chartHistory : monitor.model.history
+@@ -382,9 +383,7 @@
+         anchors.fill: parent
+         showTitle: false
+         titleBarHeight: monitor.toolbarHeight
+-        trafficLightsCenterY: 27
+-        titleBarHorizontalPadding: 18
+-        cornerRadius: 16
++        trafficLightsCenterY: WindowStyle.toolbarHeight / 2
+         frameActive: monitor.active && !monitor.modalDimmed
+         onCloseRequested: monitor.closeMonitor()
+         onMinimizeRequested: monitor.minimizeFixture()
+@@ -395,19 +394,19 @@
+             Item {
+                 anchors.fill: parent
+                 Column {
+-                    x: 94; y: 12; width: monitor.narrow?160:148; spacing: 1
+-                    Text { text:"活动监视器";font.pixelSize:13;font.weight:Font.DemiBold;color:ThemeTokens.textStrong }
++                    x: 94; y: (WindowStyle.toolbarHeight - height) / 2; width: monitor.narrow?160:148; spacing: 1
++                    Text { text:"活动监视器";font.pixelSize:WindowStyle.titleSize;font.weight:WindowStyle.titleWeight;color:ThemeTokens.textStrong }
+                     Text { objectName:"activityScopeLabel";text:monitor.model.scope==="user"?"我的进程":"所有进程";font.pixelSize:11;color:ThemeTokens.mutedText }
+                 }
+                 Row {
+-                    x: monitor.narrow?276:246; y:12; spacing:2
++                    x: monitor.narrow?276:246; y:(WindowStyle.toolbarHeight-height)/2; spacing:2
+                     ActivityMonitorButton { objectName:"activityStop";glyph:"stop";helpText:"停止所选进程";enabled:monitor.selectedAlive;onClicked:monitor.requestStop() }
+                     ActivityMonitorButton { objectName:"activityInspect";glyph:"info";helpText:"检查所选进程";enabled:monitor.selectedKey!=="";onClicked:monitor.inspectSelection() }
+                     ActivityMonitorButton { objectName:"activityActions";glyph:"more";helpText:"操作与显示选项";onClicked:actionMenu.open() }
+                 }
+                 Rectangle {
+                     x: monitor.narrow?(parent.width-width)/2:352
+-                    y: monitor.narrow?53:12
++                    y: monitor.narrow ? WindowStyle.toolbarHeight : (WindowStyle.toolbarHeight - height) / 2
+                     width: 320; height:31; radius:16
+                     color: ThemeTokens.surfaceElevated
+                     border.color: ThemeTokens.divider
+@@ -420,7 +419,7 @@
+                     }
+                 }
+                 Rectangle {
+-                    x: parent.width-width-14;y:12;width:monitor.narrow?190:Math.max(180,parent.width-690);height:31;radius:16
++                    x: parent.width-width-14;y:(WindowStyle.toolbarHeight-height)/2;width:monitor.narrow?190:Math.max(180,parent.width-690);height:31;radius:16
+                     color: ThemeTokens.surfaceElevated;border.color:search.activeFocus?ThemeTokens.accent:ThemeTokens.divider
+                     Text { x:11;anchors.verticalCenter:parent.verticalCenter;text:"⌕";font.pixelSize:20;color:ThemeTokens.mutedText }
+                     TextInput {
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -4,6 +4,7 @@
+ import QtQuick.Controls
+ import QtQml
+ import MacosDesktop 1.0
++import MacosDesktop.WindowControls
+ 
+ Window {
+     id: root
+@@ -53,8 +54,11 @@
+     readonly property bool standaloneSession: typeof waylandShell !== "undefined" && waylandShell.standaloneSession === true
+     property var bluetoothController: linuxServices.bluetoothController
+     property var runtimeServiceSnapshot: ({})
+-    onRuntimeServiceSnapshotChanged: ThemeTokens.reduceTransparency =
+-        (runtimeServiceSnapshot.accessibility || ({})).reduceTransparency === true
++    onRuntimeServiceSnapshotChanged: {
++        const preferences = runtimeServiceSnapshot.accessibility || ({})
++        ThemeTokens.reduceTransparency = preferences.reduceTransparency === true
++        WindowStyle.reduceMotion = preferences.reduceMotion === true
++    }
+     property var widgetDataSnapshot: ({})
+     property var widgetsBackend: typeof widgetModel !== "undefined" ? widgetModel : null
+     property bool logoutConfirmationOpen: false
+--- a/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
+@@ -2,6 +2,7 @@
+ import QtQuick
+ import QtQuick.Window
+ import MacosDesktop 1.0
++import MacosDesktop.WindowControls
+ 
+ AppWindow {
+     bundleIdentifier:"com.apple.systempreferences"
+@@ -135,9 +136,7 @@
+         anchors.fill: parent
+         title: "系统设置"
+         showTitle: false
+-        titleBarHeight: 53
+-        cornerRadius: 8
+-        titleBarHorizontalPadding: 16
++        titleBarHeight: WindowStyle.toolbarHeight
+         lightStyle: !ThemeTokens.isDark
+         frameActive: settings.active && !settings.modalDimmed
+         onCloseRequested: settings.closeFixture()
+@@ -145,7 +144,6 @@
+         onZoomRequested: settings.toggleWindowMaximized()
+         onMaximizeRequested: settings.toggleWindowMaximized()
+         onFullscreenRequested: settings.toggleWindowFullscreen()
+-        titleBarTint: ThemeTokens.windowBackground
+         titleBarContent: Component {
+             Item {
+                 anchors.fill: parent
+@@ -201,8 +199,8 @@
+                             text: settings.currentPageTitle
+                             color: ThemeTokens.textStrong
+                             font.family: typographyTokens.family
+-                            font.pixelSize: typographyTokens.settingsTitleSize
+-                            font.weight: Font.DemiBold
++                            font.pixelSize: WindowStyle.titleSize
++                            font.weight: WindowStyle.titleWeight
+                             elide: Text.ElideRight
+                         }
+                         Item {
+@@ -226,14 +224,6 @@
+                                 elide: Text.ElideRight
+                             }
+                         }
+-                    }
+-                    // The body already uses the frame's inactive overlay.
+-                    // Keep this elevated header visually consistent without
+-                    // changing its hit order or other windows' default slot.
+-                    Rectangle {
+-                        anchors.fill: parent
+-                        color: ThemeTokens.dimOverlay
+-                        visible: !settingsFrame.frameActive
+                     }
+                 }
+             }
+--- a/linux-desktop/qml/MacosDesktop/TerminalWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/TerminalWindow.qml
+@@ -3,6 +3,7 @@
+ import QtQuick.Window
+ import QtQuick.Controls
+ import MacosDesktop 1.0
++import MacosDesktop.WindowControls
+ import MacosTerminal 1.0
+ 
+ AppWindow {
+@@ -155,10 +156,6 @@
+ 
+     WindowFrame {
+         anchors.fill:parent
+-        titleBarHeight:38
+-        trafficLightsCenterY:19
+-        titleBarHorizontalPadding:15
+-        cornerRadius:12
+         showTitle:false
+         frameActive:terminal.active&&!terminal.modalDimmed
+         onCloseRequested:terminal.closeTerminal()
+@@ -172,7 +169,7 @@
+                     objectName:"terminalWindowTitle"
+                     x:110;width:parent.width-210;anchors.verticalCenter:parent.verticalCenter
+                     text:terminal.sessionTitle+(terminal.currentSurface?" — "+terminal.currentSurface.columns+" × "+terminal.currentSurface.rows:"")
+-                    textFormat:Text.PlainText;color:ThemeTokens.textStrong;font.pixelSize:12;font.weight:Font.DemiBold
++                    textFormat:Text.PlainText;color:ThemeTokens.textStrong;font.pixelSize:WindowStyle.titleSize;font.weight:WindowStyle.titleWeight
+                     horizontalAlignment:Text.AlignHCenter;elide:Text.ElideMiddle
+                 }
+                 TerminalButton {objectName:"terminalNewTab";anchors.right:parent.right;anchors.rightMargin:12;anchors.verticalCenter:parent.verticalCenter;text:"+";helpText:"新建标签页";onClicked:terminal.newTab()}
+--- a/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml
+@@ -4,6 +4,7 @@
+ import QtQuick.Layouts
+ import QtQuick.Shapes
+ import MacosDesktop 1.0
++import MacosDesktop.WindowControls
+ import MacosDocuments 1.0
+ 
+ AppWindow {
+@@ -72,7 +73,7 @@
+                     anchors.right: toolbarButtons.left; anchors.rightMargin: 12
+                     anchors.verticalCenter: parent.verticalCenter
+                     text: editor.fileName + (document.modified ? " — 已编辑" : "")
+-                    font.pixelSize: 14; font.weight: Font.DemiBold
++                    font.pixelSize: WindowStyle.titleSize; font.weight: WindowStyle.titleWeight
+                     color: ThemeTokens.textStrong; elide: Text.ElideRight
+                 }
+                 Row {
+--- a/linux-desktop/qml/MacosDesktop/WindowFrame.qml
++++ b/linux-desktop/qml/MacosDesktop/WindowFrame.qml
+@@ -16,11 +16,23 @@
+     property bool frameActive: true
+     property bool showTitle: true
+     property bool lightStyle: false
+-    property int titleBarHeight: 54
+-    property color titleBarTint: ThemeTokens.headerBackground
++    property int titleBarHeight: WindowStyle.titleHeight
++    readonly property bool flushEdges: !!Window.window && (Window.window.visibility === Window.Maximized
++        || Window.window.visibility === Window.FullScreen || Window.window.compositorManagedGeometry === true)
++    readonly property bool softwareFrame: GraphicsInfo.api === GraphicsInfo.Software
++    readonly property int shadowMargin: flushEdges ? 0 : WindowStyle.shadowExtent
++    anchors.margins: shadowMargin
++    property color titleBarTint: ThemeTokens.isDark ? WindowStyle.headerDark : WindowStyle.headerLight
++    property real emphasis: frameActive ? 1 : 0
++    Behavior on emphasis {
++        enabled: !WindowStyle.reduceMotion && !frame.flushEdges
++        NumberAnimation { duration: WindowStyle.transition; easing.type: Easing.OutCubic }
++    }
++    function strength(inactive, active) { return inactive + (active - inactive) * emphasis }
+     property real trafficLightsCenterY: titleBarHeight / 2
+-    property int cornerRadius: 18
+-    property int titleBarHorizontalPadding: 18
++    readonly property int cornerRadius: flushEdges ? 0 : WindowStyle.radius
++    readonly property int titleBarHorizontalPadding: WindowStyle.buttonInset
++        - (WindowStyle.buttonHit - WindowStyle.buttonDiameter) / 2
+     property alias contentItem: content.data
+     property Component titleBarContent: null
+     property bool moving: false
+@@ -35,9 +47,16 @@
+     property real windowStartX: 0
+     property real windowStartY: 0
+ 
+-    // Mask the entire composed frame, including opaque content/sidebars.
+-    // Software rendering remains usable, with an explicitly unmasked fallback.
+-    layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
++    // Shadows are siblings so the content mask cannot clip them. Keep the
++    // same space on focus changes to avoid moving the application content.
++    WindowShadow {
++        parent: frame.parent
++        anchors.fill: frame
++        z: frame.z - 1
++        visible: frame.shadowMargin > 0
++        strength: frame.strength(WindowStyle.inactiveShadowAlpha, WindowStyle.shadowAlpha)
++    }
++    layer.enabled: !softwareFrame && !flushEdges
+     layer.smooth: true
+     layer.effect: ShaderEffect {
+         property var source
+@@ -49,10 +68,10 @@
+         anchors.fill: parent
+         radius: frame.cornerRadius
+         color: "transparent"
+-        border.color: frame.frameActive ? ThemeTokens.activeBorder : ThemeTokens.inactiveBorder
+-        border.width: 1
+-        visible: true
+-        Behavior on border.color { ColorAnimation { duration: ThemeTokens.transitionDuration; easing.type: Easing.InOutQuad } }
++        z: 35
++        border.color: Qt.rgba(ThemeTokens.isDark ? 1 : 0, ThemeTokens.isDark ? 1 : 0,
++            ThemeTokens.isDark ? 1 : 0, frame.strength(WindowStyle.inactiveBorderAlpha, WindowStyle.borderAlpha))
++        border.width: frame.flushEdges ? 0 : WindowStyle.border
+     }
+     Rectangle {
+         anchors.fill: parent
+@@ -60,7 +79,7 @@
+         bottomLeftRadius: frame.cornerRadius
+         bottomRightRadius: frame.cornerRadius
+         color: ThemeTokens.windowBackground
+-        Behavior on color { ColorAnimation { duration: ThemeTokens.transitionDuration; easing.type: Easing.InOutQuad } }
++        Behavior on color { ColorAnimation { duration: WindowStyle.transition; easing.type: Easing.OutCubic } }
+     }
+     Rectangle {
+         objectName: "windowToolbarMaterial"
+@@ -69,12 +88,11 @@
+         anchors.right: parent.right
+         height: frame.titleBarHeight
+         color: frame.titleBarTint
+-        opacity: ThemeTokens.toolbarGlassOpacity
++        opacity: frame.flushEdges ? 1 : 0.75 + 0.25 * ThemeTokens.toolbarGlassOpacity
+         topLeftRadius: frame.cornerRadius
+         topRightRadius: frame.cornerRadius
+-        border.color: frame.frameActive ? ThemeTokens.activeBorder : ThemeTokens.inactiveBorder
+-        Behavior on color { ColorAnimation { duration: ThemeTokens.transitionDuration; easing.type: Easing.InOutQuad } }
+-        Behavior on border.color { ColorAnimation { duration: ThemeTokens.transitionDuration; easing.type: Easing.InOutQuad } }
++        border.width: 0
++        Behavior on color { ColorAnimation { duration: WindowStyle.transition; easing.type: Easing.OutCubic } }
+     }
+     Row {
+         id: trafficRow
+@@ -85,6 +103,7 @@
+         anchors.verticalCenterOffset: frame.trafficLightsCenterY
+         spacing: 10
+         WindowControls {
++            frameActive: frame.frameActive
+             fullscreen: frame.Window.window && frame.Window.window.visibility === Window.FullScreen
+             isPrimaryButton: button => inputRouter.isPrimaryButton(button)
+             onPointerActivity: (button, pressed, x, y) =>
+@@ -94,8 +113,17 @@
+             onMaximizeRequested: frame.maximizeRequested()
+             onFullscreenRequested: frame.fullscreenRequested()
+         }
+-        Text { text: frame.title; color: ThemeTokens.textStrong; font.pixelSize: 14; font.bold: true; visible: frame.showTitle }
+-        Text { text: frame.subtitle; color: ThemeTokens.mutedText; font.pixelSize: 11; visible: frame.subtitle !== "" }
++        Text {
++            anchors.verticalCenter: parent.verticalCenter
++            text: frame.title
++            textFormat: Text.PlainText
++            color: ThemeTokens.isDark ? WindowStyle.textDark : WindowStyle.textLight
++            font.pixelSize: WindowStyle.titleSize
++            font.weight: WindowStyle.titleWeight
++            opacity: frame.strength(WindowStyle.inactiveTitle, 1)
++            visible: frame.showTitle
++        }
++        Text { anchors.verticalCenter: parent.verticalCenter; text: frame.subtitle; color: ThemeTokens.mutedText; font.pixelSize: 11; visible: frame.subtitle !== "" }
+     }
+     Item {
+         id: content
+@@ -104,12 +132,17 @@
+         anchors.left: parent.left
+         anchors.right: parent.right
+         anchors.bottom: parent.bottom
++        // Software Qt cannot mask opaque child items with a fragment shader.
++        // Leave the curved lower edge to the backing rectangle in that case.
++        anchors.bottomMargin: frame.softwareFrame ? frame.cornerRadius : 0
+         clip: true
+     }
+     Rectangle {
+         anchors.fill: parent
++        radius: frame.cornerRadius
+         color: ThemeTokens.dimOverlay
+-        visible: !frame.frameActive
++        opacity: 0.14 * (1 - frame.emphasis)
++        visible: opacity > 0
+         z: 20
+     }
+     FocusRing {
+@@ -127,6 +160,7 @@
+         anchors.top: parent.top
+         height: frame.titleBarHeight
+         z: 32
++        opacity: frame.strength(WindowStyle.inactiveTitle, 1)
+         sourceComponent: frame.titleBarContent
+     }
+ 
+@@ -136,7 +170,7 @@
+         anchors.top: parent.top
+         anchors.left: parent.left
+         anchors.right: parent.right
+-        anchors.leftMargin: 72
++        anchors.leftMargin: frame.titleBarHorizontalPadding + 2 * WindowStyle.buttonPitch + WindowStyle.buttonHit
+         height: frame.titleBarHeight
+         acceptedButtons: Qt.LeftButton
+         preventStealing: true
+--- a/linux-desktop/qml/shared/WindowControls.qml
++++ b/linux-desktop/qml/shared/WindowControls.qml
+@@ -6,7 +6,8 @@
+ 
+     property bool fullscreen: false
+     property bool minimizeEnabled: true
+-    property int hitSize: 13
++    property int hitSize: WindowStyle.buttonHit
++    property bool frameActive: true
+     property var buttonObjectNames: ["traffic-light-0", "traffic-light-1", "traffic-light-2"]
+     property var isPrimaryButton: function(button) { return button === Qt.LeftButton }
+ 
+@@ -16,7 +17,7 @@
+     signal fullscreenRequested()
+     signal pointerActivity(int button, bool pressed, real x, real y)
+ 
+-    spacing: 23 - hitSize
++    spacing: WindowStyle.buttonPitch - hitSize
+ 
+     property int hoveredButton: -1
+     property int hoverModifiers: Qt.NoModifier
+@@ -62,8 +63,16 @@
+ 
+             Rectangle {
+                 anchors.centerIn: parent
+-                width: 13
+-                height: 13
++                width: WindowStyle.buttonDiameter
++                height: width
++                opacity: controls.frameActive || controls.hoveredButton >= 0 || button.activeFocus
++                         ? 1 : WindowStyle.inactiveControls
++                Behavior on opacity {
++                    NumberAnimation { duration: WindowStyle.transition; easing.type: Easing.OutCubic }
++                }
++                Behavior on color {
++                    ColorAnimation { duration: WindowStyle.reduceMotion ? 0 : WindowStyle.pressDuration; easing.type: Easing.OutCubic }
++                }
+                 radius: width / 2
+                 antialiasing: true
+                 border.width: 1
+--- /dev/null
++++ b/linux-desktop/qml/shared/WindowShadow.qml
+@@ -0,0 +1,23 @@
++import QtQuick
++
++Item {
++    id: shadow
++    required property real strength
++
++    // A bounded stack of concentric edges works with the software renderer
++    // and needs neither a texture capture nor a backdrop blur.
++    Repeater {
++        id: rings
++        model: shadow.visible ? WindowStyle.shadowExtent - WindowStyle.shadowOffset : 0
++        delegate: Rectangle {
++            required property int index
++            anchors.fill: parent
++            anchors.margins: -index - 1
++            anchors.topMargin: anchors.margins + WindowStyle.shadowOffset
++            anchors.bottomMargin: anchors.margins - WindowStyle.shadowOffset
++            radius: WindowStyle.radius + index + 1
++            color: "black"
++            opacity: shadow.strength * 2 * (rings.count - index) / Math.max(1, rings.count * (rings.count + 1))
++        }
++    }
++}

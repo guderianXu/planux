@@ -1,0 +1,643 @@
+--- a/linux-desktop/rendering/vulkan_output_contract.h
++++ b/linux-desktop/rendering/vulkan_output_contract.h
+@@ -103,6 +103,10 @@
+     bool (*select_outputs)(void *platform, uint32_t count) = nullptr;
+     bool (*acquire_output)(void *platform, uint32_t index, MacosVulkanOutputFrame *,
+                            char *error, size_t error_size) = nullptr;
++    // Before first acquisition, bind this head's ownership barriers to its
++    // graphics queue in configure_instance's queue family. The caller
++    // serializes acquire/present with all other host uses of this queue.
++    bool (*bind_output_queue)(void *platform, uint32_t index, VkQueue queue) = nullptr;
+ };
+ #else
+ typedef struct MacosVulkanOutputV1 MacosVulkanOutputV1;
+--- a/linux-desktop/native-session/vulkan_output_platform.cpp
++++ b/linux-desktop/native-session/vulkan_output_platform.cpp
+@@ -127,6 +127,15 @@
+         return item && slot == item->m_slot ? item : nullptr;
+     }
+ 
++    bool bindQueue(uint32_t index, VkQueue queue) {
++        auto *item = at(index);
++        if (!queue || !item || !item->m_configured || item->m_slot != index + 1 ||
++            item->m_pendingToken || item->m_previousFront) return false;
++        for (const auto &frame : item->m_frames)
++            if (frame.acquired || frame.publicFrame.token) return false;
++        item->m_queue = queue;
++        return true;
++    }
+     uint32_t configure(VkInstance instance, VkPhysicalDevice physical, VkDevice device,
+                        VkQueue queue, uint32_t family, char *error, size_t errorSize)
+     {
+@@ -856,6 +865,9 @@
+     m_contract.select_outputs = [](void *p, uint32_t count) {
+         return getAllocator(p)->selectOutputs(count);
+     };
++    m_contract.bind_output_queue = [](void *p, uint32_t index, VkQueue queue) {
++        return getAllocator(p)->bindQueue(index, queue);
++    };
+     m_contract.acquire_output = [](void *p, uint32_t index, MacosVulkanOutputFrame *frame, char *error, size_t size) {
+         auto *allocator = getAllocator(p)->at(index);
+         return allocator && allocator->acquire(frame, error, size);
+--- a/linux-desktop/compositor/output_color_pass.h
++++ b/linux-desktop/compositor/output_color_pass.h
+@@ -33,14 +33,15 @@
+      * on resource or shader failure, allowing normal direct composition.
+      */
+     bool prepare(QRhi *rhi, QRhiTextureRenderTarget *finalTarget, QRhiRenderBuffer *depth, const QByteArray &lut,
+-                 QSize logical = {}, const QVariantList &views = {});
++                 QSize logical = {}, const QVariantList &views = {},
++                 quint64 borrowedScene = 0, int sceneLayout = 0);
+     /** Return an sRGB scene target after prepare() succeeds. No ownership transfer. */
+     QRhiTextureRenderTarget *sceneTarget() const;
+     /** Return the original sRGB scene texture for screenshot readback. */
+     QRhiTexture *sceneTexture() const;
+     /**
+      * Record the output pass into an open frame with a compatible final target.
+-     * Uploads the atlas on first use. Uses the same GPU queue as scene rendering.
++     * Uploads the atlas on first use. Borrowed scenes require a producer semaphore.
+      */
+     void record(QRhiCommandBuffer *commands, QRhiRenderTarget *finalTarget);
+ 
+--- a/linux-desktop/compositor/output_color_pass.cpp
++++ b/linux-desktop/compositor/output_color_pass.cpp
+@@ -24,6 +24,8 @@
+     QByteArray rectangles;
+     int count = 0;
+     bool hasLut = false;
++    quint64 borrowedScene = 0;
++    QByteArray profile;
+     QVariantList views;
+     std::unique_ptr<QRhiTexture> scene, lut;
+     std::unique_ptr<QRhiRenderPassDescriptor> scenePass, outputPass;
+@@ -60,14 +62,16 @@
+ Pass::Pass() = default;
+ Pass::~Pass() = default;
+ 
+-bool Pass::prepare(QRhi *rhi, QRhiTextureRenderTarget *finalTarget, QRhiRenderBuffer *depth, const QByteArray &lut, QSize logical, const QVariantList &views)
++bool Pass::prepare(QRhi *rhi, QRhiTextureRenderTarget *finalTarget, QRhiRenderBuffer *depth, const QByteArray &lut, QSize logical, const QVariantList &views, quint64 borrowedScene, int sceneLayout)
+ {
+     const QSize pixels = finalTarget->pixelSize();
+     const QSize size = logical.isValid() ? logical : pixels;
+     if (views.size() > 64) return false;
+     if (m_resources && m_resources->scene->pixelSize() == size && m_resources->depth == depth
+-        && m_resources->views == views && m_resources->hasLut == !lut.isEmpty()
++        && m_resources->views == views && m_resources->profile == lut
++        && m_resources->borrowedScene == borrowedScene
+         && m_resources->outputPass->isCompatible(finalTarget->renderPassDescriptor())) {
++        if (borrowedScene) m_resources->scene->setNativeLayout(sceneLayout);
+         return true;
+     }
+     m_resources.reset();
+@@ -77,7 +81,9 @@
+     next->views = views;
+     next->hasLut = !lut.isEmpty();
+     next->pendingUpload = next->hasLut ? lut : QByteArray(4, char(0));
+-    if (size != pixels) {
++    next->borrowedScene = borrowedScene;
++    next->profile = lut;
++    if (!borrowedScene && size != pixels) {
+         next->logicalDepth.reset(rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, size, 1));
+         if (!next->logicalDepth->create()) return false;
+         depth = next->logicalDepth.get();
+@@ -103,12 +109,17 @@
+         QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+     next->lut.reset(next->hasLut ? rhi->newTexture(QRhiTexture::RGBA16F, QSize(CubeEdge * CubeEdge, CubeEdge))
+                                  : rhi->newTexture(QRhiTexture::RGBA8, QSize(1,1)));
+-    if (!next->scene->create() || !next->lut->create()) return false;
+-    next->sceneTarget.reset(rhi->newTextureRenderTarget(
+-        QRhiTextureRenderTargetDescription(QRhiColorAttachment(next->scene.get()), depth)));
+-    next->scenePass.reset(next->sceneTarget->newCompatibleRenderPassDescriptor());
+-    next->sceneTarget->setRenderPassDescriptor(next->scenePass.get());
+-    if (!next->sceneTarget->create()) return false;
++    if (!next->lut->create()) return false;
++    if (borrowedScene) {
++        if (!next->scene->createFrom({borrowedScene, sceneLayout})) return false;
++    } else {
++        if (!next->scene->create()) return false;
++        next->sceneTarget.reset(rhi->newTextureRenderTarget(
++            QRhiTextureRenderTargetDescription(QRhiColorAttachment(next->scene.get()), depth)));
++        next->scenePass.reset(next->sceneTarget->newCompatibleRenderPassDescriptor());
++        next->sceneTarget->setRenderPassDescriptor(next->scenePass.get());
++        if (!next->sceneTarget->create()) return false;
++    }
+ 
+     next->sceneSampler.reset(rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
+         QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
+--- a/linux-desktop/compositor/gpu_dmabuf_server.cpp
++++ b/linux-desktop/compositor/gpu_dmabuf_server.cpp
+@@ -4,6 +4,7 @@
+ #include <QThread>
+ #include "../native-session/timing_telemetry.h"
+ #include "gpu_dmabuf_server.h"
++#include "output_queue.h"
+ #include "wayland_buffer_lease.h"
+ #include "../rendering/blocking_deadline.h"
+ #include "linux-dmabuf-server-protocol.h"
+@@ -124,12 +125,14 @@
+         if (!b.image || b.image->acquired == acquire)
+             return true;
+         const bool reuse = clientBarrier.command != VK_NULL_HANDLE;
++        std::unique_lock submitLock(DisplayGpu::queueLock(0));
+         if (!beginVulkanClientOwnershipBarrier(device, queue, pool, family, b.image->image,
+                                                acquire, &clientBarrier, error))
+         {
+             ++failures;
+             return false;
+         }
++        submitLock.unlock();
+         if (reuse)
+             ++barrierReuses;
+         else
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.h
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.h
+@@ -2,7 +2,7 @@
+ 
+ #include "capture_gate.h"
+ #include "output_schedule.h"
+-#include <map>
++namespace DisplayGpu { struct Device; struct Outputs; }
+ #include "output_color_profile.h"
+ #include "../src/telemetry_publisher.h"
+ #include "../src/async_transient_json_writer.h"
+@@ -146,10 +146,10 @@
+     OutputSchedule m_outputs;
+     int m_recordingHead = -1;
+     QImage m_captureCanvas;
+-    struct HeadResources;
+-    std::map<int, std::unique_ptr<HeadResources>> m_idleTargets;
+-    int m_activeTargetIndex = -1;
+-    void activateHead(int index);
++    std::unique_ptr<DisplayGpu::Device> m_outputDevice;
++    std::unique_ptr<DisplayGpu::Outputs> m_parallel;
++    void drainOutputs();
++    bool submitOutput(const std::shared_ptr<FrameReply> &reply, bool discard);
+     bool m_deadlinePacing = false;
+     qint64 m_lastKmsNs = 0, m_pendingSubmitNs = 0, m_pendingInputNs = 0;
+     quint64 m_invalidKmsTimestamps = 0, m_unknownKmsClocks = 0;
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -1,3 +1,4 @@
++#include <vulkan/vulkan.h>
+ #include <QThread>
+ #include <QPointer>
+ #include <QCoreApplication>
+@@ -29,6 +30,7 @@
+ #include <QQuickItem>
+ #include <QJsonArray>
+ #include "output_view.h"
++#include "output_workers.h"
+ #include <QtQuick/private/qquickitem_p.h>
+ #include <QtQuick/private/qquickwindow_p.h>
+ #include <QWaylandQuickItem>
+@@ -96,6 +98,9 @@
+     QByteArray outputLut;
+     QVariantList views;
+     int head = -1;
++    DisplayGpu::Target *scene = nullptr; // accessed only on the Qt render thread
++    std::shared_ptr<DisplayGpu::Job> job;
++    bool dispatched = false;
+     QRect logical;
+     QSize upright;
+     QSGTransformNode *sceneRoot = nullptr;
+@@ -137,38 +142,18 @@
+     }
+ };
+ 
+-// The active set lives in the original QRhi fields. Swap it as a unit, so
+-// alternating 4K and laptop frames cannot evict one another's attachments.
+-struct CompositorVulkanRenderer::HeadResources {
+-    QRhiRenderBuffer *depth = nullptr;
+-    QSize size;
+-    OutputTargetCache<NativeTarget> targets;
+-    std::unique_ptr<OutputColor::Pass> pass;
+-    ~HeadResources() {
+-        pass.reset();
+-        targets.clear();
+-        delete depth;
+-    }
+-};
+-
+-void CompositorVulkanRenderer::activateHead(int index)
+-{
+-    if (index == m_activeTargetIndex) return;
+-    detachNativeTarget();
+-    auto exchange = [this](HeadResources &resources) {
+-        std::swap(resources.depth, m_depthStencil);
+-        std::swap(resources.size, m_depthStencilSize);
+-        std::swap(resources.targets, m_nativeTargets);
+-        std::swap(resources.pass, m_outputColorPass);
+-    };
+-    if (m_activeTargetIndex >= 0) {
+-        auto &idle = m_idleTargets[m_activeTargetIndex];
+-        if (!idle) idle = std::make_unique<HeadResources>();
+-        exchange(*idle);
+-    }
+-    const auto found = m_idleTargets.find(index);
+-    if (found != m_idleTargets.end()) exchange(*found->second);
+-    m_activeTargetIndex = index;
++void CompositorVulkanRenderer::drainOutputs()
++{
++    // Scene recording has stopped. Finish producer submissions before
++    // retiring worker views, then release the scene textures on this thread.
++    if (m_rhi) {
++        std::lock_guard lock(DisplayGpu::queueLock(0));
++        m_rhi->finish();
++    }
++    if (m_parallel) {
++        if (m_window) m_window->setRenderTarget(QQuickRenderTarget{});
++        m_parallel->drain();
++    }
+ }
+ 
+ CompositorVulkanRenderer::CompositorVulkanRenderer(const QSize &size, bool nativeOutput,
+@@ -372,6 +357,7 @@
+ 
+ bool CompositorVulkanRenderer::enableDeviceExtensions(QString *errorString)
+ {
++    m_outputDevice = std::make_unique<DisplayGpu::Device>();
+     auto configuration = QQuickGraphicsConfiguration();
+     QByteArrayList extensions = QRhiVulkanInitParams::preferredExtensionsForImportedDevice();
+     if (m_nativeOutput || qEnvironmentVariableIntValue("MACOS_DESKTOP_GPU_CLIENTS") == 1) {
+@@ -402,6 +388,14 @@
+             }
+             if (!extensions.contains(extension)) extensions.append(extension);
+         }
++        if (m_nativeOutput) {
++            const auto api = m_vulkan->apiVersion();
++            if (m_outputDevice->create(m_selectedPhysicalDevice, extensions, available,
++                                      VK_MAKE_VERSION(api.majorVersion(), api.minorVersion(), 0))) {
++                m_window->setGraphicsDevice(QQuickGraphicsDevice::fromDeviceObjects(
++                    m_selectedPhysicalDevice, m_outputDevice->device, m_outputDevice->family, 0));
++            }
++        }
+     }
+     configuration.setDeviceExtensions(extensions);
+     m_window->setGraphicsConfiguration(configuration);
+@@ -416,10 +410,16 @@
+         *errorString = QStringLiteral("QRhi did not expose the configured Vulkan device and queue");
+         return false;
+     }
++    if (native->gfxQueueIdx != 0 || (m_outputDevice->device &&
++        (native->dev != m_outputDevice->device || native->gfxQueueFamilyIdx != m_outputDevice->family))) {
++        *errorString = QStringLiteral("Qt did not adopt the requested Vulkan graphics queues");
++        return false;
++    }
+     const auto outputs = qApp->property("planuxOutputs").toList();
+     const bool perHead = outputs.size() > 1;
+     const bool extension = m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
+-        && m_outputContract->select_outputs && m_outputContract->acquire_output;
++        && m_outputContract->select_outputs && m_outputContract->acquire_output
++        && m_outputContract->bind_output_queue;
+     if ((perHead && !extension) || (extension && !m_outputContract->select_outputs(
+             m_outputContract->platform, perHead ? uint32_t(outputs.size()) : 0))) {
+         *errorString = QStringLiteral("native per-output inventory mismatch");
+@@ -435,6 +435,20 @@
+     if (!configured) {
+         *errorString = errorFrom("platform Vulkan device configuration rejected", error);
+         return false;
++    }
++    if (perHead) {
++        m_parallel = std::make_unique<DisplayGpu::Outputs>();
++        for (unsigned i = 0; i < m_outputs.heads.size(); ++i) {
++            auto &head = m_outputs.heads[i];
++            head.queueIndex = DisplayGpu::queueFor(i, m_outputDevice->count);
++            auto worker = std::make_unique<DisplayGpu::Worker>();
++            if (!worker->start(head.name, m_vulkan, *native, head.queueIndex) ||
++                !m_outputContract->bind_output_queue(m_outputContract->platform, i, worker->queue())) {
++                *errorString = QStringLiteral("Could not bind Vulkan output worker for %1").arg(head.name);
++                return false;
++            }
++            m_parallel->workers.push_back(std::move(worker));
++        }
+     }
+     m_nativeConfigured = true;
+     return true;
+@@ -627,8 +641,6 @@
+     detachNativeTarget();
+     m_damageTracker.reset();
+     m_nativeTargets.clear();
+-    m_idleTargets.clear();
+-    m_activeTargetIndex = -1;
+     // Render target owns/uses the compatible render pass and attachment; tear
+     // down in dependency order before destroying the texture/view.
+     if (m_target) m_target->destroy();
+@@ -838,10 +850,14 @@
+     m_dirty = false;
+     if (m_nativeOutput) {
+         char error[256]{};
++        std::unique_lock<std::mutex> submitLock;
++        if (m_recordingHead >= 0)
++            submitLock = std::unique_lock(DisplayGpu::queueLock(m_outputs.heads[m_recordingHead].queueIndex));
+         const bool acquired = m_recordingHead >= 0
+             ? m_outputContract->acquire_output(m_outputContract->platform, uint32_t(m_recordingHead),
+                                                 &m_acquiredFrame, error, sizeof(error))
+             : m_outputContract->acquire_frame(m_outputContract->platform, &m_acquiredFrame, error, sizeof(error));
++        if (submitLock.owns_lock()) submitLock.unlock();
+         if (!acquired) {
+             const QString detail = QString::fromUtf8(error);
+             if (!detail.contains(QStringLiteral("no free"), Qt::CaseInsensitive)
+@@ -892,6 +908,11 @@
+         if (head.rotation) reply->views.append(QVariantMap{
+             {"source", QRect(QPoint(), reply->upright)}, {"target", QRect(QPoint(), head.pixels)},
+             {"rotation", head.rotation}});
++        reply->job = std::make_shared<DisplayGpu::Job>();
++        reply->job->frame = m_acquiredFrame;
++        reply->job->upright = reply->upright;
++        reply->job->views = reply->views;
++        reply->job->lut = reply->outputLut;
+         emit outputFrameStarted(head.name);
+     } else if (m_nativeOutput) {
+         reply->views = qApp->property("planuxScanouts").toList();
+@@ -903,12 +924,15 @@
+     QMetaObject::invokeMethod(m_renderWorker, [this, reply] {
+         Rendering::BlockingDeadline deadline;
+         const auto targetStart = monotonicNs();
+-        if (reply->head >= 0) activateHead(reply->head);
+-        if (!m_nativeOutput || createNativeTarget(m_acquiredFrame, &reply->error)) {
+-            if (!reply->outputLut.isEmpty() || !reply->views.isEmpty()) {
++        if (reply->job) {
++            reply->scene = m_parallel->scene(m_rhi, reply->job->frame.storage_id, reply->upright);
++            if (!reply->scene) reply->error = QStringLiteral("Could not allocate output scene texture");
++        }
++        if (reply->scene || !m_nativeOutput || (!reply->job && createNativeTarget(m_acquiredFrame, &reply->error))) {
++            if (!reply->job && (!reply->outputLut.isEmpty() || !reply->views.isEmpty())) {
+                 if (!m_outputColorPass) m_outputColorPass = std::make_unique<OutputColor::Pass>();
+                 const auto logicalViews = reply->views;
+-                const auto scenePixels = reply->head >= 0 ? reply->upright : OutputColor::scaleViews(m_size, reply->density, reply->views,
++                const auto scenePixels = OutputColor::scaleViews(m_size, reply->density, reply->views,
+                     m_rhi->resourceLimit(QRhi::TextureSizeMax));
+                 reply->mapped = m_outputColorPass->prepare(m_rhi, m_target, m_depthStencil,
+                     reply->outputLut, scenePixels, reply->views);
+@@ -927,7 +951,8 @@
+                         reply->error = QStringLiteral("Vulkan display transform failed");
+                 }
+             }
+-            auto *sceneTarget = reply->mapped ? m_outputColorPass->sceneTarget() : m_target;
++            auto *sceneTarget = reply->scene ? reply->scene->target.get()
++                : reply->mapped ? m_outputColorPass->sceneTarget() : m_target;
+             auto quickTarget = QQuickRenderTarget::fromRhiRenderTarget(sceneTarget);
+             quickTarget.setDevicePixelRatio(reply->density);
+             m_window->setRenderTarget(quickTarget);
+@@ -936,8 +961,8 @@
+             if (!m_renderFrameOpen) reply->error = QStringLiteral("QRhi failed to begin an offscreen frame");
+         }
+         reply->targetNs = monotonicNs() - targetStart;
+-        reply->depthSize = m_depthStencilSize;
+-        reply->depthReady = m_depthStencil != nullptr;
++        reply->depthSize = reply->scene ? reply->upright : m_depthStencilSize;
++        reply->depthReady = reply->scene || m_depthStencil;
+         reply->cacheHits = m_targetCacheHits; reply->cacheMisses = m_targetCacheMisses;
+         QMetaObject::invokeMethod(this, [this, reply] { synchronizeFrame(reply); }, Qt::QueuedConnection);
+     }, Qt::QueuedConnection);
+@@ -947,6 +972,7 @@
+ void CompositorVulkanRenderer::closeRenderFrame()
+ {
+     if (!m_renderFrameOpen) return;
++    std::lock_guard lock(DisplayGpu::queueLock(0));
+     m_renderControl->endFrame();
+     m_renderFrameOpen = false;
+ }
+@@ -998,13 +1024,14 @@
+         auto *commands = m_renderControl->commandBuffer();
+         if (reply->mapped) m_outputColorPass->record(commands, m_target);
+         reply->recordNs = monotonicNs() - recordStart;
++        auto *rendered = reply->scene ? reply->scene->texture.get() : m_texture;
+         QRhiReadbackResult readback, portalReadback;
+         if (reply->capture || reply->portal) {
+             auto *updates = m_rhi->nextResourceUpdateBatch();
+             if (reply->capture) updates->readBackTexture(QRhiReadbackDescription(m_texture), &readback);
+             // Screenshots must still be portable sRGB, independent of this display.
+             if (reply->portal) {
+-                auto *source = reply->mapped ? m_outputColorPass->sceneTexture() : m_texture;
++                auto *source = reply->mapped ? m_outputColorPass->sceneTexture() : rendered;
+                 updates->readBackTexture(QRhiReadbackDescription(source), &portalReadback);
+             }
+             commands->resourceUpdate(updates);
+@@ -1012,21 +1039,22 @@
+         const auto endStart = monotonicNs();
+         closeRenderFrame();
+         reply->endNs = monotonicNs() - endStart;
+-        // Qt 6.12 submits normal offscreen frames asynchronously. The native
+-        // output release barrier follows on the same VkQueue and its fence
+-        // gates KMS; queue-wide finish here would serialize every frame.
++        // Native output workers consume the scene through GPU semaphores.
++        // A queue-wide finish here would serialize every frame.
+         // Readback results live in this job. Wait on the render worker only
+         // for screenshot requests and the existing offscreen QA path.
+         if (!m_nativeOutput || reply->portal) {
+             const auto finishStart = monotonicNs();
++            std::lock_guard lock(DisplayGpu::queueLock(0));
+             const auto result = m_rhi->finish();
+             reply->finishNs = monotonicNs() - finishStart;
+             if (result != QRhi::FrameOpSuccess)
+                 reply->error = QStringLiteral("Vulkan GPU completion failed");
+         }
+         if (reply->error.isEmpty()) {
+-            reply->layout = VkImageLayout(m_texture->nativeTexture().layout);
+-            const auto format = m_texture->format() == QRhiTexture::BGRA8 ? QImage::Format_ARGB32 : QImage::Format_RGBA8888;
++            if (reply->job) reply->job->scene = rendered->nativeTexture();
++            else reply->layout = VkImageLayout(rendered->nativeTexture().layout);
++            const auto format = rendered->format() == QRhiTexture::BGRA8 ? QImage::Format_ARGB32 : QImage::Format_RGBA8888;
+             if (reply->capture)
+                 reply->image = ReadbackImage::take(std::move(readback.data), readback.pixelSize, format);
+             if (reply->portal) {
+@@ -1049,7 +1077,18 @@
+ void CompositorVulkanRenderer::completeFrame(const std::shared_ptr<FrameReply> &reply)
+ {
+     if (m_shutdown) return;
+-    if (reply->generation != m_frameGeneration) {
++    if (reply->dispatched) {
++        // A different head may already be syncing the next scene. Never touch
++        // its acquired frame, recording index or the scene-thread busy flag.
++        if (reply->head >= int(m_outputs.heads.size())) return;
++        auto &head = m_outputs.heads[reply->head];
++        if (head.renderingToken != reply->job->frame.token) return;
++        head.renderingToken = 0;
++        const bool stale = reply->generation != m_frameGeneration;
++        if (!submitOutput(reply, stale)) return;
++        if (stale) { requestFrame(); return; }
++        reply->outputColorApplied = !reply->job->lut.isEmpty();
++    } else if (reply->generation != m_frameGeneration) {
+         m_rendering = false;
+         if (m_captureSecurityRevoked && !m_stopped && !reply->error.isEmpty()) {
+             fail(reply->error);
+@@ -1061,7 +1100,22 @@
+         if (!m_stopped && m_dirty) requestFrame();
+         return;
+     }
+-    m_rendering = false;
++    if (!reply->dispatched) m_rendering = false;
++    if (reply->job && !reply->dispatched && reply->error.isEmpty()) {
++        auto &head = m_outputs.heads[reply->head];
++        head.renderingToken = reply->job->frame.token;
++        m_haveAcquiredFrame = false;
++        reply->dispatched = true;
++        // Post before requesting the next scene. Drain on pause is also
++        // queued here, so the worker is alive until this handoff completes.
++        QMetaObject::invokeMethod(m_renderWorker, [this, reply] {
++            m_parallel->workers[reply->head]->submit(reply->job, [this, reply] {
++                QMetaObject::invokeMethod(this, [this, reply] { completeFrame(reply); }, Qt::QueuedConnection);
++            });
++        }, Qt::QueuedConnection);
++        requestFrame();
++        return;
++    }
+     m_recordCommands.add(reply->recordNs); m_endFrame.add(reply->endNs);
+     if (!m_nativeOutput) m_gpuFinish.add(reply->finishNs);
+     if (!reply->error.isEmpty()) { fail(reply->error); return; }
+@@ -1092,7 +1146,7 @@
+         }
+         if (reply->inputNs) {
+             if (!m_nativeOutput) m_inputToCompletion.add(now - reply->inputNs);
+-            if (m_nativeOutput) m_pendingInputNs = reply->inputNs;
++            if (m_nativeOutput && !reply->job) m_pendingInputNs = reply->inputNs;
+         }
+     }
+     ++m_submittedFrames;
+@@ -1101,14 +1155,14 @@
+     // the QRhi submission; queue acceptance alone is not completion.
+     if (!m_nativeOutput) ++m_completedFrames;
+     if (reply->head < 0 && m_output) m_output->updateStarted();
+-    if (m_nativeOutput) {
++    if (reply->job) {
++        m_outputs.heads[reply->head].deadline.observeWork(monotonicNs() - reply->workStart);
++    } else if (m_nativeOutput) {
+         m_acquiredFrame.render_layout = reply->layout;
+         QString error;
+         m_pendingNativeLatch = reply->latchedAt;
+         if (!submitNativeFrame(&error)) { fail(error); return; }
+-        if (reply->head >= 0)
+-            m_outputs.heads[reply->head].deadline.observeWork(monotonicNs() - reply->workStart);
+-        else m_deadline.observeWork(monotonicNs() - reply->workStart);
++        m_deadline.observeWork(monotonicNs() - reply->workStart);
+     } else {
+         if (reply->capture && captureAccessAllowed()) {
+             // QA capture only; normal frame rendering never encodes a PNG.
+@@ -1171,6 +1225,41 @@
+     return true;
+ }
+ 
++bool CompositorVulkanRenderer::submitOutput(const std::shared_ptr<FrameReply> &reply, bool discard)
++{
++    auto &job = *reply->job;
++    auto &head = m_outputs.heads[reply->head];
++    if (!job.error.isEmpty()) { fail(job.error); return false; }
++    job.frame.render_layout = job.layout;
++    const auto start = monotonicNs();
++    char error[256]{};
++    bool accepted;
++    {
++        std::lock_guard lock(DisplayGpu::queueLock(head.queueIndex));
++        accepted = m_outputContract->present_frame(m_outputContract->platform, &job.frame,
++                                                    VK_NULL_HANDLE, error, sizeof(error));
++    }
++    if (!accepted) { fail(errorFrom("output submission failed", error)); return false; }
++    if (discard) {
++        if (!canDropUnqueuedFrame(m_outputContract) ||
++            !m_outputContract->drop_unqueued_frame(m_outputContract->platform, job.frame.token, job.frame.generation)) {
++            fail(QStringLiteral("Unable to retire hidden output frame"));
++            return false;
++        }
++        head.dirty = true;
++        return true;
++    }
++    head.token = job.frame.token;
++    head.generation = job.frame.generation;
++    head.submitNs = start;
++    head.inputNs = reply->inputNs;
++    head.latch = reply->latchedAt;
++    ++head.submitted;
++    ++m_nativePresentCount;
++    m_nativeSubmit.add(monotonicNs() - start);
++    return true;
++}
++
+ bool CompositorVulkanRenderer::submitNativeFrame(QString *errorString)
+ {
+     if (!m_active || m_paused || m_stopped || m_shutdown || m_fatal
+@@ -1192,19 +1281,9 @@
+     }
+     // Queue acceptance transfers storage ownership, but is not presentation.
+     // ABI5 guarantees completion is delivered only after present_frame returns.
+-    if (m_recordingHead >= 0) {
+-        auto &h = m_outputs.heads[m_recordingHead];
+-        h.token = m_acquiredFrame.token;
+-        h.generation = m_acquiredFrame.generation;
+-        h.submitNs = submitStart;
+-        h.inputNs = std::exchange(m_pendingInputNs, 0);
+-        h.latch = std::exchange(m_pendingNativeLatch, 0);
+-        ++h.submitted;
+-    } else {
+-        m_pendingNativeToken = m_acquiredFrame.token;
+-        m_pendingNativeGeneration = m_acquiredFrame.generation;
+-        m_pendingSubmitNs = submitStart;
+-    }
++    m_pendingNativeToken = m_acquiredFrame.token;
++    m_pendingNativeGeneration = m_acquiredFrame.generation;
++    m_pendingSubmitNs = submitStart;
+     m_nativeSubmit.add(monotonicNs() - submitStart);
+     ++m_nativePresentCount;
+     m_outputFrameAvailable = false;
+@@ -1267,10 +1346,13 @@
+     for (const auto &h : m_outputs.heads) {
+         heads.append(QJsonObject{{"name",h.name}, {"pixelWidth",h.pixels.width()}, {"pixelHeight",h.pixels.height()},
+             {"presented",qint64(h.presented)}, {"submitted",qint64(h.submitted)}, {"pending",bool(h.token)},
++            {"queueIndex",int(h.queueIndex)}, {"rendering",bool(h.renderingToken)},
+             {"deadlineEnabled",m_deadlinePacing && !h.vrr}, {"vrrEnabled",h.vrr},
+             {"intervalNs",qint64(h.deadline.intervalNs())}, {"workNs",qint64(h.deadline.budgetNs())}});
+     }
+     object["render_outputs"] = heads;
++    object["graphics_queue_count"] = m_outputDevice ? int(m_outputDevice->count) : 0;
++    object["output_render_threads"] = m_parallel ? int(m_parallel->workers.size()) : 0;
+     object[QStringLiteral("actual_frame_available_callbacks")] = m_actualFrameCallbackCount;
+     object[QStringLiteral("qa_readback_count")] = m_readbackCount;
+     object["output_target_cache"] = QJsonObject{{"hits",qint64(m_reportedTargetCacheHits)},
+@@ -1418,7 +1500,7 @@
+     m_stopped = true;
+     m_captureCanvas = {};
+     for (auto &h : m_outputs.heads) {
+-        h.token = h.generation = 0;
++        h.renderingToken = h.token = h.generation = 0;
+         h.latch = 0;
+         h.blocked = false;
+         h.deadline.reset();
+@@ -1556,7 +1638,7 @@
+         if (!guarded) return;
+         self->onRenderThread([self] {
+             self->closeRenderFrame();
+-        if (self->m_rhi) self->m_rhi->finish();
++            self->drainOutputs();
+             self->destroyTarget(); self->destroyDepthStencil();
+         });
+         self->onRenderThread([] {});
+@@ -1639,7 +1721,7 @@
+     self->stop();
+     self->onRenderThread([self] {
+         self->closeRenderFrame();
+-        if (self->m_rhi) self->m_rhi->finish();
++        self->drainOutputs();
+         self->destroyTarget(); self->destroyDepthStencil();
+     });
+     self->onRenderThread([] {});
+@@ -1690,7 +1772,7 @@
+     stop();
+     onRenderThread([this] {
+         closeRenderFrame();
+-        if (m_rhi) m_rhi->finish();
++        drainOutputs();
+         destroyTarget(); destroyDepthStencil();
+     });
+     onRenderThread([] {});
+@@ -1718,6 +1800,11 @@
+     m_gpuClients.reset();
+     delete m_window; m_window = nullptr;
+     delete m_renderControl; m_renderControl = nullptr;
++    m_parallel.reset();
++    if (m_outputDevice && m_outputDevice->device && m_vulkan) {
++        m_vulkan->resetDeviceFunctions(m_outputDevice->device);
++        m_outputDevice->destroy();
++    }
+     delete m_vulkan; m_vulkan = nullptr;
+     m_rhi = nullptr;
+     m_outputContract = nullptr;

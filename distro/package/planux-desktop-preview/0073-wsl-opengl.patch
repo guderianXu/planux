@@ -1,0 +1,151 @@
+Subject: [PATCH] Use Qt Quick OpenGL on the nested WSLg desktop
+
+--- a/linux-desktop/compositor/main.cpp
++++ b/linux-desktop/compositor/main.cpp
+@@ -17,7 +17,10 @@
+     // software adaptation exported for the Shell; the compositor's Vulkan
+     // scene must not inherit that adaptation.
+     const QString renderMode = qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE", QStringLiteral("software-raster"));
+-    if (renderMode != QStringLiteral("software-raster") && renderMode != QStringLiteral("vulkan")
++    const bool wslOpenGL = renderMode == QStringLiteral("wsl-opengl")
++            && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")
++            && qEnvironmentVariable("QT_QPA_PLATFORM") == QStringLiteral("wayland");
++    if (!wslOpenGL && renderMode != QStringLiteral("software-raster") && renderMode != QStringLiteral("vulkan")
+         && renderMode != QStringLiteral("vulkan-offscreen")) {
+         std::fprintf(stderr, "invalid MACOS_DESKTOP_RENDER_MODE: %s\\n", qPrintable(renderMode));
+         return 2;
+@@ -28,6 +31,10 @@
+         QQuickWindow::setGraphicsApi(QSGRendererInterface::Vulkan);
+     } else if (qEnvironmentVariable("QT_QPA_PLATFORM") != QStringLiteral("macoslinux-drm")) {
+         QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts, true);
++        if (wslOpenGL) {
++            qunsetenv("QT_QUICK_BACKEND");
++            QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
++        }
+     }
+     QGuiApplication application(argc, argv);
+     PlanuxFrame::configureTypography();
+--- a/linux-desktop/compositor/compositor_application.cpp
++++ b/linux-desktop/compositor/compositor_application.cpp
+@@ -352,9 +352,12 @@
+     parser.process(arguments);
+ 
+     const QString renderMode = qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE", QStringLiteral("software-raster"));
+-    if (renderMode != QStringLiteral("software-raster") && renderMode != QStringLiteral("vulkan")
++    const bool wslOpenGL = renderMode == QStringLiteral("wsl-opengl")
++            && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")
++            && qEnvironmentVariable("QT_QPA_PLATFORM") == QStringLiteral("wayland");
++    if (!wslOpenGL && renderMode != QStringLiteral("software-raster") && renderMode != QStringLiteral("vulkan")
+         && renderMode != QStringLiteral("vulkan-offscreen")) {
+-        qCritical() << "MACOS_DESKTOP_RENDER_MODE must be software-raster, vulkan, or vulkan-offscreen";
++        qCritical() << "invalid MACOS_DESKTOP_RENDER_MODE for this desktop session";
+         return 2;
+     }
+     if (renderMode == QStringLiteral("vulkan-offscreen") && parser.isSet(QStringLiteral("vulkan-qa-dir")))
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -88,10 +88,16 @@
+     SessionEvents::ShellWaylandFailure::install();
+ #endif
+     const QString shellRenderMode = qEnvironmentVariable("MACOS_SHELL_RENDER_MODE");
+-    if (!shellRenderMode.isEmpty() && shellRenderMode != QStringLiteral("software") && shellRenderMode != QStringLiteral("vulkan")) {
++    const bool wslOpenGL = shellRenderMode == QStringLiteral("wsl-opengl")
++            && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")
++            && qEnvironmentVariable("QT_QPA_PLATFORM") == QStringLiteral("wayland");
++    if (!wslOpenGL && !shellRenderMode.isEmpty() && shellRenderMode != QStringLiteral("software") && shellRenderMode != QStringLiteral("vulkan")) {
+         qCritical("invalid MACOS_SHELL_RENDER_MODE"); return 2;
+     }
+-    if (shellRenderMode == QStringLiteral("vulkan")) {
++    if (wslOpenGL) {
++        qunsetenv("QT_QUICK_BACKEND");
++        QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
++    } else if (shellRenderMode == QStringLiteral("vulkan")) {
+         qunsetenv("QT_QUICK_BACKEND");
+         QQuickWindow::setGraphicsApi(QSGRendererInterface::Vulkan);
+         if (!qEnvironmentVariableIsSet("QSG_RENDER_LOOP"))
+--- a/linux-desktop/src/shell_render_runtime.cpp
++++ b/linux-desktop/src/shell_render_runtime.cpp
+@@ -11,6 +11,8 @@
+ #include "async_transient_json_writer.h"
+ #include <QGuiApplication>
+ #include <QQuickWindow>
++#include <QOpenGLContext>
++#include <QOpenGLFunctions>
+ #include <QQuickGraphicsDevice>
+ #include <QQuickGraphicsConfiguration>
+ #include <QSGRendererInterface>
+@@ -39,7 +41,9 @@
+ struct ShellRenderRuntime::Private
+ {
+     AsyncTransientJsonWriter telemetryWriter;
++    // Vulkan owns explicit devices. WSLg uses the current EGL context.
+     bool gpu = qEnvironmentVariable("MACOS_SHELL_RENDER_MODE") == QStringLiteral("vulkan");
++    const bool wslOpenGL = qEnvironmentVariable("MACOS_SHELL_RENDER_MODE") == QStringLiteral("wsl-opengl");
+     QString readyFile = qEnvironmentVariable("PLANUX_SHELL_READY");
+     QString path = qEnvironmentVariable("MACOS_SHELL_RENDER_TELEMETRY_JSON");
+     QString expected = qEnvironmentVariable("MACOS_SHELL_VULKAN_DEVICE_UUID").toLower();
+@@ -79,7 +83,7 @@
+     qGuiApp->removeEventFilter(this);
+     flush(true);
+ }
+-bool ShellRenderRuntime::gpuEnabled() const { return d->gpu; }
++bool ShellRenderRuntime::gpuEnabled() const { return d->gpu || d->wslOpenGL; }
+ bool ShellRenderRuntime::initialize(QString *error)
+ {
+     if (d->gpu)
+@@ -212,6 +216,13 @@
+                 if (physical && *physical)
+                     actualUuid = uuid(*physical);
+             }
++            QString glRenderer;
++            if (d->wslOpenGL && api == QSGRendererInterface::OpenGL) {
++                if (auto *context = QOpenGLContext::currentContext()) {
++                    const auto *name = context->functions()->glGetString(GL_RENDERER);
++                    if (name) glRenderer = QString::fromLatin1(reinterpret_cast<const char *>(name));
++                }
++            }
+             bool failed = false;
+             {
+                 QMutexLocker lock(&d->mutex);
+@@ -220,8 +231,16 @@
+                 auto &row = entry.value();
+                 row.api = api == QSGRendererInterface::Vulkan ? QStringLiteral("Vulkan/QRhi")
+                                                               : QString::number(int(api));
++                if (d->wslOpenGL && api == QSGRendererInterface::OpenGL) {
++                    row.api = QStringLiteral("OpenGL/QRhi");
++                    if (!glRenderer.isEmpty()) d->deviceName = glRenderer;
++                }
+                 row.uuid = actualUuid;
+                 row.renderingOnGuiThread = QThread::currentThread() == qGuiApp->thread();
++                if (d->wslOpenGL && api != QSGRendererInterface::OpenGL) {
++                    d->error = "WSLg expected an OpenGL scene graph";
++                    failed = true;
++                }
+                 if (d->gpu && (api != QSGRendererInterface::Vulkan || actualUuid != d->deviceUuid))
+                 {
+                     d->error = "Shell window failed the actual GPU backend/device identity check";
+@@ -360,7 +379,7 @@
+     d->publishRemovals.stop();
+     QJsonArray windows;
+     QJsonArray entries;
+-    QString error;
++    QString error, deviceName;
+     {
+         QMutexLocker lock(&d->mutex);
+         for (auto it = d->windows.begin(); it != d->windows.end(); ++it)
+@@ -377,12 +396,13 @@
+         }
+         entries = d->entries;
+         error = d->error;
++        deviceName = d->deviceName;
+     }
+     QJsonObject data{{"processPid", qint64(QCoreApplication::applicationPid())},
+                      {"gpuLabelPreparations", qint64(d->gpuPreparations)},
+                      {"cpuLabelWarmupGrabs", qint64(d->cpuWarmupGrabs)},
+-                     {"requestedBackend", d->gpu ? "vulkan" : "existing/software"},
+-                     {"deviceName", d->deviceName},
++                     {"requestedBackend", d->gpu ? "vulkan" : (d->wslOpenGL ? "wsl-opengl" : "existing/software")},
++                     {"deviceName", deviceName},
+                      {"deviceUuid", d->deviceUuid},
+                      {"expectedDeviceUuid", d->expected},
+                      {"error", error},

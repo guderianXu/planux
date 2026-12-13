@@ -1,0 +1,468 @@
+Use the presented desktop still for the lock UI and full-screen menu preview.
+
+--- a/linux-desktop/src/linux_adapters/desktop_settings_controller.cpp
++++ b/linux-desktop/src/linux_adapters/desktop_settings_controller.cpp
+@@ -1277,14 +1277,21 @@
+     QMetaObject::invokeMethod(worker_, "saveCurrentUsage", Qt::QueuedConnection, Q_ARG(quint64, generation));
+ }
+ 
+-bool DesktopSettingsController::lockDesktop() {
++static QStringList lockWallpaperArguments(const QUrl &source) {
++    if (!source.isLocalFile() || !source.host().isEmpty()) return {};
++    return {QStringLiteral("--wallpaper"), source.toLocalFile()};
++}
++
++bool DesktopSettingsController::lockDesktop(const QUrl &wallpaper) {
+     return standalone_ && planuxLockSupported()
+-        && QProcess::startDetached(QStringLiteral("/usr/bin/lock-session"), {});
++        && QProcess::startDetached(QStringLiteral("/usr/bin/lock-session"), lockWallpaperArguments(wallpaper));
+ }
+ 
+-bool DesktopSettingsController::previewLockScreen() {
++bool DesktopSettingsController::previewLockScreen(const QUrl &wallpaper) {
++    auto args = lockWallpaperArguments(wallpaper);
++    args.append(QStringLiteral("--fullscreen"));
+     return standalone_ && planuxMenuEnabled() && !planuxLockSupported()
+-        && QProcess::startDetached(QStringLiteral("/usr/bin/lock-preview"), {});
++        && QProcess::startDetached(QStringLiteral("/usr/bin/lock-preview"), args);
+ }
+ 
+ QVariantMap DesktopSettingsController::requestSystemAction(QString action, bool confirmed) {
+--- a/linux-desktop/src/linux_adapters/desktop_settings_controller.h
++++ b/linux-desktop/src/linux_adapters/desktop_settings_controller.h
+@@ -8,6 +8,7 @@
+ #include <QSet>
+ #include <QThread>
+ #include <QTimer>
++#include <QUrl>
+ #include <QVariantMap>
+ #include <memory>
+ 
+@@ -120,11 +121,10 @@
+     Q_INVOKABLE void reportWallpaperLoadFailure(QString failedSource,
+                                                 QString fallbackSource,
+                                                 quint64 revision);
+-    /** Launch the Planux lock in the caller's graphical session. True means
+-     * the launcher started. Presentation and authentication belong to Sway. */
+-    Q_INVOKABLE bool lockDesktop();
++    /** Only the launcher is started here. The compositor owns the lock. */
++    Q_INVOKABLE bool lockDesktop(const QUrl &wallpaper = {});
+     /** Open an ordinary demo window without requesting a session lock. */
+-    Q_INVOKABLE bool previewLockScreen();
++    Q_INVOKABLE bool previewLockScreen(const QUrl &wallpaper = {});
+     Q_INVOKABLE QVariantMap requestSystemAction(QString action, bool confirmed);
+     void setStandaloneSession(bool enabled);
+     /** Owner-thread admission for scalar foreground/input metadata. One worker
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -97,7 +97,10 @@
+         if (action === "settings") { settings.showFixture("settings"); root.enterBuiltin("系统设置"); return }
+         if (action === "lock" || action === "lockPreview") {
+             const preview = action === "lockPreview"
+-            const started = preview ? desktopSettings.previewLockScreen() : desktopSettings.lockDesktop()
++            // Use the last presented still, including the current appearance's video poster.
++            const wallpaper = desktopSurface.wallpaperPresentation.source
++            const started = preview ? desktopSettings.previewLockScreen(wallpaper)
++                                    : desktopSettings.lockDesktop(wallpaper)
+             if (!started)
+                 applicationModel.reportWindowActionFailure(preview ? "无法打开锁屏预览" : "无法启动锁屏")
+             return
+@@ -667,6 +670,11 @@
+         }
+     }
+ 
++    // The lock preview has its own exit control and fills the whole desktop.
++    readonly property bool previewCoversMenu: foregroundNativeWindow.appId === "macos-desktop-lock-preview"
++        && foregroundNativeWindow.fullscreen === true
++    onPreviewCoversMenuChanged: stableWorkAreaTimer.restart()
++
+     function publishStableWorkArea() {
+         if (!waylandMode || !shellController || !desktopSurface || !desktopSurface.topBarItem || !desktopSurface.dockItem) return
+         var topBar = desktopSurface.topBarItem
+@@ -690,7 +698,7 @@
+         width = Math.max(1, Math.min(root.width, width)); height = Math.max(1, Math.min(root.height, height))
+         // The fullscreen band survives hidden menu content and Shell refresh.
+         // Autohide selects chrome visibility, never the client's render area.
+-        var fullscreenMenuTopInset = Math.max(0, Math.round(topBar.nominalHeight))
++        var fullscreenMenuTopInset = root.previewCoversMenu ? 0 : Math.max(0, Math.round(topBar.nominalHeight))
+         var next = {x:x, y:y, width:width, height:height, fullscreenMenuTopInset:fullscreenMenuTopInset}
+         var previous = root.lastPublishedWorkArea || ({})
+         if (previous.x === next.x && previous.y === next.y && previous.width === next.width && previous.height === next.height
+--- a/linux-desktop/lock-preview/main.cpp
++++ b/linux-desktop/lock-preview/main.cpp
+@@ -39,17 +39,20 @@
+         QObject::tr("Set the preview account label"), QStringLiteral("name"));
+     const QCommandLineOption lock(QStringLiteral("session-lock"),
+         QObject::tr("Lock the Wayland session"));
+-    options.addOptions({wallpaper, account, lock});
++    const QCommandLineOption fullscreen(QStringLiteral("fullscreen"),
++        QObject::tr("Show the preview full screen"));
++    options.addOptions({wallpaper, account, lock, fullscreen});
+     options.process(app);
+ 
+     QVariantMap properties;
+     if (options.isSet(wallpaper)) {
+         const QFileInfo image(options.value(wallpaper));
+-        if (!image.isFile() || !image.isReadable()) {
++        if (image.isFile() && image.isReadable()) {
++            properties.insert(QStringLiteral("wallpaperSource"), QUrl::fromLocalFile(image.absoluteFilePath()));
++        } else if (!sessionLock && !options.isSet(fullscreen)) {
+             qWarning("preview wallpaper path is not a readable file");
+             return 1;
+-        }
+-        properties.insert(QStringLiteral("wallpaperSource"), QUrl::fromLocalFile(image.absoluteFilePath()));
++        } // A missing background must never prevent locking.
+     }
+     QString accountName = sessionLock ? QString() : options.value(account).trimmed();
+     if (accountName.isEmpty()) {
+@@ -107,6 +110,9 @@
+         return 1;
+     view.setMinimumSize(QSize(320, 320));
+     view.resize(1024, 640);
+-    view.show();
++    if (options.isSet(fullscreen))
++        view.showFullScreen();
++    else
++        view.show();
+     return app.exec();
+ }
+--- a/linux-desktop/lock-preview/LockPreview.qml
++++ b/linux-desktop/lock-preview/LockPreview.qml
+@@ -12,6 +12,9 @@
+     property date displayedTime: new Date()
+     property bool showingPassword: false
+     property bool failed: false
++    readonly property int logoUnit: Math.round(Math.max(16, Math.min(30, height / 30)))
++    readonly property bool compact: height < 490
++    readonly property string uiFamily: "Inter"
+ 
+     function revealPassword() {
+         showingPassword = true
+@@ -48,6 +51,9 @@
+         if (event.key === Qt.Key_Escape && root.showingPassword) {
+             root.dismissPassword()
+             event.accepted = true
++        } else if (event.key === Qt.Key_Escape && !root.secureMode) {
++            root.Window.window.close()
++            event.accepted = true
+         } else if (!root.showingPassword && event.text.length > 0
+                    && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+             root.revealPassword()
+@@ -65,49 +71,28 @@
+     Rectangle {
+         anchors.fill: parent
+         gradient: Gradient {
+-            GradientStop { position: 0; color: "#468475" }
+-            GradientStop { position: 0.48; color: "#244f52" }
+-            GradientStop { position: 1; color: "#101d28" }
+-        }
+-        Rectangle {
+-            x: -parent.width * 0.26
+-            y: parent.height * 0.44
+-            width: parent.width * 1.55
+-            height: parent.height
+-            radius: width * 0.4
+-            rotation: -14
+-            gradient: Gradient {
+-                GradientStop { position: 0; color: "#367f70" }
+-                GradientStop { position: 0.78; color: "#183542" }
+-            }
+-        }
+-        Rectangle {
+-            x: -parent.width * 0.23
+-            y: parent.height * 0.59
+-            width: parent.width * 1.48
+-            height: parent.height * 0.92
+-            radius: width * 0.45
+-            rotation: 13
+-            gradient: Gradient {
+-                GradientStop { position: 0; color: "#25544f" }
+-                GradientStop { position: 0.73; color: "#0e222b" }
+-            }
++            GradientStop { position: 0; color: "#35496d" }
++            GradientStop { position: 0.48; color: "#956e83" }
++            GradientStop { position: 1; color: "#132640" }
+         }
+     }
+     Image {
++        objectName: "lockWallpaper"
+         anchors.fill: parent
+         source: root.wallpaperSource
+         asynchronous: true
+         fillMode: Image.PreserveAspectCrop
+-        sourceSize: Qt.size(2560, 1600)
++        sourceSize: Qt.size(3840, 2160)
+         visible: status === Image.Ready
+     }
+     Rectangle {
+         anchors.fill: parent
+         gradient: Gradient {
+-            GradientStop { position: 0; color: "#520c1821" }
+-            GradientStop { position: 0.46; color: "#0e101a22" }
+-            GradientStop { position: 1; color: "#a00c1821" }
++            GradientStop { position: 0; color: "#66071326" }
++            GradientStop { position: 0.23; color: "#55071326" }
++            GradientStop { position: 0.50; color: "#10071326" }
++            GradientStop { position: 0.72; color: "#39061121" }
++            GradientStop { position: 1; color: "#a3050c19" }
+         }
+     }
+     MouseArea {
+@@ -116,98 +101,148 @@
+         onClicked: if (!root.showingPassword) root.revealPassword()
+     }
+ 
+-    Rectangle {
++    Button {
++        id: closePreview
++        objectName: "closeLockPreview"
+         visible: !root.secureMode
+         anchors.top: parent.top
+         anchors.right: parent.right
+-        anchors.margins: 14
+-        width: status.implicitWidth + 16
+-        height: status.implicitHeight + 8
+-        radius: 7
+-        color: "#d9142e36"
+-        Text {
+-            id: status
+-            anchors.centerIn: parent
+-            text: "EN · 74%"
+-            color: "#edf8f4"
+-            font.pixelSize: 12
+-            Accessible.name: qsTr("示例状态，键盘布局英语，电量百分之七十四")
++        anchors.margins: 18
++        width: implicitContentWidth + 28
++        height: 30
++        text: qsTr("退出预览")
++        contentItem: Text {
++            text: closePreview.text
++            color: "white"
++            font.pixelSize: 13
++            font.weight: Font.Medium
++            horizontalAlignment: Text.AlignHCenter
++            verticalAlignment: Text.AlignVCenter
++        }
++        background: Rectangle {
++            radius: height / 2
++            color: closePreview.down ? "#8036465e" : closePreview.hovered ? "#66526477" : "#40111a29"
++            border.color: closePreview.visualFocus ? "white" : "#45ffffff"
+         }
++        onClicked: root.Window.window.close()
+     }
+ 
+     Column {
+         objectName: "lockClock"
+         anchors.horizontalCenter: parent.horizontalCenter
+-        y: Math.round(parent.height * 0.09) + 7
+-        spacing: 3
++        y: Math.round(root.height * (root.compact ? 0.14 : 0.105))
++        spacing: Math.round(-clockText.font.pixelSize * 0.075)
+         Text {
+             anchors.horizontalCenter: parent.horizontalCenter
+-            text: root.displayedTime.toLocaleDateString(Qt.locale(qsTr("zh_CN")), qsTr("M月d日 dddd"))
+-            font.pixelSize: Math.round(Math.max(15, Math.min(24, root.height * 0.028)))
+-            font.weight: Font.DemiBold
+-            color: "#ecf8f3"
+-            style: Text.Outline
+-            styleColor: "#4021383d"
++            text: root.displayedTime.toLocaleDateString(Qt.locale("zh_CN"), "M月d日  dddd")
++            font.pixelSize: Math.round(Math.max(15, Math.min(30, root.height * 0.031)))
++            font.weight: Font.Medium
++            color: "#f0ffffff"
+         }
+         Text {
++            id: clockText
++            objectName: "lockTime"
+             anchors.horizontalCenter: parent.horizontalCenter
+-            text: Qt.formatTime(root.displayedTime, Qt.locale().timeFormat(Locale.ShortFormat))
+-            font.pixelSize: Math.round(Math.max(40, Math.min(112, root.height * 0.14, root.width * 0.18)))
+-            font.weight: Font.DemiBold
+-            color: "#f4fff9"
+-            style: Text.Outline
+-            styleColor: "#4021383d"
++            text: Qt.formatTime(root.displayedTime, "HH:mm")
++            font.family: root.uiFamily
++            font.pixelSize: clockSize
++            readonly property int clockSize: Math.round(Math.max(44, Math.min(168, root.height * 0.157, root.width * 0.235)))
++            font.weight: Font.Medium
++            font.letterSpacing: -clockSize * 0.023
++            color: "#faffffff"
+         }
+     }
+ 
+     Column {
+         anchors.horizontalCenter: parent.horizontalCenter
+         anchors.bottom: parent.bottom
+-        anchors.bottomMargin: Math.round(Math.max(12, Math.min(33, root.height * 0.05)))
+-        spacing: 8
++        anchors.bottomMargin: root.compact ? 6 : Math.round(Math.min(74, root.height * 0.055))
++        spacing: root.compact ? 4 : 10
+         AbstractButton {
+             id: account
+             objectName: "lockAccount"
+             anchors.horizontalCenter: parent.horizontalCenter
+-            width: Math.min(root.width - 32, Math.max(110, accountLabel.implicitWidth + 20))
+-            height: accountLabel.implicitHeight + 8
++            width: Math.min(root.width - 32, Math.max(120, moonveil.width, accountLabel.implicitWidth + 20))
++            height: accountContents.implicitHeight
+             text: root.accountName
+             Accessible.name: qsTr("为 %1 显示密码框").arg(root.accountName)
+             onClicked: root.revealPassword()
+-            contentItem: Text {
+-                id: accountLabel
+-                text: account.text
+-                elide: Text.ElideRight
+-                horizontalAlignment: Text.AlignHCenter
+-                verticalAlignment: Text.AlignVCenter
+-                font.pixelSize: 16
+-                font.weight: Font.DemiBold
+-                font.underline: account.activeFocus
+-                color: "#f2fcf8"
+-                style: Text.Outline
+-                styleColor: "#6021383d"
++            contentItem: Column {
++                id: accountContents
++                spacing: root.compact ? 3 : 8
++                Item {
++                    id: moonveil
++                    objectName: "lockMoonveil"
++                    anchors.horizontalCenter: parent.horizontalCenter
++                    width: root.logoUnit * 5
++                    height: root.logoUnit * 3
++                    clip: true
++                    // The software renderer can play the SVG's masks and motion
++                    // from a transparent 12 x 10 atlas sampled at 25 fps.
++                    property real playhead: 0
++                    readonly property int frame: root.reduceMotion ? 75 : Math.min(119, Math.floor(playhead))
++                    NumberAnimation on playhead {
++                        running: moonveil.visible && !root.reduceMotion && sheet.status === Image.Ready
++                        from: 0
++                        to: 120
++                        duration: 4800
++                        loops: Animation.Infinite
++                    }
++                    Image {
++                        id: sheet
++                        objectName: "lockMoonveilSheet"
++                        source: "Moonveil-Loop.png"
++                        width: moonveil.width * 12
++                        height: moonveil.height * 10
++                        x: -(moonveil.frame % 12) * moonveil.width
++                        y: -Math.floor(moonveil.frame / 12) * moonveil.height
++                        smooth: true
++                    }
++                }
++                Text {
++                    id: accountLabel
++                    width: parent.width
++                    text: account.text
++                    font.underline: account.visualFocus
++                    elide: Text.ElideRight
++                    horizontalAlignment: Text.AlignHCenter
++                    font.pixelSize: root.compact ? 15 : 18
++                    font.weight: Font.DemiBold
++                    color: "white"
++                }
+             }
+         }
+         Item {
+             anchors.horizontalCenter: parent.horizontalCenter
+-            width: 176
+-            height: 57
++            width: Math.min(224, root.width - 40)
++            height: 62
++            Text {
++                anchors.horizontalCenter: parent.horizontalCenter
++                anchors.top: parent.top
++                visible: !root.showingPassword
++                text: root.secureMode ? qsTr("点击或按键解锁") : qsTr("点击或按键查看解锁界面")
++                font.pixelSize: 14
++                color: "#ebffffff"
++            }
+             Rectangle {
+                 id: passwordBox
+                 visible: root.showingPassword
+                 width: parent.width
+-                height: 32
+-                radius: 8
+-                color: "#17313a"
+-                border.color: field.activeFocus ? "#b1e9d4" : "#7da99f"
+-                border.width: field.activeFocus ? 2 : 1
++                height: 36
++                radius: height / 2
++                color: "#60303b4c"
++                border.color: field.activeFocus ? "#bbffffff" : "#60ffffff"
++                border.width: 1
+                 TextInput {
+                     id: field
+                     objectName: "lockPassword"
+                     anchors.fill: parent
+-                    anchors.leftMargin: 9
+-                    anchors.rightMargin: 37
++                    anchors.leftMargin: 16
++                    anchors.rightMargin: 39
+                     verticalAlignment: TextInput.AlignVCenter
++                    color: "white"
++                    font.pixelSize: 15
++                    clip: true
+                     echoMode: TextInput.Password
+                     readOnly: !root.secureMode
+                     maximumLength: 512
+@@ -219,24 +254,25 @@
+                         anchors.verticalCenter: parent.verticalCenter
+                         visible: !field.text.length
+                         text: qsTr("输入密码")
+-                        color: "#d4e8e2"
+-                        font.pixelSize: 13
++                        color: "#deffffff"
++                        font.pixelSize: 14
+                     }
+                 }
+                 Button {
+                     anchors.right: parent.right
+                     anchors.verticalCenter: parent.verticalCenter
+-                    anchors.rightMargin: 2
+-                    width: 32
+-                    height: 28
++                    anchors.rightMargin: 5
++                    width: 26
++                    height: 26
++                    padding: 0
+                     text: "→"
+                     Accessible.name: qsTr("解锁")
+                     font.pixelSize: 17
+-                    palette.buttonText: "#ecfff5"
++                    palette.buttonText: "white"
+                     background: Rectangle {
+-                        color: parent.down ? "#396e67" : "#285550"
+-                        radius: 6
+-                        border.color: parent.activeFocus ? "#e3ffe8" : "transparent"
++                        color: parent.down ? "#60ffffff" : "#28ffffff"
++                        radius: width / 2
++                        border.color: parent.visualFocus ? "white" : "#70ffffff"
+                     }
+                     onClicked: root.submitPassword()
+                 }
+@@ -254,8 +290,8 @@
+                 anchors.top: passwordBox.bottom
+                 anchors.topMargin: 5
+                 visible: root.showingPassword && root.failed
+-                text: qsTr("密码不正确，请重试")
+-                color: "#ffd4c0"
++                text: root.secureMode ? qsTr("密码不正确，请重试") : qsTr("预览模式不验证密码")
++                color: "#fff1e9"
+                 font.pixelSize: 12
+                 Accessible.role: Accessible.AlertMessage
+             }
+--- a/linux-desktop/lock-preview/CMakeLists.txt
++++ b/linux-desktop/lock-preview/CMakeLists.txt
+@@ -1,7 +1,7 @@
+ add_executable(macos-desktop-lock-preview main.cpp)
+ target_link_libraries(macos-desktop-lock-preview PRIVATE Qt6::Quick Qt6::QuickControls2)
+ qt_add_resources(macos-desktop-lock-preview lock_preview_qml
+-    PREFIX "/lock-preview" FILES LockPreview.qml)
++    PREFIX "/lock-preview" FILES LockPreview.qml Moonveil-Loop.png)
+ install(TARGETS macos-desktop-lock-preview RUNTIME DESTINATION bin)
+ 
+ 

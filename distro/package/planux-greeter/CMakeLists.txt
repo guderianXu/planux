@@ -1,8 +1,13 @@
 cmake_minimum_required(VERSION 3.16)
 project(planux-greeter LANGUAGES C CXX)
 
-find_package(Qt6 6.12 REQUIRED COMPONENTS Quick)
+find_package(Qt6 6.12 REQUIRED COMPONENTS Quick Svg)
 find_library(PAM_LIBRARY pam REQUIRED)
+
+add_executable(planux-boot-splash boot-splash.cpp boot-scene.cpp)
+target_link_libraries(planux-boot-splash PRIVATE Qt6::Svg)
+install(TARGETS planux-boot-splash RUNTIME DESTINATION libexec)
+install(FILES boot-mark.svg DESTINATION share/planux)
 
 add_executable(planux-greeter-broker greeter-broker.c)
 target_link_libraries(planux-greeter-broker PRIVATE ${PAM_LIBRARY})

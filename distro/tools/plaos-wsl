@@ -1,0 +1,118 @@
+#!/bin/dash
+set -eu
+umask 077
+export LANG=C.UTF-8
+export TZ="${TZ:-CST-8}"
+export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export SHELL=/bin/dash
+cd "$HOME"
+# Prefer the local WSL user's verified Plaos bundle.
+if [ -z "${MACOS_UI_ASSETS_ROOT:-}" ]; then
+    for assets in "$HOME/.local/share/plaos-wsl/ui-assets" /data/.planux-ui-assets; do
+        if [ -r "$assets/manifest.json" ]; then
+            export MACOS_UI_ASSETS_ROOT="$assets"
+            break
+        fi
+    done
+fi
+case ${WAYLAND_DISPLAY:-wayland-0} in
+    /*) display=$WAYLAND_DISPLAY ;;
+    *) display="${XDG_RUNTIME_DIR:-/mnt/wslg/runtime-dir}/${WAYLAND_DISPLAY:-wayland-0}" ;;
+esac
+tries=0
+while [ ! -S "$display" ] && [ "$tries" -lt 5 ]; do
+    sleep 1
+    tries=$((tries + 1))
+done
+if [ ! -S "$display" ]; then
+    echo "Plaos requires a running WSLg Wayland display." >&2
+    exit 1
+fi
+export WAYLAND_DISPLAY="$display"
+# Use the host pixel density by default. --lowdpi requests logical buffers.
+hidpi=1
+software=0
+info=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --hidpi) hidpi=1 ;;
+        --lowdpi) hidpi=0 ;;
+        --software) software=1 ;;
+        --gpu-info) info=1 ;;
+        *) break ;;
+    esac
+    shift
+done
+if [ "$hidpi" = 1 ]; then
+    unset PLANUX_WSLG_SINGLE_BUFFER_SCALE
+else
+    export PLANUX_WSLG_SINGLE_BUFFER_SCALE=1
+    # A live WSL install may provide the patched client privately.
+    if [ -r /usr/lib/plaos-wsl/libQt6WaylandClient.so.6 ]; then
+        export LD_LIBRARY_PATH="/usr/lib/plaos-wsl${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    fi
+fi
+runtime=$(python3 -c 'import tempfile; print(tempfile.mkdtemp(prefix="plaos-", dir="/tmp"))')
+case "$runtime" in /tmp/plaos-????????) ;; *) exit 1 ;; esac
+export XDG_RUNTIME_DIR="$runtime"
+mkdir "$XDG_RUNTIME_DIR/plaos"
+export QT_QPA_PLATFORM=wayland
+# Nested WSLg sessions use the Windows session lock, not the DRM seat.
+export PLANUX_DESKTOP=plaos-wsl PLANUX_DESKTOP_MENU=1 PLANUX_WINDOW_DECORATIONS=1
+export QT_WAYLAND_DECORATION=planux PLANUX_NO_STATUS_NOTIFIER=1
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=MacOSLinux
+export GSETTINGS_BACKEND=keyfile WEBKIT_DISABLE_DMABUF_RENDERER=1
+unset MACOS_DESKTOP_SESSION_MODE QSG_RHI_BACKEND QT_QUICK_BACKEND
+trap 'rm -rf "$runtime"' EXIT
+gpu=/usr/lib/plaos-wsl/gpu
+gpu_environment() {
+    export LD_LIBRARY_PATH="$gpu:/usr/lib/wsl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export __EGL_VENDOR_LIBRARY_FILENAMES="$gpu/50_mesa.json" GALLIUM_DRIVER=d3d12
+    if [ -n "$adapter" ]; then
+        export MESA_D3D12_DEFAULT_ADAPTER_NAME="$adapter"
+    else
+        unset MESA_D3D12_DEFAULT_ADAPTER_NAME
+    fi
+}
+probe_gpu() {
+    (gpu_environment && exec "$gpu/probe") 2>"$runtime/egl.log"
+}
+renderer=
+if [ "$software" = 0 ] && [ -c /dev/dxg ] && [ -x "$gpu/probe" ]; then
+    adapter=${MESA_D3D12_DEFAULT_ADAPTER_NAME:-}
+    if [ -z "$adapter" ] && [ -r /usr/lib/wsl/lib/libnvwgf2umx.so ]; then
+        adapter=NVIDIA
+    fi
+    if ! renderer=$(probe_gpu); then
+        renderer=
+        if [ -n "$adapter" ]; then
+            adapter=
+            renderer=$(probe_gpu) || renderer=
+        fi
+    fi
+fi
+if [ -n "$renderer" ]; then
+    gpu_environment
+    export MACOS_DESKTOP_RENDER_MODE=wsl-opengl QSG_RHI_BACKEND=opengl QSG_RENDER_LOOP=basic
+else
+    export MACOS_DESKTOP_RENDER_MODE=software-raster QT_QUICK_BACKEND=software
+    if [ "$software" = 0 ]; then
+        echo "Plaos: WSLg GPU unavailable, using software rendering." >&2
+    fi
+fi
+if [ "$info" = 1 ]; then
+    printf '%s\n' "${renderer:-Software rasterizer}"
+    if [ -z "$renderer" ] && [ -f "$runtime/egl.log" ]; then cat "$runtime/egl.log" >&2; fi
+    exit 0
+fi
+log="$runtime/session.log"
+dbus-run-session -- /usr/bin/macos-desktop-compositor \
+    --shell /usr/libexec/planux-plaos-shell \
+    --state-json "$XDG_RUNTIME_DIR/plaos/state.json" \
+    --ime-rime --ime-helper /usr/bin/macos-desktop-ime-engine \
+    --ime-state-json "$XDG_RUNTIME_DIR/plaos/ime-state.json" "$@" 2>"$log" || {
+    result=$?
+    cat "$log" >&2
+    exit "$result"
+}
+rm -f "$log"

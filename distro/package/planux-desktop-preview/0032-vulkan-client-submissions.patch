@@ -1,0 +1,271 @@
+Reuse one command buffer and fence for serialized client image transfers.
+Keep foreign ownership and shader-read barriers separate from scanout.
+Wait for each client transfer before allowing sampling or buffer release.
+
+--- a/linux-desktop/compositor/gpu_dmabuf_server.cpp
++++ b/linux-desktop/compositor/gpu_dmabuf_server.cpp
+@@ -92,6 +92,9 @@
+     VkQueue queue{};
+     uint32_t family = 0;
+     VkCommandPool pool{};
++    // All client transfers run serially on the render thread and wait below.
++    VulkanOwnershipSubmission clientBarrier;
++    std::atomic<quint64> barrierAllocations{0}, barrierReuses{0};
+     QVector<Format> formats;
+     QHash<wl_resource *, std::shared_ptr<Buffer>> buffers;
+     QMutex resourcesMutex;
+@@ -120,69 +123,36 @@
+         Rendering::BlockingDeadline deadline;
+         if (!b.image || b.image->acquired == acquire)
+             return true;
+-        VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+-        alloc.commandPool = pool;
+-        alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+-        alloc.commandBufferCount = 1;
+-        VkCommandBuffer command{};
+-        if (vkAllocateCommandBuffers(device, &alloc, &command) != VK_SUCCESS)
+-        {
+-            *error = "client ownership command allocation failed";
+-            return false;
+-        }
+-        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+-        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+-        bool ok = vkBeginCommandBuffer(command, &begin) == VK_SUCCESS;
+-        if (ok)
+-        {
+-            VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+-            barrier.srcAccessMask = acquire ? 0 : VK_ACCESS_SHADER_READ_BIT;
+-            barrier.dstAccessMask = acquire ? VK_ACCESS_SHADER_READ_BIT : 0;
+-            barrier.oldLayout = acquire ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+-            barrier.newLayout = acquire ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+-            barrier.srcQueueFamilyIndex = acquire ? VK_QUEUE_FAMILY_FOREIGN_EXT : family;
+-            barrier.dstQueueFamilyIndex = acquire ? family : VK_QUEUE_FAMILY_FOREIGN_EXT;
+-            barrier.image = b.image->image;
+-            barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+-            vkCmdPipelineBarrier(
+-                command, acquire ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+-                acquire ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0,
+-                nullptr, 0, nullptr, 1, &barrier);
+-            ok = vkEndCommandBuffer(command) == VK_SUCCESS;
+-        }
+-        if (ok)
+-        {
+-            VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+-            submit.commandBufferCount = 1;
+-            submit.pCommandBuffers = &command;
+-            const auto beginWait=ownershipWait.nowNs();
+-            VkFence fence{};
+-            VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+-            ok=vkCreateFence(device,&fenceInfo,nullptr,&fence)==VK_SUCCESS;
+-            if(ok)ok=vkQueueSubmit(queue,1,&submit,fence)==VK_SUCCESS;
+-            // A client image crosses a foreign queue-family boundary here.
+-            // Complete both directions before QRhi samples it or the client
+-            // may reuse it. The Steam-triggered device loss occurred with
+-            // asynchronous acquires enabled; whether that caused it remains
+-            // unverified. Wait for this transition's fence rather than draining
+-            // unrelated later queue work. Never free a timed-out command: its
+-            // completion/ownership is unknown. The independent deadline also
+-            // covers driver entry points that fail to honor Vulkan timeouts.
+-            if(ok) {
+-                const auto result=vkWaitForFences(device,1,&fence,VK_TRUE,5'000'000'000ULL);
+-                if(result==VK_TIMEOUT)Rendering::stalledDriver();
+-                ok=result==VK_SUCCESS;
+-            }
+-            if(fence)vkDestroyFence(device,fence,nullptr);
+-            { QMutexLocker lock(&timingMutex); ownershipWait.add(ownershipWait.nowNs()-beginWait); }
+-        }
+-        vkFreeCommandBuffers(device, pool, 1, &command);
+-        if (!ok)
+-        {
+-            *error = "client external image ownership transition failed";
++        const bool reuse = clientBarrier.command != VK_NULL_HANDLE;
++        if (!beginVulkanClientOwnershipBarrier(device, queue, pool, family, b.image->image,
++                                               acquire, &clientBarrier, error))
++        {
+             ++failures;
+             return false;
+         }
++        if (reuse)
++            ++barrierReuses;
++        else
++            ++barrierAllocations;
++        // Complete both directions before QRhi samples or the producer reuses
++        // the image. A failed wait leaves the submission busy until teardown.
++        const auto beginWait = ownershipWait.nowNs();
++        const auto result = vkWaitForFences(device, 1, &clientBarrier.fence, VK_TRUE, 5'000'000'000ULL);
++        if (result == VK_TIMEOUT)
++            Rendering::stalledDriver();
++        if (ownershipWait.enabled())
++        {
++            const auto elapsed = ownershipWait.nowNs() - beginWait;
++            QMutexLocker lock(&timingMutex);
++            ownershipWait.add(elapsed);
++        }
++        if (result != VK_SUCCESS)
++        {
++            *error = "client external image ownership wait failed";
++            ++failures;
++            return false;
++        }
++        retireVulkanImageOwnershipBarrier(device, pool, &clientBarrier);
+         b.image->acquired = acquire;
+         if (acquire)
+             ++acquires;
+@@ -216,7 +186,11 @@
+             : ProducerFenceReadiness::Failed;
+         const auto elapsed = timer.nsecsElapsed();
+         fenceCheckNs += quint64(elapsed);
+-        { QMutexLocker lock(&timingMutex); producerCheck.add(elapsed); }
++        if (producerCheck.enabled())
++        {
++            QMutexLocker lock(&timingMutex);
++            producerCheck.add(elapsed);
++        }
+         if (result == ProducerFenceReadiness::Pending)
+             ++producerDeferrals;
+         else if (result == ProducerFenceReadiness::Failed)
+@@ -679,7 +653,7 @@
+     }
+     VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+     pool.queueFamilyIndex = s->family;
+-    pool.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
++    pool.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+     if (vkCreateCommandPool(s->device, &pool, nullptr, &s->pool) != VK_SUCCESS)
+     {
+         *error = "client import command pool creation failed";
+@@ -762,6 +736,7 @@
+         b->image.reset();
+     }
+     s->active = false;
++    destroyVulkanImageOwnershipBarrier(s->device, s->pool, &s->clientBarrier);
+     if (s->pool)
+         vkDestroyCommandPool(s->device, s->pool, nullptr);
+     s->pool = VK_NULL_HANDLE;
+@@ -828,6 +803,9 @@
+             {"native_texture_wraps", qint64(s->nativeTextureWraps)},
+             {"acquires", qint64(s->acquires)},
+             {"releases", qint64(s->releases)},
++            {"client_barrier_allocations", qint64(s->barrierAllocations)},
++            {"client_barrier_reuses", qint64(s->barrierReuses)},
++            {"ownership_queue_wait_scope", QStringLiteral("fence_wait_only")},
+             {"failures", qint64(s->failures)},
+             {"producer_fence_check_ns", qint64(s->fenceCheckNs)},
+             {"producer_fence_check_distribution",s->producerCheck.json()},
+--- a/linux-desktop/native-session/vulkan_dmabuf_import.h
++++ b/linux-desktop/native-session/vulkan_dmabuf_import.h
+@@ -57,9 +57,9 @@
+ 
+ /** One queue submission, retained until its fence signals. All calls sharing a
+  * queue/command pool must be externally serialized. begin requires an empty
+- * output submission and never waits for GPU;
++ * or retired submission and never waits for GPU;
+  * poll returns VK_NOT_READY or terminal status. retire requires completion and
+- * makes the command/fence reusable for this output image; destroy requires
++ * makes the command/fence reusable for another transfer; destroy requires
+  * completion or a drained queue and frees both before the pool/device. Callers
+  * prevent KMS handoff until release completion. No image/device ownership. */
+ struct VulkanOwnershipSubmission {
+@@ -69,6 +69,10 @@
+ };
+ bool beginVulkanImageOwnershipBarrier(VkDevice, VkQueue, VkCommandPool, uint32_t,
+     VkImage, VkImageLayout, VkImageLayout, bool, VulkanOwnershipSubmission *, QString *);
++// Sampled DMA-BUF clients use FOREIGN_EXT, not the scanout EXTERNAL family.
++// Wait for completion before sampling/releasing and retiring this submission.
++bool beginVulkanClientOwnershipBarrier(VkDevice, VkQueue, VkCommandPool, uint32_t,
++    VkImage, bool acquire, VulkanOwnershipSubmission *, QString *);
+ VkResult pollVulkanImageOwnershipBarrier(VkDevice, const VulkanOwnershipSubmission &);
+ void retireVulkanImageOwnershipBarrier(VkDevice, VkCommandPool, VulkanOwnershipSubmission *);
+ /** Free a completed or queue-drained ownership submission before destroying
+--- a/linux-desktop/native-session/vulkan_dmabuf_import.cpp
++++ b/linux-desktop/native-session/vulkan_dmabuf_import.cpp
+@@ -260,8 +260,10 @@
+     return true;
+ }
+ 
+-bool beginVulkanImageOwnershipBarrier(
+-    VkDevice device, VkQueue queue, VkCommandPool commandPool,
++enum class OwnershipUse { Scanout, SampledClient };
++
++static bool beginOwnershipBarrier(
++    OwnershipUse use, VkDevice device, VkQueue queue, VkCommandPool commandPool,
+     uint32_t queueFamily, VkImage image, VkImageLayout oldLayout,
+     VkImageLayout newLayout, bool acquireExternal, VulkanOwnershipSubmission *submission, QString *error)
+ {
+@@ -272,8 +274,7 @@
+     VkCommandBuffer commandBuffer = submission->command;
+     VkFence fence = submission->fence;
+     if (commandBuffer) {
+-        // The caller polled the previous fence before retiring this image's
+-        // submission. Reset only after that completion, never at KMS acceptance.
++        // Only a completed submission may be retired and reset.
+         if (vkResetCommandBuffer(commandBuffer, 0) != VK_SUCCESS) {
+             fail(error, QStringLiteral("could not reset Vulkan ownership command buffer"));
+             return false;
+@@ -290,21 +291,26 @@
+         }
+     }
+     VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
++    const bool client = use == OwnershipUse::SampledClient;
++    if (client) beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+     bool ok = vkBeginCommandBuffer(commandBuffer, &beginInfo) == VK_SUCCESS;
+     if (ok) {
++        const auto access = client ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
++        const auto stage = client ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
++        const auto otherFamily = client ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_EXTERNAL;
+         VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+-        barrier.srcAccessMask = acquireExternal ? 0 : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+-        barrier.dstAccessMask = acquireExternal ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : 0;
++        barrier.srcAccessMask = acquireExternal ? 0 : access;
++        barrier.dstAccessMask = acquireExternal ? access : 0;
+         barrier.oldLayout = oldLayout;
+         barrier.newLayout = newLayout;
+-        barrier.srcQueueFamilyIndex = acquireExternal ? VK_QUEUE_FAMILY_EXTERNAL : queueFamily;
+-        barrier.dstQueueFamilyIndex = acquireExternal ? queueFamily : VK_QUEUE_FAMILY_EXTERNAL;
++        barrier.srcQueueFamilyIndex = acquireExternal ? otherFamily : queueFamily;
++        barrier.dstQueueFamilyIndex = acquireExternal ? queueFamily : otherFamily;
+         barrier.image = image;
+         barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+         vkCmdPipelineBarrier(
+             commandBuffer,
+-            acquireExternal ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+-            acquireExternal ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
++            acquireExternal ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : stage,
++            acquireExternal ? stage : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+             0, 0, nullptr, 0, nullptr, 1, &barrier);
+         ok = vkEndCommandBuffer(commandBuffer) == VK_SUCCESS;
+     }
+@@ -317,6 +323,7 @@
+         } else {
+             VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+             ok = vkCreateFence(device, &fenceInfo, nullptr, &fence) == VK_SUCCESS;
++            if (!ok) fence = VK_NULL_HANDLE;
+         }
+         if (ok) ok = vkQueueSubmit(queue, 1, &submit, fence) == VK_SUCCESS;
+     }
+@@ -332,6 +339,26 @@
+         fail(error, QStringLiteral("Vulkan external ownership transition failed"));
+     }
+     return ok;
++}
++
++bool beginVulkanImageOwnershipBarrier(
++    VkDevice device, VkQueue queue, VkCommandPool commandPool,
++    uint32_t queueFamily, VkImage image, VkImageLayout oldLayout,
++    VkImageLayout newLayout, bool acquireExternal, VulkanOwnershipSubmission *submission, QString *error)
++{
++    return beginOwnershipBarrier(OwnershipUse::Scanout, device, queue, commandPool, queueFamily,
++                                 image, oldLayout, newLayout, acquireExternal, submission, error);
++}
++
++bool beginVulkanClientOwnershipBarrier(
++    VkDevice device, VkQueue queue, VkCommandPool pool, uint32_t family, VkImage image,
++    bool acquire, VulkanOwnershipSubmission *submission, QString *error)
++{
++    const auto general = VK_IMAGE_LAYOUT_GENERAL;
++    const auto sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++    return beginOwnershipBarrier(OwnershipUse::SampledClient, device, queue, pool, family,
++                                 image, acquire ? general : sampled, acquire ? sampled : general,
++                                 acquire, submission, error);
+ }
+ 
+ VkResult pollVulkanImageOwnershipBarrier(VkDevice device, const VulkanOwnershipSubmission &submission)

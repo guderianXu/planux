@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include "planux_typography.h"
 #include <QQmlContext>
 #include <QQuickView>
 #include <QSocketNotifier>
@@ -91,6 +92,7 @@ private:
 int main(int argc, char **argv)
 {
     QGuiApplication app(argc, argv);
+    PlanuxFrame::configureTypography();
     if (app.platformName() != QStringLiteral("wayland"))
         return 1;
     QGuiApplication::setApplicationName(QStringLiteral("Planux Login"));

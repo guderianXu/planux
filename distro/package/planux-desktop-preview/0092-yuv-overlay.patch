@@ -1,0 +1,990 @@
+Scan out linear NV12/P010 decoder DMA-BUFs with a two-texture Vulkan fallback.
+
+--- a/linux-desktop/rendering/vulkan_output_contract.h
++++ b/linux-desktop/rendering/vulkan_output_contract.h
+@@ -75,6 +75,15 @@
+     void (*release)(void *) = nullptr;
+ };
+ 
++// Optional ABI5 YUV submission. The existing buffer describes luma and
++// carries one lease over both descriptors. Both modifiers must be LINEAR.
++// SDR BT.709 limited range. Descriptors may refer to the same object.
++struct MacosChromaPlane {
++    int fd = -1;
++    uint32_t stride = 0, offset = 0;
++    uint64_t modifier = 0;
++};
++
+ struct MacosVulkanOutputV1 {
+     uint32_t abi_version = MACOS_VULKAN_OUTPUT_ABI_VERSION;
+     uint32_t struct_size = sizeof(MacosVulkanOutputV1);
+@@ -124,6 +133,8 @@
+     // Optional ABI5 extension. Same lease rule, but preserve the current
+     // primary. Destination is local to this output, at the buffer's size.
+     bool (*present_overlay)(void *, uint64_t, uint64_t, const MacosDirectBuffer *, int32_t x, int32_t y) = nullptr;
++    bool (*present_yuv)(void *, uint64_t, uint64_t, const MacosDirectBuffer *,
++                        const MacosChromaPlane *, int32_t x, int32_t y) = nullptr;
+ };
+ #else
+ typedef struct MacosVulkanOutputV1 MacosVulkanOutputV1;
+--- /dev/null
++++ b/linux-desktop/rendering/video_dmabuf.h
+@@ -0,0 +1,49 @@
++#pragma once
++#include "vulkan_output_contract.h"
++#include <drm_fourcc.h>
++#include <sys/stat.h>
++
++namespace VideoDmaBuf {
++inline bool yuv(uint32_t format) { return format == DRM_FORMAT_NV12 || format == DRM_FORMAT_P010; }
++
++inline bool valid(const MacosDirectBuffer &y, const MacosChromaPlane &uv)
++{
++    const unsigned bytes = y.fourcc == DRM_FORMAT_P010 ? 2 : 1;
++    if (!yuv(y.fourcc) || !y.width || !y.height || ((y.width | y.height) & 1)
++        || y.width > 16384 || y.height > 16384 || uint64_t(y.width) * y.height > 67108864
++        || y.modifier != DRM_FORMAT_MOD_LINEAR || uv.modifier != DRM_FORMAT_MOD_LINEAR
++        || y.stride < y.width * bytes || uv.stride < y.width * bytes
++        || (y.stride | y.offset) % bytes || (uv.stride | uv.offset) % (2 * bytes)) return false;
++    struct stat a{}, b{};
++    if (fstat(y.fd, &a) || fstat(uv.fd, &b) || a.st_size <= 0 || b.st_size <= 0) return false;
++    const auto endY = uint64_t(y.offset) + uint64_t(y.stride) * y.height;
++    const auto endUV = uint64_t(uv.offset) + uint64_t(uv.stride) * (y.height / 2);
++    if (endY > UINT32_MAX || endUV > UINT32_MAX || endY > uint64_t(a.st_size)
++        || endUV > uint64_t(b.st_size)) return false;
++    return a.st_dev != b.st_dev || a.st_ino != b.st_ino || endY <= uv.offset || endUV <= y.offset;
++}
++
++// PRIME returns a per-file GEM handle. Duplicated plane fds may therefore
++// yield just one handle. Never close a handle belonging to a scanout pool.
++template<class Import, class Reserved, class Add, class Close>
++uint32_t framebuffer(const MacosDirectBuffer &y, const MacosChromaPlane *uv,
++                     Import import, Reserved reserved, Add add, Close close)
++{
++    uint32_t handles[4]{}, strides[4]{y.stride}, offsets[4]{y.offset};
++    uint64_t modifiers[4]{y.modifier};
++    if (!import(y.fd, handles) || reserved(handles[0])) return 0;
++    if (uv) {
++        if (!import(uv->fd, handles+1) || reserved(handles[1])) {
++            close(handles[0]);
++            return 0;
++        }
++        strides[1] = uv->stride;
++        offsets[1] = uv->offset;
++        modifiers[1] = uv->modifier;
++    }
++    const auto fb = add(handles, strides, offsets, modifiers);
++    if (uv && handles[1] != handles[0]) close(handles[1]);
++    close(handles[0]);
++    return fb;
++}
++} // namespace VideoDmaBuf
+--- a/linux-desktop/native-session/overlay_plane.h
++++ b/linux-desktop/native-session/overlay_plane.h
+@@ -16,7 +16,9 @@
+ enum Key { Type, Z, Alpha, Rotation, FB, Crtc, X, Y, W, H, SrcX, SrcY, SrcW, SrcH, Count };
+ struct Plane {
+     uint32_t id = 0;
+-    bool rgb = false;
++    bool rgb = false, nv12 = false, p010 = false;
++    Property encoding, range;
++    bool bt709 = false, limited = false;
+     std::array<Property, Count> properties{};
+     const Property &operator[](Key key) const { return properties[key]; }
+ };
+@@ -24,10 +26,12 @@
+     Plane overlay;
+     uint32_t primary = 0, primaryFB = 0;
+     QRect rect;
++    uint32_t format = DRM_FORMAT_XRGB8888;
+     explicit operator bool() const { return overlay.id != 0; }
+ };
+ 
+-inline Binding choose(const std::vector<Plane> &planes, uint32_t crtc, uint32_t front)
++inline Binding choose(const std::vector<Plane> &planes, uint32_t crtc, uint32_t front,
++                      uint32_t format = DRM_FORMAT_XRGB8888)
+ {
+     const Plane *base = nullptr;
+     uint64_t cursor = UINT64_MAX;
+@@ -44,17 +48,35 @@
+     }
+     if (!base || cursor == UINT64_MAX) return {};
+     for (const auto &p : planes) {
+-        if (p[Type].value != DRM_PLANE_TYPE_OVERLAY || !p.rgb || p[Crtc].value || p[FB].value
++        const bool supported = format == DRM_FORMAT_XRGB8888 ? p.rgb :
++            p.bt709 && p.limited && ((format == DRM_FORMAT_NV12 && p.nv12)
++                                 || (format == DRM_FORMAT_P010 && p.p010));
++        if (p[Type].value != DRM_PLANE_TYPE_OVERLAY || !supported || p[Crtc].value || p[FB].value
+             || !p[Z].id || p[Z].value <= (*base)[Z].value || p[Z].value >= cursor
+             || (p[Alpha].id && p[Alpha].value != 0xffff)
+             || (p[Rotation].id && p[Rotation].value != DRM_MODE_ROTATE_0)) continue;
+         if (std::all_of(p.properties.begin()+FB, p.properties.end(), [](auto prop) { return prop.id; }))
+-            return {p, base->id, (*base)[FB].id, {}};
++            return {p, base->id, (*base)[FB].id, {}, format};
+     }
+     return {};
+ }
+ 
+-inline Binding discover(int fd, int pipe, uint32_t crtc, uint32_t front)
++// KMS enum values are driver properties. Only program a value actually
++// advertised by this plane, or accept the exact immutable setting.
++inline bool colorProperty(const drmModePropertyRes &property, uint64_t current,
++                          const char *name, Property &setting)
++{
++    for (int i = 0; i < property.count_enums; ++i) {
++        const auto &entry = property.enums[i];
++        if (std::strcmp(entry.name, name)) continue;
++        if (property.flags & DRM_MODE_PROP_IMMUTABLE) return current == entry.value;
++        setting = {property.prop_id, entry.value};
++        return true;
++    }
++    return false;
++}
++
++inline Binding discover(int fd, int pipe, uint32_t crtc, uint32_t front, uint32_t format)
+ {
+     if (pipe < 0 || pipe >= 32 || drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1)) return {};
+     std::unique_ptr<drmModePlaneRes, decltype(&drmModeFreePlaneResources)> list(
+@@ -70,8 +92,11 @@
+         if (!(raw->possible_crtcs & (1u << pipe))) continue;
+         Plane p;
+         p.id = raw->plane_id;
+-        for (uint32_t j = 0; j < raw->count_formats; ++j)
++        for (uint32_t j = 0; j < raw->count_formats; ++j) {
+             p.rgb |= raw->formats[j] == DRM_FORMAT_XRGB8888;
++            p.nv12 |= raw->formats[j] == DRM_FORMAT_NV12;
++            p.p010 |= raw->formats[j] == DRM_FORMAT_P010;
++        }
+         std::unique_ptr<drmModeObjectProperties, decltype(&drmModeFreeObjectProperties)> props(
+             drmModeObjectGetProperties(fd, p.id, DRM_MODE_OBJECT_PLANE), drmModeFreeObjectProperties);
+         if (!props) return {};
+@@ -79,13 +104,17 @@
+             std::unique_ptr<drmModePropertyRes, decltype(&drmModeFreeProperty)> prop(
+                 drmModeGetProperty(fd, props->props[j]), drmModeFreeProperty);
+             if (!prop) return {};
++            if (!std::strcmp(prop->name, "COLOR_ENCODING"))
++                p.bt709 = colorProperty(*prop, props->prop_values[j], "ITU-R BT.709 YCbCr", p.encoding);
++            if (!std::strcmp(prop->name, "COLOR_RANGE"))
++                p.limited = colorProperty(*prop, props->prop_values[j], "YCbCr limited range", p.range);
+             for (int k = 0; k < Count; ++k)
+                 if (!std::strcmp(prop->name, names[k]))
+                     p.properties[k] = {prop->prop_id, props->prop_values[j]};
+         }
+         planes.push_back(p);
+     }
+-    return choose(planes, crtc, front);
++    return choose(planes, crtc, front, format);
+ }
+ 
+ // Source coordinates are 16.16. A return to composition must replace the
+@@ -98,6 +127,11 @@
+     if (!video)
+         return add(p.id, p[FB].id, 0) && add(p.id, p[Crtc].id, 0)
+             && (!primary || add(b.primary, b.primaryFB, primary));
++    if (b.format != DRM_FORMAT_XRGB8888) {
++        if (!p.bt709 || !p.limited) return false;
++        for (const auto &color : {p.encoding, p.range})
++            if (color.id && !add(p.id, color.id, color.value)) return false;
++    }
+     const auto &r = b.rect;
+     if (!crtc || r.isEmpty() || r.x() < 0 || r.y() < 0 || r.width() > 65535 || r.height() > 65535)
+         return false;
+--- a/linux-desktop/native-session/drm_output.h
++++ b/linux-desktop/native-session/drm_output.h
+@@ -126,7 +126,7 @@
+     DrmOutput *outputAt(int index) { return index == 0 ? this : m_peers.value(index - 1, nullptr); }
+     QSize modeSize() const { return QSize(m_mode.hdisplay, m_mode.vdisplay); }
+     bool supportsLocalModifier(uint32_t format, uint64_t modifier) const;
+-    bool queueVideoOverlay(int index, uint32_t primary, uint32_t video, QRect local, quint64 token);
++    bool queueVideoOverlay(int index, uint32_t primary, uint32_t video, QRect local, quint64 token, uint32_t format = DRM_FORMAT_XRGB8888);
+     bool queueLocalFramebuffer(int index, uint32_t fb, quint64 token, QString *error);
+     void setLocalRendering(bool local) { m_localRendering = local; }
+     bool supportsFormatModifier(uint32_t format, uint64_t modifier) const;
+--- a/linux-desktop/native-session/drm_output.cpp
++++ b/linux-desktop/native-session/drm_output.cpp
+@@ -835,7 +835,7 @@
+     return true;
+ }
+ 
+-bool DrmOutput::queueVideoOverlay(int index, uint32_t primary, uint32_t video, QRect local, quint64 token)
++bool DrmOutput::queueVideoOverlay(int index, uint32_t primary, uint32_t video, QRect local, quint64 token, uint32_t format)
+ {
+     auto *head = outputAt(index);
+     if (!m_localRendering || index <= 0 || !head || !primary || !video || !token
+@@ -848,14 +848,15 @@
+     auto plane = head->m_overlay;
+     const bool initial = !plane;
+     if (initial) {
+-        plane = VideoPlane::discover(fd, head->m_route.pipe.index, head->m_crtc, primary);
++        plane = VideoPlane::discover(fd, head->m_route.pipe.index, head->m_crtc, primary, format);
+         if (!plane) return false;
+         for (auto *other : m_peers)
+             if (other != head && onRenderCard(other) && other->m_overlay.overlay.id == plane.overlay.id)
+                 return false;
+         plane.rect = local;
+     }
+-    if (plane.rect != local) return false;
++    // A fourcc change requires rediscovery and a fresh TEST_ONLY.
++    if (plane.rect != local || plane.format != format) return false;
+     const auto cookie = flipCookies.allocate();
+     if (!cookie || !VideoPlane::commit(fd, plane, head->m_crtc, video, 0, cookie, initial)) return false;
+     head->m_overlay = plane;
+--- a/linux-desktop/native-session/vulkan_output_platform.cpp
++++ b/linux-desktop/native-session/vulkan_output_platform.cpp
+@@ -6,6 +6,7 @@
+ #include "platform_integration.h"
+ #include "drm_output.h"
+ #include "direct_frames.h"
++#include "../rendering/video_dmabuf.h"
+ #include "input_backend.h"
+ #include "vulkan_dmabuf_import.h"
+ #include "../src/input/native_pointer_motion.h"
+@@ -287,7 +288,7 @@
+ 
+     template<class Import, class Flip>
+     bool submitDirect(uint64_t token, uint64_t generation, const MacosDirectBuffer &buffer,
+-                      Import import, Flip flip, QRect overlay = {})
++                      Import import, Flip flip, QRect overlay = {}, const MacosChromaPlane *uv = nullptr)
+     {
+         if (!token || uint32_t(token >> 56) != m_slot || m_pendingToken || m_kmsQueuedToken || !m_configured
+             || m_paused || m_detaching || m_deviceRevoked || m_scanoutFrozen
+@@ -295,8 +296,11 @@
+         auto *slot = find(token);
+         if (!slot || !slot->acquired || slot->pending || slot->front
+             || slot->publicFrame.generation != generation
+-            || buffer.fourcc != DRM_FORMAT_XRGB8888 || buffer.modifier == DRM_FORMAT_MOD_INVALID
+-            || !buffer.width || !buffer.height || buffer.stride < uint64_t(buffer.width) * 4) return false;
++            || buffer.modifier == DRM_FORMAT_MOD_INVALID || !buffer.width || !buffer.height) return false;
++        if (uv) {
++            if (overlay.isNull() || !VideoDmaBuf::valid(buffer, *uv)) return false;
++        } else if (buffer.fourcc != DRM_FORMAT_XRGB8888 || buffer.stride < uint64_t(buffer.width)*4)
++            return false;
+         const auto extent = slot->publicFrame.extent;
+         if (!overlay.isNull()) {
+             if (m_slot <= 1 || !m_previousFront || !m_previousFront->front || !m_previousFront->fb
+@@ -315,7 +319,7 @@
+     }
+ 
+     bool presentDirect(VulkanOutputAllocator &root, uint64_t token, uint64_t generation,
+-                       const MacosDirectBuffer *buffer, QRect overlay = {})
++                       const MacosDirectBuffer *buffer, QRect overlay = {}, const MacosChromaPlane *uv = nullptr)
+     {
+         auto *group = m_integration ? m_integration->scanoutGroup() : nullptr;
+         auto *output = m_slot ? m_localHead : group;
+@@ -337,30 +341,30 @@
+         }
+         const int fd = m_scanoutFd;
+         return submitDirect(token, generation, *buffer, [&](const MacosDirectBuffer &b) -> uint32_t {
+-            uint32_t handles[4]{}, strides[4]{b.stride}, offsets[4]{b.offset}, fb = 0;
+-            uint64_t modifiers[4]{b.modifier};
+-            if (drmPrimeFDToHandle(fd, b.fd, handles) != 0) return 0;
+-            // PRIME can return an existing handle on this DRM file. Never
+-            // close an alias owned by a compositor pool image.
+-            // Heads on the same card duplicate the same device lease, so
+-            // GEM handles from sibling pools share this file's namespace.
+-            for (uint32_t i = 0; auto *pool = root.at(i); ++i) {
+-                if (pool != this && !group->onRenderCard(pool->m_localHead)) continue;
+-                for (const auto &frame : pool->m_frames)
+-                    if (frame.gemHandle == handles[0]) return 0;
+-            }
+-            const int result = drmModeAddFB2WithModifiers(fd, b.width, b.height, b.fourcc,
+-                handles, strides, offsets, modifiers, &fb, DRM_MODE_FB_MODIFIERS);
+-            drmCloseBufferHandle(fd, handles[0]); // the FB now owns the GEM reference
+-            return result == 0 ? fb : 0;
+-        }, [this, group, overlay, index=int(m_slot) - 1](uint32_t fb, uint64_t id) {
++            return VideoDmaBuf::framebuffer(b, uv,
++                [fd](int dma, uint32_t *handle) { return drmPrimeFDToHandle(fd, dma, handle) == 0; },
++                [&](uint32_t handle) {
++                    for (uint32_t i = 0; auto *pool = root.at(i); ++i) {
++                        if (pool != this && !group->onRenderCard(pool->m_localHead)) continue;
++                        for (const auto &frame : pool->m_frames)
++                            if (frame.gemHandle == handle) return true;
++                    }
++                    return false;
++                },
++                [&](auto handles, auto strides, auto offsets, auto modifiers) {
++                    uint32_t fb = 0;
++                    return drmModeAddFB2WithModifiers(fd, b.width, b.height, b.fourcc,
++                        handles, strides, offsets, modifiers, &fb, DRM_MODE_FB_MODIFIERS) ? 0u : fb;
++                },
++                [fd](uint32_t handle) { drmCloseBufferHandle(fd, handle); });
++        }, [this, group, overlay, index=int(m_slot)-1, format=buffer->fourcc](uint32_t fb, uint64_t id) {
+             if (!overlay.isNull())
+-                return group->queueVideoOverlay(index, m_previousFront->fb, fb, overlay, id);
++                return group->queueVideoOverlay(index, m_previousFront->fb, fb, overlay, id, format);
+             // Unsupported client layouts are ordinary fallback, not a GPU
+             // failure. Do not enter the normal present recovery path here.
+             return index >= 0 ? group->queueLocalFramebuffer(index, fb, id, nullptr)
+                               : group->queueExternalFramebuffer(fb, id);
+-        }, overlay);
++        }, overlay, uv);
+     }
+ 
+     void cancel(uint64_t token)
+@@ -955,6 +959,14 @@
+       }}
+ {
+     m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, MacosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const MacosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { auto *a = f ? getAllocator(p)->owner(f->token) : nullptr; return a && a->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, MacosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
++    m_contract.present_yuv = [](void *p, uint64_t token, uint64_t generation, const MacosDirectBuffer *b,
++                                 const MacosChromaPlane *uv, int32_t x, int32_t y) {
++        auto *root = getAllocator(p);
++        auto *a = root->owner(token);
++        if (!a || !b || !uv || x < 0 || y < 0 || (x | y) & 1 || !b->width || !b->height
++            || uint64_t(x) + b->width > INT32_MAX || uint64_t(y) + b->height > INT32_MAX) return false;
++        return a->presentDirect(*root, token, generation, b, QRect(x,y,int(b->width),int(b->height)), uv);
++    };
+     m_contract.present_overlay = [](void *p, uint64_t token, uint64_t generation, const MacosDirectBuffer *b,
+                                     int32_t x, int32_t y) {
+         auto *root = getAllocator(p);
+--- a/linux-desktop/compositor/gpu_dmabuf_server.h
++++ b/linux-desktop/compositor/gpu_dmabuf_server.h
+@@ -9,6 +9,7 @@
+ class QSGTexture;
+ class QWaylandBufferRef;
+ struct MacosDirectBuffer;
++struct MacosChromaPlane;
+ class GpuDmabufServer
+ {
+   public:
+@@ -24,7 +25,10 @@
+     ~GpuDmabufServer();
+     bool initialize(QString *error);
+     QJsonObject statistics() const;
+-    static bool directBuffer(const QWaylandBufferRef &, QQuickWindow *, bool opaque, MacosDirectBuffer *);
++    static bool directBuffer(const QWaylandBufferRef &, QQuickWindow *, bool opaque, MacosDirectBuffer *,
++                             MacosChromaPlane *chroma = nullptr);
++    static bool videoBuffer(const QWaylandBufferRef &);
++    static QSGTexture *chromaTexture(QSGTexture *luma, bool *tenBit);
+     static bool ownsBuffer(const QWaylandBufferRef &);
+     static QSGTexture *textureFor(const QWaylandBufferRef &, QQuickWindow *, QString *error, bool *pending = nullptr);
+     static ProducerFenceReadiness producerReadiness(const QWaylandBufferRef &, QQuickWindow *, QString *error);
+--- a/linux-desktop/compositor/gpu_dmabuf_server.cpp
++++ b/linux-desktop/compositor/gpu_dmabuf_server.cpp
+@@ -6,7 +6,7 @@
+ #include "gpu_dmabuf_server.h"
+ #include "output_queue.h"
+ #include "wayland_buffer_lease.h"
+-#include "../rendering/vulkan_output_contract.h"
++#include "../rendering/video_dmabuf.h"
+ #include "../rendering/blocking_deadline.h"
+ #include "linux-dmabuf-server-protocol.h"
+ #include "../native-session/vulkan_dmabuf_import.h"
+@@ -70,6 +70,8 @@
+     uint64_t modifier = DRM_FORMAT_MOD_INVALID;
+     QSize size;
+     std::unique_ptr<Image> image;
++    std::shared_ptr<Buffer> chroma; // plane 1 owns its own fd, even for a shared object
++    MacosChromaPlane uv() const { return {fd, stride, offset, modifier}; }
+     ProducerFenceDeadline producerDeadline;
+     ~Buffer();
+ };
+@@ -111,7 +113,7 @@
+     QHash<wl_resource *, std::shared_ptr<Buffer>> buffers;
+     QMutex resourcesMutex;
+     QHash<Buffer *, std::weak_ptr<Buffer>> allBuffers;
+-    std::atomic<quint64> liveBuffers{0};
++    std::atomic<quint64> liveBuffers{0}, videoBuffers{0}, videoSamples{0};
+     std::atomic<quint64> created = 0, imports = 0, cacheHits = 0, textures = 0, nativeTextureWraps = 0, acquires = 0,
+             releases = 0, failures = 0, fenceCheckNs = 0, producerChecks = 0, producerDeferrals = 0,
+             producerRetryWakes = 0, producerCoalescedRetries = 0;
+@@ -125,6 +127,11 @@
+     }
+     const Format *find(uint32_t drm, uint64_t modifier) const
+     {
++        // Internal views, never advertised as standalone client formats.
++        static const Format uv8{DRM_FORMAT_GR88, VK_FORMAT_R8G8_UNORM, QRhiTexture::RG8, false, DRM_FORMAT_MOD_LINEAR};
++        static const Format uv16{DRM_FORMAT_GR1616, VK_FORMAT_R16G16_UNORM, QRhiTexture::RG16, false, DRM_FORMAT_MOD_LINEAR};
++        if (modifier == DRM_FORMAT_MOD_LINEAR && drm == uv8.drm) return &uv8;
++        if (modifier == DRM_FORMAT_MOD_LINEAR && drm == uv16.drm) return &uv16;
+         for (const auto &f : formats)
+             if (f.drm == drm && f.modifier == modifier)
+                 return &f;
+@@ -177,6 +184,13 @@
+     mutable QMutex timingMutex;
+     TimingTelemetry producerCheck, ownershipWait;
+     ProducerFenceReadiness checkProducer(Buffer &b, QString *error)
++    {
++        const auto y = checkPlane(b, error);
++        if (!b.chroma || y == ProducerFenceReadiness::Failed) return y;
++        const auto uv = checkPlane(*b.chroma, error);
++        return uv == ProducerFenceReadiness::Ready ? y : uv;
++    }
++    ProducerFenceReadiness checkPlane(Buffer &b, QString *error)
+     {
+         ++producerChecks;
+         QElapsedTimer timer;
+@@ -356,23 +370,25 @@
+         wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_ALREADY_USED, "params already used");
+         return;
+     }
+-    if (plane != 0)
++    if (plane > 1)
+     {
+         close(fd);
+         wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_PLANE_IDX,
+-                               "only advertised single-plane formats are supported");
+-        return;
+-    }
+-    if (p->buffer->fd >= 0)
++                               "only planes 0 and 1 are supported");
++        return;
++    }
++    auto &target = plane ? p->buffer->chroma : p->buffer;
++    if (!target) target = std::make_shared<Buffer>();
++    if (target->fd >= 0)
+     {
+         close(fd);
+         wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_PLANE_SET, "plane already set");
+         return;
+     }
+-    p->buffer->fd = fd;
+-    p->buffer->offset = offset;
+-    p->buffer->stride = stride;
+-    p->buffer->modifier = (uint64_t(hi) << 32) | lo;
++    target->fd = fd;
++    target->offset = offset;
++    target->stride = stride;
++    target->modifier = (uint64_t(hi) << 32) | lo;
+ }
+ void registerNativeBuffer(State &, wl_resource *, std::shared_ptr<Buffer>);
+ void createBuffer(wl_client *client, wl_resource *r, uint32_t id, int32_t width, int32_t height,
+@@ -390,9 +406,10 @@
+     b->size = {width, height};
+     b->format = format;
+     b->flags = flags;
+-    if (b->fd < 0)
+-    {
+-        wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INCOMPLETE, "missing plane");
++    const bool video = VideoDmaBuf::yuv(format);
++    if (b->fd < 0 || video != bool(b->chroma))
++    {
++        wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INCOMPLETE, "wrong DMA-BUF plane count");
+         return;
+     }
+     if (width <= 0 || height <= 0 || width > 16384 || height > 16384 || uint64_t(width) * height > 67108864)
+@@ -400,15 +417,26 @@
+         wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_DIMENSIONS, "invalid dimensions");
+         return;
+     }
+-    if (b->stride < uint64_t(width) * 4 ||
+-        uint64_t(b->offset) + uint64_t(b->stride) * height > std::numeric_limits<uint32_t>::max())
++    if (video) {
++        auto &uv = *b->chroma;
++        uv.state = p->state;
++        uv.size = {width / 2, height / 2};
++        uv.format = format == DRM_FORMAT_P010 ? DRM_FORMAT_GR1616 : DRM_FORMAT_GR88;
++    }
++    const MacosDirectBuffer layout{b->fd, uint32_t(width), uint32_t(height), format,
++                                   b->stride, b->offset, b->modifier};
++    if (video ? !VideoDmaBuf::valid(layout, b->chroma->uv()) :
++        (b->stride < uint64_t(width) * 4 ||
++         uint64_t(b->offset) + uint64_t(b->stride) * height > std::numeric_limits<uint32_t>::max()))
+     {
+         wl_resource_post_error(r, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_OUT_OF_BOUNDS, "invalid stride or offset");
+         return;
+     }
+     QString error;
+     if (!p->state->active || (flags & ~uint32_t(ZWP_LINUX_BUFFER_PARAMS_V1_FLAGS_Y_INVERT)) ||
+-        !p->state->find(format, b->modifier) || !p->state->import(*b, &error))
++        format == DRM_FORMAT_GR88 || format == DRM_FORMAT_GR1616 || (video && flags) ||
++        !p->state->find(format, b->modifier) || !p->state->import(*b, &error)
++        || (video && !p->state->import(*b->chroma, &error)))
+     {
+         ++p->state->failures;
+         if (id)
+@@ -426,7 +454,14 @@
+     }
+     wl_resource_set_implementation(resource, &bufferImplementation, new std::shared_ptr<Buffer>(b),
+                                    resourceDestroyed);
+-    { QMutexLocker lock(&p->state->resourcesMutex); p->state->allBuffers.insert(b.get(), b); }
++    {
++        QMutexLocker lock(&p->state->resourcesMutex);
++        p->state->allBuffers.insert(b.get(), b);
++        if (video) {
++            p->state->allBuffers.insert(b->chroma.get(), b->chroma);
++            ++p->state->videoBuffers;
++        }
++    }
+     p->state->buffers.insert(resource, b);
+     ++p->state->liveBuffers;
+     registerNativeBuffer(*p->state, resource, b);
+@@ -510,6 +545,7 @@
+     QSet<uint32_t> sent;
+     for (const auto &f : state->formats)
+     {
++        if (version < 3 && VideoDmaBuf::yuv(f.drm)) continue;
+         if (!sent.contains(f.drm))
+         {
+             zwp_linux_dmabuf_v1_send_format(resource, f.drm);
+@@ -586,10 +622,12 @@
+           reference(holdWaylandBufferForGpu(ref, *state->waylandOwner)), scene(binding)
+     {
+     }
+-    bool initialize(QString *error, bool *pending)
++    std::unique_ptr<Texture> uvTexture;
++    bool tenBit() const { return buffer->format == DRM_FORMAT_P010; }
++    bool initialize(QString *error, bool *pending, bool producerChecked = false)
+     {
+         // A cached VkImage is not proof that a later client write has finished.
+-        const auto readiness = state->checkProducer(*buffer, error);
++        const auto readiness = producerChecked ? ProducerFenceReadiness::Ready : state->checkProducer(*buffer, error);
+         if (pending)
+             *pending = readiness == ProducerFenceReadiness::Pending;
+         if (readiness != ProducerFenceReadiness::Ready)
+@@ -731,6 +769,27 @@
+                 if (m.features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)
+                     s->formats.append({c.drm, c.vk, c.rhi, c.alpha, m.modifier});
+     }
++    // The same DMA-BUFs must also be sampleable when a menu or capture
++    // disables KMS. Require both single-channel and interleaved UV views.
++    const auto sampledLinear = [&](VkFormat vk, QRhiTexture::Format rhi) {
++        if (!s->rhi->isTextureFormatSupported(rhi)) return false;
++        std::vector<VulkanDmaBufModifier> mods;
++        QString ignored;
++        if (!enumerateVulkanDmaBufModifiers(s->physical, vk, VK_IMAGE_USAGE_SAMPLED_BIT,
++                                            {64,64}, &mods, &ignored)) return false;
++        return std::any_of(mods.begin(), mods.end(), [](const auto &m) {
++            return m.modifier == DRM_FORMAT_MOD_LINEAR && m.planeCount == 1
++                && (m.features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
++        });
++    };
++    if (!s->formats.isEmpty() && qEnvironmentVariable("PLANUX_YUV_DMABUF") != QStringLiteral("0")) {
++        if (sampledLinear(VK_FORMAT_R8_UNORM, QRhiTexture::R8)
++            && sampledLinear(VK_FORMAT_R8G8_UNORM, QRhiTexture::RG8))
++            s->formats.append({DRM_FORMAT_NV12,VK_FORMAT_R8_UNORM,QRhiTexture::R8,false,DRM_FORMAT_MOD_LINEAR});
++        if (sampledLinear(VK_FORMAT_R16_UNORM, QRhiTexture::R16)
++            && sampledLinear(VK_FORMAT_R16G16_UNORM, QRhiTexture::RG16))
++            s->formats.append({DRM_FORMAT_P010,VK_FORMAT_R16_UNORM,QRhiTexture::R16,false,DRM_FORMAT_MOD_LINEAR});
++    }
+     if (s->formats.isEmpty())
+     {
+         *error = "no sampled Vulkan client DMA-BUF format/modifier";
+@@ -827,7 +886,7 @@
+     s->pool = VK_NULL_HANDLE;
+ }
+ bool GpuDmabufServer::directBuffer(const QWaylandBufferRef &ref, QQuickWindow *window,
+-                                   bool opaque, MacosDirectBuffer *out)
++                                   bool opaque, MacosDirectBuffer *out, MacosChromaPlane *chroma)
+ {
+     auto b = lookup(ref.wl_buffer());
+     auto state = b ? b->state.lock() : nullptr;
+@@ -835,12 +894,16 @@
+     QMutexLocker lock(&state->ownership);
+     if (!state->active || (state->window != window && !state->scenes.contains(window)) || !b->image
+         || b->image->acquired || b->image->readers || b->flags || b->fd < 0
+-        || (b->format != DRM_FORMAT_XRGB8888 && !(opaque && b->format == DRM_FORMAT_ARGB8888)))
++        || (b->chroma ? (!chroma || !b->chroma->image || b->chroma->image->acquired
++                         || b->chroma->image->readers || b->chroma->fd < 0)
++                      : (b->format != DRM_FORMAT_XRGB8888 && !(opaque && b->format == DRM_FORMAT_ARGB8888))))
+         return false;
+     QString error;
+     if (state->checkProducer(*b, &error) != ProducerFenceReadiness::Ready) return false;
+     // KMS ignores the alpha byte only when the whole surface is opaque.
+-    *out = {b->fd, uint32_t(b->size.width()), uint32_t(b->size.height()), DRM_FORMAT_XRGB8888,
++    if (b->chroma) *chroma = b->chroma->uv();
++    *out = {b->fd, uint32_t(b->size.width()), uint32_t(b->size.height()),
++            b->chroma ? b->format : DRM_FORMAT_XRGB8888,
+             b->stride, b->offset, b->modifier,
+             new WaylandBufferLease(holdWaylandBufferForGpu(ref, *state->waylandOwner)),
+             [](void *p) { delete static_cast<WaylandBufferLease *>(p); }};
+@@ -865,7 +928,27 @@
+         delete t;
+         return nullptr;
+     }
++    if (b->chroma) {
++        t->uvTexture = std::make_unique<Texture>(s, b->chroma, ref, s->scenes.value(w));
++        if (!t->uvTexture->initialize(error, pending, true)) {
++            ++s->failures;
++            delete t;
++            return nullptr;
++        }
++        ++s->videoSamples;
++    }
+     return t;
++}
++bool GpuDmabufServer::videoBuffer(const QWaylandBufferRef &ref)
++{
++    auto b = lookup(ref.wl_buffer());
++    return b && b->chroma;
++}
++QSGTexture *GpuDmabufServer::chromaTexture(QSGTexture *luma, bool *tenBit)
++{
++    auto *t = dynamic_cast<Texture *>(luma);
++    *tenBit = t && t->tenBit();
++    return t ? t->uvTexture.get() : nullptr;
+ }
+ ProducerFenceReadiness GpuDmabufServer::producerReadiness(const QWaylandBufferRef &ref, QQuickWindow *w, QString *error)
+ {
+@@ -903,6 +986,9 @@
+     QMutexLocker lock(&s->timingMutex);
+     return {{"advertised", s->active},
+             {"created_buffers", qint64(s->created)},
++            {"nv12_linear", bool(s->find(DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR))},
++            {"p010_linear", bool(s->find(DRM_FORMAT_P010, DRM_FORMAT_MOD_LINEAR))},
++            {"video_buffers", qint64(s->videoBuffers)}, {"video_texture_pairs", qint64(s->videoSamples)},
+             {"imports", qint64(s->imports)},
+             {"cached_import_uses", qint64(s->cacheHits)},
+             {"sampled_textures", qint64(s->textures)},
+--- a/linux-desktop/compositor/direct_scanout.h
++++ b/linux-desktop/compositor/direct_scanout.h
+@@ -31,6 +31,8 @@
+     QQuickItem *item = nullptr;
+     Marker *marker = nullptr;
+     MacosDirectBuffer buffer{};
++    MacosChromaPlane chroma{};
++    bool allowYuv = false;
+     bool top = false;
+     ~Probe() { if (buffer.lease) buffer.release(buffer.lease); }
+ };
+--- a/linux-desktop/compositor/compositor_surface_item.cpp
++++ b/linux-desktop/compositor/compositor_surface_item.cpp
+@@ -213,71 +213,7 @@
+ #include "output_occlusion.h"
+ #include "direct_scanout.h"
+ #include <QtQuick/private/qquickitem_p.h>
+-class GpuSurfaceMaterial final : public QSGMaterial
+-{
+-  public:
+-    // The provider may replace its texture during scene sync. A material can
+-    // still be compared or sampled by a nested layer in the same render pass.
+-    std::shared_ptr<QSGTexture> texture;
+-    bool alpha = true;
+-    GpuSurfaceMaterial() { setFlag(Blending); }
+-    QSGMaterialType *type() const override
+-    {
+-        static QSGMaterialType rgba, rgbx;
+-        return alpha ? &rgba : &rgbx;
+-    }
+-    QSGMaterialShader *createShader(QSGRendererInterface::RenderMode) const override;
+-    int compare(const QSGMaterial *other) const override
+-    {
+-        const auto *o = static_cast<const GpuSurfaceMaterial *>(other);
+-        const auto a = texture ? texture->comparisonKey() : 0,
+-                   b = o->texture ? o->texture->comparisonKey() : 0;
+-        return a == b ? 0 : (a < b ? -1 : 1);
+-    }
+-};
+-class GpuSurfaceShader final : public QSGMaterialShader
+-{
+-  public:
+-    explicit GpuSurfaceShader(bool alpha)
+-    {
+-        setShaderFileName(VertexStage,
+-                          QStringLiteral(":/qt-project.org/wayland/compositor/shaders/surface.vert.qsb"));
+-        setShaderFileName(
+-            FragmentStage,
+-            alpha ? QStringLiteral(":/qt-project.org/wayland/compositor/shaders/surface_rgba.frag.qsb")
+-                  : QStringLiteral(":/qt-project.org/wayland/compositor/shaders/surface_rgbx.frag.qsb"));
+-    }
+-    bool updateUniformData(RenderState &state, QSGMaterial *, QSGMaterial *) override
+-    {
+-        auto *data = state.uniformData();
+-        bool changed = false;
+-        if (state.isMatrixDirty())
+-        {
+-            memcpy(data->data(), state.combinedMatrix().constData(), 64);
+-            changed = true;
+-        }
+-        if (state.isOpacityDirty())
+-        {
+-            const float opacity = state.opacity();
+-            memcpy(data->data() + 64, &opacity, 4);
+-            changed = true;
+-        }
+-        return changed;
+-    }
+-    void updateSampledImage(RenderState &state, int binding, QSGTexture **texture, QSGMaterial *material,
+-                            QSGMaterial *) override
+-    {
+-        if (binding != 1)
+-            return;
+-        *texture = static_cast<GpuSurfaceMaterial *>(material)->texture.get();
+-        if (*texture)
+-            (*texture)->commitTextureOperations(state.rhi(), state.resourceUpdateBatch());
+-    }
+-};
+-QSGMaterialShader *GpuSurfaceMaterial::createShader(QSGRendererInterface::RenderMode) const
+-{
+-    return new GpuSurfaceShader(alpha);
+-}
++#include "client_material.h"
+ class GpuSurfaceNode final : public Occlusion::SurfaceNode
+ {
+     QSGGeometry vertices{QSGGeometry::defaultAttributes_TexturedPoint2D(), 4};
+@@ -296,12 +232,18 @@
+                 const QRectF &source, bool smooth, const QRect &pixels,
+                 const QRegion &opaqueHint)
+     {
+-        const bool unchanged = material.texture && lastRect == rect && lastSource == source
++        bool tenBit = false;
++        auto *uv = GpuDmabufServer::chromaTexture(texture.get(), &tenBit);
++        const bool unchanged = material.texture && bool(material.chroma) == bool(uv)
++            && material.tenBit == tenBit && lastRect == rect && lastSource == source
+             && lastSmooth == smooth && material.alpha == texture->hasAlphaChannel();
+         lastRect = rect;
+         lastSource = source;
+         lastSmooth = smooth;
+         material.texture = texture;
++        material.chroma = uv;
++        material.tenBit = tenBit;
++        if (uv) uv->setFiltering(QSGTexture::Linear);
+         material.alpha = texture->hasAlphaChannel();
+         setCoverage(rect, !material.alpha, opaqueHint, smooth);
+         texture->setFiltering(smooth ? QSGTexture::Linear : QSGTexture::Nearest);
+@@ -445,9 +387,18 @@
+     auto *primary = probe ? surface()->primaryView() : nullptr;
+     auto *owner = primary ? qobject_cast<CompositorSurfaceItem *>(primary->renderObject()) : nullptr;
+     auto *xdg = owner ? qobject_cast<QWaylandXdgSurface *>(owner->shellSurface()) : nullptr;
++    // A player may export its decoder frame on a child wl_subsurface.
++    // Accept only the real child of a managed toplevel, never a panel or popup.
++    const bool yuv = probe && GpuDmabufServer::videoBuffer(ref);
++    if (yuv && !xdg && owner && QWaylandSurfacePrivate::get(surface())->parentSurface()) {
++        auto *parent = qobject_cast<CompositorSurfaceItem *>(owner->parentItem());
++        if (parent && !parent->panelSurface() && parent->surface()
++            && QWaylandSurfacePrivate::get(parent->surface()) == QWaylandSurfacePrivate::get(surface())->parentSurface())
++            xdg = qobject_cast<QWaylandXdgSurface *>(parent->shellSurface());
++    }
+     const bool client = probe && !m_panelSurface && !view()->isBufferLocked()
+         && isVisible() && opacity() == 1 && xdg && xdg->toplevel();
+-    const bool fullscreen = client && xdg->toplevel()->fullscreen();
++    const bool fullscreen = client && !yuv && xdg->toplevel()->fullscreen();
+     auto projection = [](CompositorSurfaceItem *item) -> QRect {
+         if (!item || !item->window() || item->view()->isBufferLocked()) return {};
+         auto *d = QQuickItemPrivate::get(item);
+@@ -486,9 +437,10 @@
+     };
+     const bool direct = fullscreen && probe->enabled;
+     const QRect target = direct ? probe->viewport :
+-        (client && !fullscreen && probe->allowOverlay ? projection(this) : QRect());
++        (client && !fullscreen && probe->allowOverlay && (!yuv || probe->allowYuv)
++            ? projection(this) : QRect());
+     const auto *quad = dynamic_cast<Occlusion::SurfaceNode *>(old);
+-    const bool overlay = !direct && target.isValid() && target != probe->viewport
++    const bool overlay = !direct && target.isValid() && (yuv || target != probe->viewport)
+         && probe->viewport.contains(target) && m_gpuProvider && m_gpuProvider->buffer != ref
+         && (previousOverlay == target || (quad && quad->directTexture
+             && quad->bounds == QRect(QPoint(), target.size())));
+@@ -501,7 +453,8 @@
+         const auto full = QRegion(QRect(QPoint(), target.size()));
+         if (state->bufferRef == ref
+             && (!old || DirectScanout::unobstructed(window(), old, target))
+-            && GpuDmabufServer::directBuffer(ref, window(), full == state->opaqueRegion, &probe->buffer)) {
++            && GpuDmabufServer::directBuffer(ref, window(), full == state->opaqueRegion, &probe->buffer,
++                overlay && probe->allowYuv ? &probe->chroma : nullptr)) {
+             // An idle replica may never sync while this client animates.
+             // Its next commit already contains ref. Drop only older fronts.
+             for (auto *other : surface()->views())
+--- /dev/null
++++ b/linux-desktop/compositor/client_material.h
+@@ -0,0 +1,89 @@
++#pragma once
++#include <QSGMaterial>
++#include <QSGMaterialShader>
++#include <QSGTexture>
++#include <cstring>
++#include <memory>
++
++class GpuSurfaceMaterial final : public QSGMaterial
++{
++  public:
++    // The provider may replace its texture during scene sync. A material can
++    // still be compared or sampled by a nested layer in the same render pass.
++    std::shared_ptr<QSGTexture> texture;
++    QSGTexture *chroma = nullptr; // owned by the luma wrapper
++    bool alpha = true, tenBit = false;
++    GpuSurfaceMaterial() { setFlag(Blending); }
++    QSGMaterialType *type() const override
++    {
++        static QSGMaterialType rgba, rgbx, nv12, p010;
++        if (chroma) return tenBit ? &p010 : &nv12;
++        return alpha ? &rgba : &rgbx;
++    }
++    QSGMaterialShader *createShader(QSGRendererInterface::RenderMode) const override;
++    int compare(const QSGMaterial *other) const override
++    {
++        const auto *o = static_cast<const GpuSurfaceMaterial *>(other);
++        if (chroma) {
++            const auto a = quintptr(texture.get()), b = quintptr(o->texture.get());
++            return a == b ? 0 : (a < b ? -1 : 1);
++        }
++        const auto a = texture ? texture->comparisonKey() : 0,
++                   b = o->texture ? o->texture->comparisonKey() : 0;
++        return a == b ? 0 : (a < b ? -1 : 1);
++    }
++};
++class GpuSurfaceShader final : public QSGMaterialShader
++{
++  public:
++    const float codeScale;
++    GpuSurfaceShader(bool alpha, bool video, bool tenBit)
++        : codeScale(video ? (tenBit ? 65535.f / 256.f : 255.f) : 0.f)
++    {
++        if (video) {
++            setShaderFileName(VertexStage, QStringLiteral(":/shaders/video.vert.qsb"));
++            setShaderFileName(FragmentStage, QStringLiteral(":/shaders/video.frag.qsb"));
++            return;
++        }
++        setShaderFileName(VertexStage,
++                          QStringLiteral(":/qt-project.org/wayland/compositor/shaders/surface.vert.qsb"));
++        setShaderFileName(
++            FragmentStage,
++            alpha ? QStringLiteral(":/qt-project.org/wayland/compositor/shaders/surface_rgba.frag.qsb")
++                  : QStringLiteral(":/qt-project.org/wayland/compositor/shaders/surface_rgbx.frag.qsb"));
++    }
++    bool updateUniformData(RenderState &state, QSGMaterial *, QSGMaterial *) override
++    {
++        auto *data = state.uniformData();
++        bool changed = false;
++        if (codeScale) {
++            memcpy(data->data() + 68, &codeScale, 4);
++            changed = true;
++        }
++        if (state.isMatrixDirty())
++        {
++            memcpy(data->data(), state.combinedMatrix().constData(), 64);
++            changed = true;
++        }
++        if (state.isOpacityDirty())
++        {
++            const float opacity = state.opacity();
++            memcpy(data->data() + 64, &opacity, 4);
++            changed = true;
++        }
++        return changed;
++    }
++    void updateSampledImage(RenderState &state, int binding, QSGTexture **texture, QSGMaterial *material,
++                            QSGMaterial *) override
++    {
++        auto *m = static_cast<GpuSurfaceMaterial *>(material);
++        if (binding != 1 && binding != 2) return;
++        *texture = binding == 1 ? m->texture.get() : m->chroma;
++        if (*texture)
++            (*texture)->commitTextureOperations(state.rhi(), state.resourceUpdateBatch());
++    }
++};
++inline QSGMaterialShader *GpuSurfaceMaterial::createShader(QSGRendererInterface::RenderMode) const
++{
++    return new GpuSurfaceShader(alpha, chroma != nullptr, tenBit);
++}
+--- /dev/null
++++ b/linux-desktop/compositor/shaders/video.vert
+@@ -0,0 +1,13 @@
++#version 440
++layout(location = 0) in vec2 position;
++layout(location = 1) in vec2 uv;
++layout(location = 0) out vec2 coord;
++layout(std140, binding = 0) uniform Params {
++    mat4 matrix;
++    float opacity;
++    float codeScale;
++};
++void main() {
++    gl_Position = matrix * vec4(position, 0.0, 1.0);
++    coord = uv;
++}
+--- /dev/null
++++ b/linux-desktop/compositor/shaders/video.frag
+@@ -0,0 +1,19 @@
++#version 440
++layout(location = 0) in vec2 coord;
++layout(location = 0) out vec4 color;
++layout(std140, binding = 0) uniform Params {
++    mat4 matrix;
++    float opacity;
++    float codeScale;
++};
++layout(binding = 1) uniform sampler2D lumaPlane;
++layout(binding = 2) uniform sampler2D chromaPlane;
++void main() {
++    // P010 stores ten significant bits in the high bits of each UNORM16.
++    // Convert both formats to BT.709 limited-range code values before RGB.
++    float y = (texture(lumaPlane, coord).r * codeScale - 16.0) / 219.0;
++    vec2 uv = (texture(chromaPlane, coord).rg * codeScale - 128.0) / 224.0;
++    vec3 rgb = vec3(y + 1.5748 * uv.y, y - dot(uv, vec2(0.187324, 0.468124)),
++                    y + 1.8556 * uv.x);
++    color = vec4(clamp(rgb, 0.0, 1.0), 1.0) * opacity;
++}
+--- a/linux-desktop/compositor/CMakeLists.txt
++++ b/linux-desktop/compositor/CMakeLists.txt
+@@ -247,6 +247,11 @@
+         BASE "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+         NOGLSL NOHLSL NOMSL
+         FILES shaders/output-color.vert shaders/output-color.frag)
++    qt_add_shaders(${target} video_plane_shaders
++        PREFIX "/shaders"
++        BASE "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
++        BATCHABLE NOGLSL NOHLSL NOMSL
++        FILES shaders/video.vert shaders/video.frag)
+ endfunction()
+ link_desktop_output_color(macos-desktop-compositor)
+ 
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -12,6 +12,7 @@
+ #include "output_damage.h"
+ #include "output_occlusion.h"
+ #include "direct_scanout.h"
++#include <drm_fourcc.h>
+ #include <QSignalBlocker>
+ #include "../rendering/readback_image.h"
+ #include "../src/transient_json_writer.h"
+@@ -1155,8 +1156,11 @@
+         && m_outputContract->struct_size >= offsetof(MacosVulkanOutputV1, present_overlay)
+         && m_outputContract->present_direct;
+     probe.allowOverlay = canPresent && scene && m_overlayEnabled && !m_outputs.heads[index].directActive
+-        && monotonicNs() >= state.overlayRetryNs && m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
++        && monotonicNs() >= state.overlayRetryNs
++        && m_outputContract->struct_size >= offsetof(MacosVulkanOutputV1, present_yuv)
+         && m_outputContract->present_overlay;
++    probe.allowYuv = probe.allowOverlay && m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
++        && m_outputContract->present_yuv;
+     probe.skipForeign = m_overlayEnabled && index >= 0;
+     if (index >= 0 && (m_directEnabled || m_overlayEnabled) && m_gpuClients) {
+         probe.scenes.insert(m_window, m_outputs.heads[0].logical);
+@@ -1194,8 +1198,11 @@
+     const auto start = monotonicNs();
+     const bool video = !probe.overlayRect.isEmpty();
+     const auto local = probe.overlayRect.topLeft() - probe.viewport.topLeft();
+-    const bool accepted = probe.top && (video
+-        ? m_outputContract->present_overlay(m_outputContract->platform, frame.token, frame.generation,
++    const bool yuv = video && probe.chroma.fd >= 0;
++    const bool accepted = probe.top && (yuv
++        ? m_outputContract->present_yuv(m_outputContract->platform, frame.token, frame.generation,
++                                        &probe.buffer, &probe.chroma, local.x(), local.y())
++        : video ? m_outputContract->present_overlay(m_outputContract->platform, frame.token, frame.generation,
+                                             &probe.buffer, local.x(), local.y())
+         : m_outputContract->present_direct(m_outputContract->platform, frame.token, frame.generation, &probe.buffer));
+     if (!accepted) {
+@@ -1221,6 +1228,8 @@
+     ++m_submittedFrames;
+     if (index >= 0) {
+         outputSubmitted(*reply, start, !video, video);
++        if (yuv) m_outputs.heads[index].pendingVideoBits =
++            probe.buffer.fourcc == DRM_FORMAT_P010 ? 10 : 8;
+     } else {
+         m_directToken = m_pendingNativeToken = frame.token;
+         m_pendingNativeGeneration = frame.generation;
+@@ -1550,6 +1559,7 @@
+     head.submitNs = start;
+     head.inputNs = reply.inputNs;
+     head.latch = reply.latchedAt;
++    head.pendingVideoBits = 0;
+     head.overlayPending = overlay;
+     if (overlay) ++head.overlayQueued;
+     head.directPending = direct;
+@@ -1648,6 +1658,7 @@
+             {"directActive",h.directActive}, {"directPending",h.directPending},
+             {"directQueued",qint64(h.directQueued)}, {"directPresented",qint64(h.directPresented)},
+             {"directRejected",qint64(h.directRejected)},
++            {"nv12Presented",qint64(h.nv12Presented)}, {"p010Presented",qint64(h.p010Presented)},
+             {"overlayActive",h.overlayActive}, {"overlayPending",h.overlayPending},
+             {"overlayQueued",qint64(h.overlayQueued)}, {"overlayPresented",qint64(h.overlayPresented)},
+             {"overlayBlocked",qint64(h.overlayBlocked)}, {"overlayRejected",qint64(h.overlayRejected)},
+@@ -1828,6 +1839,7 @@
+         h.renderingToken = h.token = h.generation = 0;
+         h.directPending = h.directActive = false;
+         h.overlayPending = h.overlayActive = false;
++        h.pendingVideoBits = 0;
+         h.latch = 0;
+         h.blocked = false;
+         h.deadline.reset();

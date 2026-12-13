@@ -1,0 +1,229 @@
+Coalesce Vulkan platform counter updates and avoid redundant Qt frame events.
+Publish lifecycle transitions and the first presentation immediately.
+Keep the periodic sampler for timing runs and the raster session.
+
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -702,7 +702,7 @@
+ {
+     if(!captureAccessAllowed() || !m_active || m_paused || m_shutdown || m_fatal || m_captureCallback || m_size.width()>8192 || m_size.height()>8192)return false;
+     return m_captureGate.request([this](CaptureGate::Completion done) {
+-        m_captureCallback=std::move(done);markDirty();requestFrame();return true;
++        m_captureCallback=std::move(done);markDirty();return true;
+     }, [self=QPointer<CompositorVulkanRenderer>(this), callback=std::move(callback)](QImage image) {
+         if (!self || !callback) return;
+         if (!self->captureAccessAllowed()) image = {};
+@@ -1196,7 +1196,10 @@
+         if (!self->m_active || self->m_paused || self->m_stopped || self->m_shutdown || self->m_fatal) return;
+         ++self->m_actualFrameCallbackCount;
+         self->m_outputFrameAvailable = true;
+-        QMetaObject::invokeMethod(self, "requestFrame", Qt::QueuedConnection);
++        // KMS reports availability after presentation and may report it again
++        // via the generic flip signal. On this GUI thread requestFrame only
++        // arms the single-shot timer; rendering never runs inside the callback.
++        self->requestFrame();
+     }
+ }
+ void CompositorVulkanRenderer::framePresentedThunk(void *opaque, uint64_t token, uint64_t generation,
+--- /dev/null
++++ b/linux-desktop/native-session/platform_state_timer.h
+@@ -0,0 +1,42 @@
++#pragma once
++#include <QTimer>
++
++// GUI thread. A burst gets one trailing snapshot of the latest counters.
++// Lifecycle transitions publish directly and supersede a pending snapshot.
++class PlatformStateTimer final : public QTimer
++{
++public:
++    void configure(bool hasDestination, bool periodic)
++    {
++        stop();
++        m_enabled = hasDestination;
++        m_retried = false;
++        setInterval(250);
++        setSingleShot(!periodic);
++        if (m_enabled && periodic) start();
++    }
++
++    void countersChanged()
++    {
++        if (m_enabled && isSingleShot() && !isActive()) start();
++    }
++
++    void published()
++    {
++        m_retried = false;
++        if (isSingleShot() && isActive()) stop();
++    }
++
++    void writeFailed()
++    {
++        // A transient error on the last frame must not require another redraw.
++        if (!m_retried) {
++            m_retried = true;
++            countersChanged();
++        }
++    }
++
++private:
++    bool m_enabled = false;
++    bool m_retried = false;
++};
+--- a/linux-desktop/native-session/platform_integration.h
++++ b/linux-desktop/native-session/platform_integration.h
+@@ -4,8 +4,7 @@
+ #include <qpa/qplatformvulkaninstance.h>
+ #include <QImage>
+ #include <QScopedPointer>
+-#include <QElapsedTimer>
+-#include <QTimer>
++#include "platform_state_timer.h"
+ #include "logind_bridge.h"
+ #include "drm_output.h"
+ #include "input_backend.h"
+@@ -92,8 +91,7 @@
+     QString m_lastState;
+     QStringList m_stateHistory;
+     quint64 m_presentedFrames = 0;
+-    QTimer m_telemetryTimer;
+-    QElapsedTimer m_stateWriteTimer;
++    PlatformStateTimer m_telemetryTimer;
+     quint64 m_finalQueuedFrames = 0;
+     quint64 m_finalCopiedBytes = 0;
+     quint64 m_finalCursorUploads = 0;
+--- a/linux-desktop/native-session/platform_integration.cpp
++++ b/linux-desktop/native-session/platform_integration.cpp
+@@ -52,7 +52,6 @@
+     : m_lifetime(new QObject), m_args(args)
+ {
+     g_instance = this;
+-    m_telemetryTimer.setInterval(250);
+     ensureCallbackContext();
+ }
+ 
+@@ -80,7 +79,8 @@
+     const QPointer<QObject> context(m_callbackContext.data());
+     m_initializing = true;
+     m_failed = false;
+-    m_telemetryTimer.start();
++    m_telemetryTimer.configure(!qEnvironmentVariableIsEmpty("MACOS_LOGIN_PLATFORM_STATE_JSON"),
++                               !vulkanEnabled() || m_presentWindowTiming.enabled());
+     m_logind.reset(new LogindBridge);
+     QString error;
+     const bool controlled = m_logind->acquire(QStringLiteral("macos-linux-wayland"), &error);
+@@ -103,6 +103,13 @@
+         return;
+     }
+     m_input.reset(new InputBackend);
++    if (m_telemetryTimer.isSingleShot()) {
++        // Hardware cursor updates and locked pointer motion need not produce a frame.
++        QObject::connect(m_input.data(), &InputBackend::motionCountChanged, context.data(),
++                         [this] { m_telemetryTimer.countersChanged(); });
++        QObject::connect(m_output.data(), &DrmOutput::cursorCountersChanged, context.data(),
++                         [this] { m_telemetryTimer.countersChanged(); });
++    }
+     const bool inputReady = m_input->initialize(m_logind.data(), m_logind->seat(), m_output->geometry().size(), &error);
+     if (!context) return;
+     if (!inputReady) { failSession(error); return; }
+@@ -177,7 +184,11 @@
+             if (auto *vulkan = dynamic_cast<MacosLinuxVulkanNativeInterface *>(m_nativeInterface.data()))
+                 vulkan->notifyFramePresented(count);
+             if (!context || !owner || owner->deviceEpoch() != epoch || !owner->allDevicesAvailable()) return;
+-            writeState(QStringLiteral("frame-presented"));
++            // Publish first presentation and post-resume readiness immediately.
++            if (m_lastState != QStringLiteral("frame-presented"))
++                writeState(QStringLiteral("frame-presented"));
++            else
++                m_telemetryTimer.countersChanged();
+         });
+     QObject::connect(m_output.data(), &DrmOutput::externalFramePresented, context.data(),
+         [this](quint64 token, const MacosVulkanPresentationTiming &timing) {
+@@ -418,13 +429,11 @@
+     }
+     if (m_input) m_finalMotionEvents = m_input->motionEvents();
+     const bool changed = state != m_lastState;
+-    const bool frameState = state == QStringLiteral("frame-presented");
+     if (changed) {
+         m_lastState = state;
+         m_stateHistory.append(state);
+         while (m_stateHistory.size() > 64) m_stateHistory.removeFirst();
+     }
+-    if (frameState && m_stateWriteTimer.isValid() && m_stateWriteTimer.elapsed() < 250 && m_presentedFrames > 1) return;
+     const QString path = qEnvironmentVariable("MACOS_LOGIN_PLATFORM_STATE_JSON");
+     if (path.isEmpty()) return;
+     QJsonArray states;
+@@ -463,9 +472,10 @@
+     QString writeError;
+     if (!TransientJsonWriter::replace(path, QJsonDocument(root).toJson(QJsonDocument::Compact), &writeError)) {
+         if (m_initializing) qFatal("macoslinux-drm: cannot write platform state: %s", qPrintable(writeError));
+-        return;
+-    }
+-    m_stateWriteTimer.restart();
++        if (failureReason.isEmpty()) m_telemetryTimer.writeFailed();
++        return;
++    }
++    m_telemetryTimer.published();
+ }
+ 
+ void MacosLinuxIntegration::failSession(const QString &reason)
+@@ -495,7 +505,7 @@
+         if (!lifetime) return;
+     }
+     m_deferredBlackoutPause = {};
+-    m_telemetryTimer.stop();
++    m_telemetryTimer.configure(false, false);
+     if (qApp) qApp->setProperty("macosNativeSessionActive", false);
+     if (!lifetime) return;
+     if (m_input) {
+--- a/linux-desktop/native-session/input_backend.h
++++ b/linux-desktop/native-session/input_backend.h
+@@ -81,6 +81,9 @@
+      * failure is not reported by this test-only entry. */
+     void testRemovePointerDevice(const QString &device) { releasePointerDevice(device); }
+ #endif
++
++signals:
++    void motionCountChanged();
+ 
+ private slots:
+     void dispatch();
+--- a/linux-desktop/native-session/input_backend.cpp
++++ b/linux-desktop/native-session/input_backend.cpp
+@@ -654,6 +654,7 @@
+     };
+     motion.next = clampToOutput(motion.next);
+     ++m_motionEvents;
++    emit motionCountChanged();
+     QCoreApplication::sendEvent(m_targetWindow, &motion);
+     if (motion.locked || !m_targetWindow) return;
+     m_pointer = clampToOutput(motion.next);
+--- a/linux-desktop/native-session/drm_output.h
++++ b/linux-desktop/native-session/drm_output.h
+@@ -98,6 +98,7 @@
+ 
+ signals:
+     void framePresented(quint64 count);
++    void cursorCountersChanged();
+     void externalFramePresented(quint64 token, const MacosVulkanPresentationTiming &timing);
+     void outputFailed(const QString &reason);
+ 
+--- a/linux-desktop/native-session/drm_output.cpp
++++ b/linux-desktop/native-session/drm_output.cpp
+@@ -374,8 +374,14 @@
+ bool DrmOutput::updateHardwareCursor(const QImage &image, const QPoint &position,
+                                      const QPoint &hotspot, bool shapeChanged, QString *error)
+ {
+-    if (m_peers.isEmpty()) return showLocalCursor(image, position, hotspot, shapeChanged, error);
+-    return routeCursor(image, position, hotspot, shapeChanged, error);
++    const auto uploads = m_cursorUploads;
++    const auto moves = m_cursorMoves;
++    const bool ok = m_peers.isEmpty()
++        ? showLocalCursor(image, position, hotspot, shapeChanged, error)
++        : routeCursor(image, position, hotspot, shapeChanged, error);
++    if (uploads != m_cursorUploads || moves != m_cursorMoves)
++        emit cursorCountersChanged();
++    return ok;
+ }
+ 
+ bool DrmOutput::showLocalCursor(const QImage &image, const QPoint &position,

@@ -1,0 +1,9 @@
+config BR2_PACKAGE_PLANUX_NVIDIA
+	bool "Planux NVIDIA driver userspace"
+	depends on BR2_x86_64 && BR2_TOOLCHAIN_USES_GLIBC
+	depends on BR2_PACKAGE_LIBGLVND && BR2_PACKAGE_WAYLAND
+	depends on BR2_PACKAGE_MESA3D_OPENGL_EGL && BR2_PACKAGE_MESA3D_OPENGL_GLX
+	depends on BR2_PACKAGE_KMOD_TOOLS
+	help
+	  Install matching NVIDIA vendor libraries, GSP firmware and tools.
+	  Planux builds the open kernel modules against its native UEFI kernel.

@@ -16,7 +16,7 @@
 #include "sway/server.h"
 #include "sway/tree/root.h"
 
-#define SLEEP_SOCKET "/run/planux-sway/sleep-lock.sock"
+#define SLEEP_SOCKET "/run/planux-session/sleep-lock.sock"
 
 extern char **environ;
 static int listener_fd = -1;
@@ -115,7 +115,7 @@ static int accept_request(int fd, uint32_t mask, void *data)
 void planux_sleep_lease_init(void)
 {
 	const char *runtime = getenv("XDG_RUNTIME_DIR");
-	if (!runtime || strcmp(runtime, "/run/planux-sway") != 0) {
+	if (!runtime || strcmp(runtime, "/run/planux-session") != 0) {
 		return;
 	}
 	struct sockaddr_un address = { .sun_family = AF_UNIX, .sun_path = SLEEP_SOCKET };

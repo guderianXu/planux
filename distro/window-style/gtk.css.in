@@ -1,0 +1,60 @@
+/* GTK 3 CSD. Let toolbars with taller interactive children grow naturally. */
+window.background.csd {
+    border-radius: 0 0 ${radius}px ${radius}px;
+}
+window.csd > decoration {
+    transition: box-shadow ${focusDuration}ms ease-out, border-color ${focusDuration}ms ease-out;
+    margin: ${shadowExtent}px;
+    border-radius: ${radius}px;
+    border: ${border}px solid rgba($edge, $borderAlpha);
+    box-shadow: 0 ${shadowOffset}px ${shadowBlur}px rgba(0, 0, 0, $shadowAlpha);
+}
+window.csd > decoration:backdrop {
+    border-color: rgba($edge, $inactiveBorderAlpha);
+    box-shadow: 0 ${shadowOffset}px ${shadowBlur}px rgba(0, 0, 0, $inactiveShadowAlpha);
+}
+window.background headerbar.titlebar,
+window.background headerbar.titlebar.default-decoration {
+    min-height: ${titleHeight}px;
+    padding: 0 6px 0 0;
+    border: none;
+    background-image: none;
+    background-color: $header;
+    color: $text;
+    border-radius: ${radius}px ${radius}px 0 0;
+    box-shadow: inset 0 -1px rgba(0, 0, 0, 0.10);
+}
+headerbar .title {
+    transition: opacity ${focusDuration}ms ease-out;
+    font-size: ${titleSize}px;
+    font-weight: $titleWeight;
+}
+headerbar:backdrop .title { opacity: $inactiveTitle; }
+headerbar box.left { margin-left: ${gtkInset}px; }
+headerbar button.titlebutton:not(.appmenu) {
+    transition: opacity ${focusDuration}ms ease-out;
+    min-width: ${gtkHit}px;
+    min-height: ${buttonHit}px;
+    background-size: ${buttonDiameter}px ${buttonDiameter}px;
+}
+headerbar button.titlebutton image { transition: opacity ${pressDuration}ms ease-out; }
+headerbar:backdrop button.titlebutton { opacity: $inactiveControls; }
+headerbar:backdrop box.planux-controls-hovered button.titlebutton,
+headerbar:backdrop button.titlebutton:hover,
+headerbar:backdrop button.titlebutton:focus { opacity: 1; }
+window.csd.maximized > decoration,
+window.csd.fullscreen > decoration,
+window.csd.tiled > decoration {
+    transition: none;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+}
+window.background.csd.maximized,
+window.background.csd.fullscreen,
+window.background.csd.tiled,
+window.background.csd.maximized headerbar.titlebar,
+window.background.csd.fullscreen headerbar.titlebar,
+window.background.csd.tiled headerbar.titlebar { border-radius: 0; }

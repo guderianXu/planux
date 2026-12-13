@@ -1,0 +1,13 @@
+config BR2_PACKAGE_PYTHON_NVITOP
+	bool "nvitop"
+	depends on BR2_PACKAGE_PYTHON3
+	select BR2_PACKAGE_PYTHON3_CURSES
+	select BR2_PACKAGE_PYTHON3_ZLIB
+	select BR2_PACKAGE_NCURSES_WCHAR
+	select BR2_PACKAGE_PYTHON_NVIDIA_ML_PY
+	select BR2_PACKAGE_PYTHON_PSUTIL
+	help
+	  Interactive terminal monitor for NVIDIA GPUs and their processes.
+	  GPU monitoring requires a working NVIDIA driver with NVML.
+
+	  https://github.com/XuehaiPan/nvitop

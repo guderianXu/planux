@@ -1,0 +1,70 @@
+import QtQuick
+import QtQuick.Window
+import MacosDesktop
+import MacosDesktop.WindowControls
+
+Window {
+    id: host
+    width: 540
+    height: 360
+    visible: true
+    property bool compositorManagedGeometry: false
+
+    WindowFrame {
+        id: frame
+        anchors.fill: parent
+        title: "窗口测试"
+    }
+
+    function check(condition, message) {
+        if (!condition)
+            throw new Error(message)
+    }
+
+    function findItem(item, name) {
+        if (item.objectName === name)
+            return item
+        for (const child of item.children) {
+            const match = findItem(child, name)
+            if (match)
+                return match
+        }
+        return null
+    }
+
+    Timer {
+        interval: 120
+        running: true
+        onTriggered: {
+            try {
+                host.check(frame.titleBarHeight === WindowStyle.titleHeight, "title bar")
+                for (let i = 0; i < 3; ++i) {
+                    const button = host.findItem(frame, "traffic-light-" + i)
+                    host.check(button && button.width === WindowStyle.buttonHit, "button hit area")
+                    const center = button.mapToItem(frame, button.width / 2, button.height / 2)
+                    const expected = WindowStyle.buttonInset + WindowStyle.buttonDiameter / 2
+                                   + i * WindowStyle.buttonPitch
+                    host.check(center.x === expected && Math.abs(center.y - frame.titleBarHeight / 2) <= 0.5,
+                               "button alignment " + i)
+                }
+                host.check(frame.cornerRadius === WindowStyle.radius, "floating corners")
+                host.check(frame.x === WindowStyle.shadowExtent, "shadow margin")
+                const initialWidth = frame.width
+                WindowStyle.reduceMotion = true
+                frame.frameActive = false
+                host.check(WindowStyle.transition === 0 && frame.emphasis === 0, "reduced motion")
+                host.check(frame.width === initialWidth, "focus must preserve geometry")
+                host.compositorManagedGeometry = true
+                host.check(frame.flushEdges && !frame.cornerRadius && !frame.shadowMargin, "flush edges")
+                host.check(frame.width === host.width && frame.height === host.height, "maximized bounds")
+                host.compositorManagedGeometry = false
+                host.check(frame.width === initialWidth && frame.cornerRadius === WindowStyle.radius, "restore")
+                console.log("Window frame checks passed")
+                Qt.quit()
+            } catch (error) {
+                console.error(error)
+                Qt.exit(1)
+            }
+        }
+    }
+}

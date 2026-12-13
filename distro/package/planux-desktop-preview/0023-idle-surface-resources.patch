@@ -1,0 +1,197 @@
+Release unused wallpaper images, suspend hidden backdrop captures and
+pause the settings gesture preview outside the presented viewport.
+
+--- a/linux-desktop/qml/MacosDesktop/GlassSurface.qml
++++ b/linux-desktop/qml/MacosDesktop/GlassSurface.qml
+@@ -6,7 +6,7 @@
+     property string variant: "module"
+     readonly property bool dockSurface: variant === "dock"
+     readonly property bool opaqueDock: dockSurface && ThemeTokens.reduceTransparency
+-    readonly property bool blurDock: dockSurface && !opaqueDock && backdropItem !== null
++    readonly property bool blurDock: visible && dockSurface && !opaqueDock && backdropItem !== null
+         && GraphicsInfo.api !== GraphicsInfo.Software
+     property bool subdued: false
+     property bool fallback: false
+@@ -21,6 +21,8 @@
+     property Item backdropItem: null
+     property string backdropMappingRevision: ""
+     property bool samplesBackdrop: backdropItem !== null && (variant === "dock" || (variant === "module" && !fallback))
++    readonly property bool blurModule: visible && variant === "module" && samplesBackdrop
++        && GraphicsInfo.api !== GraphicsInfo.Software
+     property real cornerRadius: variant === "panel" ? 28 : (variant === "dock" ? 20 : 32)
+     property real surfaceOpacity: variant === "panel" ? 0.74 : (variant === "dock" ? 0.54 : 0.90)
+     readonly property string materialPath: fallback ? "solidFallback"
+@@ -29,7 +31,8 @@
+ 
+     Image {
+         anchors.fill: parent
+-        source: assetProvider["wallpaper/macos-forest-hires.png"]
++        // Invisible Images still decode their source. Only panels use this layer.
++        source: visible ? (assetProvider["wallpaper/macos-forest-hires.png"] || "") : ""
+         fillMode: Image.PreserveAspectCrop
+         visible: !surface.samplesBackdrop && surface.variant === "panel"
+         opacity: surface.fallback ? 0.01 : (surface.variant === "panel" ? 0.04 : 0.02)
+@@ -45,13 +48,13 @@
+         sourceItem: surface.blurDock ? surface.backdropItem : null
+         textureSize: Qt.size(Math.max(1, Math.ceil(width / 4)), Math.max(1, Math.ceil(height / 4)))
+         sourceRect: {
++            if (!sourceItem) return Qt.rect(0, 0, 1, 1)
+             var revision = surface.backdropMappingRevision
+             var localGeometry = surface.x + surface.y + surface.width + surface.height
+-            if (!surface.backdropItem) return Qt.rect(0, 0, 1, 1)
+-            var point = surface.mapToItem(surface.backdropItem, 0, 0)
++            var point = surface.mapToItem(sourceItem, 0, 0)
+             return Qt.rect(point.x, point.y, surface.width, surface.height)
+         }
+-        live: true
++        live: sourceItem !== null
+         hideSource: false
+         recursive: false
+     }
+@@ -72,23 +75,23 @@
+         objectName: "moduleBackdropTexture"
+         anchors.fill: parent
+         visible: false
+-        sourceItem: surface.variant === "module" ? surface.backdropItem : null
++        sourceItem: surface.blurModule ? surface.backdropItem : null
+         sourceRect: {
++            if (!sourceItem) return Qt.rect(0, 0, 1, 1)
+             // Explicit dependency propagated from scene/Flickable/viewport.
+             var revision = surface.backdropMappingRevision
+             var localGeometry = surface.x + surface.y + surface.width + surface.height
+-            if (!surface.backdropItem) return Qt.rect(0, 0, 1, 1)
+-            var point = surface.mapToItem(surface.backdropItem, 0, 0)
++            var point = surface.mapToItem(sourceItem, 0, 0)
+             return Qt.rect(point.x, point.y, surface.width, surface.height)
+         }
+-        live: true
++        live: sourceItem !== null
+         hideSource: false
+         recursive: false
+     }
+     ShaderEffect {
+         objectName: "moduleRoundedBlur"
+         anchors.fill: parent
+-        visible: surface.samplesBackdrop && surface.variant === "module"
++        visible: surface.blurModule
+         property var source: moduleTexture
+         property vector2d texelSize: Qt.vector2d(1 / Math.max(1, width), 1 / Math.max(1, height))
+         property vector2d itemSize: Qt.vector2d(width, height)
+--- a/linux-desktop/qml/MacosDesktop/TopBar.qml
++++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+@@ -514,6 +514,9 @@
+         if (wallpaperReady && String(wallpaperImage.source) === String(wallpaperSource)) {
+             // Already-rendered pixels satisfy a same-source confirmation without
+             // another decode. An Error/Loading slot still needs the retry below.
++            // A -> B -> A while B is decoding. Drop B and its decoded pixels.
++            const pending = wallpaperSlot === 0 ? wallpaperSecond : wallpaperFirst
++            pending.source = ""
+             wallpaperImage.requestRevision = wallpaperRevision
+             return
+         }
+@@ -525,8 +528,13 @@
+     }
+     function wallpaperImageStatus(image, slot) {
+         if (image.request !== wallpaperRequest || String(image.source) !== String(wallpaperSource)) return
+-        if (image.status === Image.Ready) wallpaperSlot = slot
+-        else if (image.status === Image.Error)
++        if (image.status === Image.Ready) {
++            // Keep the last good image through failures. Once the replacement
++            // is ready, the top bar no longer needs the old full-size texture.
++            const previous = slot === 0 ? wallpaperSecond : wallpaperFirst
++            wallpaperSlot = slot
++            if (image.request === wallpaperRequest && wallpaperSlot === slot) previous.source = ""
++        } else if (image.status === Image.Error)
+             wallpaperLoadFailed(image.source, wallpaperReady ? wallpaperImage.source : "", image.requestRevision)
+     }
+     onWallpaperSourceChanged: stageWallpaper()
+--- a/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
+@@ -254,6 +254,7 @@
+             }
+             SettingsPane {
+                 id: pane
++                hostPresented: settings.presentationVisible
+                 anchors.left: sidebar.right
+                 anchors.right: parent.right
+                 anchors.top: parent.top
+--- a/linux-desktop/qml/MacosDesktop/SettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+@@ -22,6 +22,7 @@
+     property string title: "通用"
+     property string route: "desktop-dock"
+     property var dockPreviewState: null
++    property bool hostPresented: true
+     property bool wifiRoute: pane.title === "Wi‑Fi"
+     property bool appearanceRoute: pane.title === "外观"
+     property bool bluetoothRoute: pane.title === "蓝牙"
+@@ -452,6 +453,7 @@
+         sourceComponent: Component {
+             TrackpadSettingsPane {
+                 id: trackpadSettingsPane
++                hostPresented: pane.hostPresented
+             }
+         }
+     }
+--- a/linux-desktop/qml/MacosDesktop/TrackpadSettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/TrackpadSettingsPane.qml
+@@ -6,7 +6,8 @@
+ Item {
+     id: pane
+     objectName: "trackpadSettingsPane"
+-    SettingsDomainState { id: domainState; domain: "trackpad" }
++    property bool hostPresented: true
++    SettingsDomainState { id: domainState; domain: "trackpad"; active: pane.hostPresented }
+     property var state: domainState.state
+     property int tab: 0
+     property string demo: "tap"
+@@ -120,6 +121,9 @@
+             spaces: 7017, notifications: 7017, mission: 7017, expose: 7017,
+             apps: 7017, desktop: 7017
+         })[gesture]
++        // A clipped Flickable child can be visible while entirely off screen.
++        readonly property bool playing: visible && pane.hostPresented && width > 0 && height > 0
++            && y + height > scroll.contentY && y < scroll.contentY + scroll.height
+         property real phase: 0
+         readonly property real scenePhase: gesture === "zoom" ? (phase * 2) % 1 : phase
+         height: width * 141 / 460
+@@ -129,20 +133,25 @@
+             from: 0; to: 1
+             duration: preview.duration
+             loops: Animation.Infinite
+-            running: preview.visible
++            running: preview.playing
+         }
+         function restartPreview() {
+             phase = 0
+-            if (visible)
++            if (playing) {
+                 playback.restart()
+-            requestPaint()
++                requestPaint()
++            }
+         }
+         onGestureChanged: restartPreview()
+         onNaturalChanged: if (gesture === "scroll" || gesture === "spaces" || gesture === "pages") restartPreview()
+         onCornerClickChanged: if (gesture === "secondary") restartPreview()
+-        onPhaseChanged: requestPaint()
+-        onDarkChanged: requestPaint()
+-        onWidthChanged: requestPaint()
++        onPlayingChanged: {
++            if (playing) requestPaint()
++            else phase = 0
++        }
++        onPhaseChanged: if (playing) requestPaint()
++        onDarkChanged: if (playing) requestPaint()
++        onWidthChanged: if (playing) requestPaint()
+ 
+         function ease(start, end) {
+             const t = Math.max(0, Math.min(1, (scenePhase - start) / (end - start)))
+@@ -226,6 +235,7 @@
+         }
+ 
+         onPaint: {
++            if (!playing) return
+             const c = getContext("2d")
+             c.reset()
+             c.clearRect(0, 0, width, height)

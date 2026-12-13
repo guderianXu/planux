@@ -1,0 +1,217 @@
+diff --git a/linux-desktop/CMakeLists.txt b/linux-desktop/CMakeLists.txt
+index 2569ff5..92efa8a 100755
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -374,6 +374,7 @@ qt_add_qml_module(macos-desktop-shell
+         qml/MacosDesktop/FinderFileIcon.qml
+         qml/MacosDesktop/FinderPreviewSettings.qml
+         qml/MacosDesktop/FinderRasterThumbnail.qml
++        qml/MacosDesktop/ShortcutGuide.qml
+         qml/MacosDesktop/SettingsWindow.qml
+         qml/MacosDesktop/SettingsSidebar.qml
+         qml/MacosDesktop/SearchField.qml
+diff --git a/linux-desktop/qml/MacosDesktop/AppRoot.qml b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+index 45b7fc4..2cdb262 100755
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -1124,7 +1124,7 @@ Window {
+         onTrayMenuRequested: function(row, anchor) { root.openTrayMenu(row, anchor) }
+         foregroundState: root.foregroundState
+         activeApplicationName: root.foregroundDisplayName
+-        showBuiltinMenus: !root.nativeForeground && (root.active || viewer.active || finder.active || settings.active || activityMonitor.active || activityMonitor.inspectorActive || (root.terminalWindow && root.terminalWindow.active) || (documents.activeEditorWindow && documents.activeEditorWindow.active) || root.terminalMenuOpen || desktopSurface.globalMenuOpen)
++        showBuiltinMenus: !root.nativeForeground && (root.active || viewer.active || finder.active || settings.active || settings.guideActive || activityMonitor.active || activityMonitor.inspectorActive || (root.terminalWindow && root.terminalWindow.active) || (documents.activeEditorWindow && documents.activeEditorWindow.active) || root.terminalMenuOpen || desktopSurface.globalMenuOpen)
+         standaloneSession: root.standaloneSession
+         desktopRefreshAvailable: root.standaloneSession && typeof hostDesktopRefresh !== "undefined" && hostDesktopRefresh
+         onLogoutRequested: root.confirmSessionAction(false)
+@@ -1466,6 +1466,7 @@ Window {
+         x: settings.compositorManagedGeometry ? settings.compositorGeometryX : root.contentGlobalOrigin.x + Math.max(12, Math.round((root.width - settings.fittedWidth) / 2))
+         y: settings.compositorManagedGeometry ? settings.compositorGeometryY : root.contentGlobalOrigin.y + Math.max(12, Math.round((root.height - settings.fittedHeight) / 2) + 16)
+         modalDimmed: root.controlCenterOpen
++        onGuideActiveChanged: if (guideActive) root.enterBuiltin("系统设置")
+         onActiveChanged: if(active) root.enterBuiltin("系统设置")
+     }
+     ActivityMonitorWindow {
+diff --git a/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml b/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml
+index 3c4e2d9..e5a1829 100755
+--- a/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml
++++ b/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml
+@@ -43,6 +43,14 @@ QtObject {
+         // must refresh menu eligibility even when selection/path stayed equal.
+         const metadataRevision = model ? model.metadataRevision : 0
+         const selected = open && !!model && model.selectedPath !== ""
++        const guide = !!owner && owner.fixtureKind === "shortcut-guide"
++        if (guide && title === "app") return [
++            item("about", "关于系统设置"), item("close", "关闭键盘快捷键", open, "Ctrl+W")]
++        if (guide && title === "显示") return [
++            item("search", "搜索快捷键", open, "Ctrl+F"), item("clearFilter", "查看全部", open),
++            divider(), item("fullscreen", "进入或退出全屏幕", open)]
++        if (title === "帮助" && owner && typeof owner.showShortcutGuide === "function")
++            return [item("shortcutGuide", "键盘快捷键…", open), item("help", "系统设置帮助")]
+         if (viewer && title === "app") return [
+             item("about", "关于图片查看器"), item("hide", "隐藏图片查看器", open), item("close", "退出图片查看器", open)]
+         if (viewer && title === "文件") return [
+@@ -237,6 +245,8 @@ QtObject {
+         case "goTo": owner.showGoToFolder(); break
+         case "settingsBack": owner.navigateBack(); break
+         case "settingsForward": owner.navigateForward(); break
++        case "shortcutGuide": owner.showShortcutGuide(); break
++        case "clearFilter": owner.resetFilters(); break
+         case "search": owner.focusMenuSearch(); break
+         case "undo": editor.undo(); break
+         case "redo": editor.redo(); break
+diff --git a/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml b/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
+index ebba973..086be3f 100755
+--- a/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
+@@ -55,6 +55,7 @@ Item {
+     property int optionMenuLeft: 0
+     property int optionMenuTop: 0
+     property var optionSetting: ({})
++    signal shortcutGuideRequested()
+     signal infoRequested(string label)
+     signal detailChanged(string title)
+ 
+@@ -282,8 +283,9 @@ Item {
+                 section("",[link("高级…","security-advanced")])]
+         }
+         if (kind === "键盘") return [
++            section("",[link("键盘快捷键…","keyboard-shortcuts","keyboard","按应用或组合键查找操作说明")]),
+             section("",[unavailableSlider("键重复速率"),unavailableSlider("重复前延迟")]),
+-            section("",[unavailableToggle("在光线较弱时调整键盘亮度"),unavailableSlider("键盘亮度"),link("闲置后关闭键盘背光灯","keyboard-backlight"),link("按下地球仪键时","keyboard-globe"),unavailableToggle("键盘导航","使用键盘在控制项之间移动焦点。"),link("键盘快捷键…","keyboard-shortcuts")]),
++            section("",[unavailableToggle("在光线较弱时调整键盘亮度"),unavailableSlider("键盘亮度"),link("闲置后关闭键盘背光灯","keyboard-backlight"),link("按下地球仪键时","keyboard-globe"),unavailableToggle("键盘导航","使用键盘在控制项之间移动焦点。")]),
+             section("文字输入",[link("输入法","keyboard-input", "keyboard"),link("自定义短语…","keyboard-replacements")]),
+             section("听写",[unavailableToggle("听写","在可以输入文本的位置使用语音输入。"),link("语言","dictation-language"),link("麦克风来源","dictation-microphone"),link("快捷键","dictation-shortcut"),link("关于听写与隐私…","dictation-privacy")]),
+             section("",[link("设置键盘…","keyboard-setup")])]
+@@ -303,7 +305,6 @@ Item {
+         if (route === "vpn-add") return [section("VPN 类型",[unavailable("IKEv2"),unavailable("L2TP over IPSec"),unavailable("Cisco IPSec"),unavailable("WireGuard")],"VPN 配置添加尚未提供。已有配置可在 VPN 页面连接和断开。")]
+         if (route === "spotlight-privacy") return [section("搜索隐私",[],"添加你不希望出现在搜索结果中的位置。","排除位置管理尚未提供")]
+         if (route.indexOf("privacy-") === 0) return [section("",[],"请求访问此项功能的应用程序将在这里显示。","权限列表尚未提供")]
+-        if (route === "keyboard-shortcuts") return [section("",[unavailable("调度中心"),unavailable("键盘"),unavailable("输入法"),unavailable("截屏"),unavailable("服务"),unavailable("聚焦"),unavailable("辅助功能"),unavailable("修饰键")],"快捷键设置尚未提供。")]
+         if (route === "keyboard-input") return [
+             section("当前输入源",[valueRow("简体拼音与 ABC", "已启用", "当前系统安装的 Rime 方案为简体拼音。")]),
+             section("候选窗口",[
+@@ -363,6 +364,7 @@ Item {
+     function activateRow(row, item) {
+         if (row.type === "vpnRefresh") { if (rowIsInteractive(row)) refresh() }
+         else if (row.type === "toggle" && row.service === "vpn") { if (rowIsInteractive(row)) applyToggle(row.service,row.action,row.checked !== true,row.extra) }
++        else if (row.route === "keyboard-shortcuts") shortcutGuideRequested()
+         else if (row.route) openDetail(row)
+         else if (row.type === "action") {
+             if (row.writable) applySetting(row.service,row.action,row.extra || ({}))
+diff --git a/linux-desktop/qml/MacosDesktop/SettingsPane.qml b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+index 2dce9ae..078fb12 100755
+--- a/linux-desktop/qml/MacosDesktop/SettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+@@ -36,6 +36,7 @@ Item {
+     readonly property bool generalHomeAtTop: generalRoute && (generalPage.item ? generalPage.item.homeAtTop : generalSubpage === "")
+     readonly property string batteryToolbarStatus: batteryRoute ? (batteryPage.item ? batteryPage.item.toolbarStatus : "") : ""
+     readonly property bool batteryCharging: batteryRoute && (batteryPage.item ? batteryPage.item.state.charging === true : false)
++    signal shortcutGuideRequested()
+     signal generalNavigationRequested(string value)
+     SettingsServiceState { id: generalReader; service: "general"; active: pane.generalRoute && pane.visible }
+     SettingsServiceState { id: sharingReader; service: "sharing"; active: pane.generalRoute && pane.generalSubpage === "sharing" && pane.visible }
+@@ -463,6 +464,7 @@ Item {
+         pageActive: pane.catalogRoute
+         sourceComponent: Component {
+             SettingsCatalogPane {
++                onShortcutGuideRequested: pane.shortcutGuideRequested()
+                 id: settingsCatalogPane
+                 pageTitle: pane.catalogRoute ? pane.title : ""
+                 pageKind: pageTitle
+diff --git a/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml b/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
+index 2a7571e..cbb8ff9 100755
+--- a/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
+@@ -12,6 +12,7 @@ Item {
+     property var accountState: ({})
+     property string accountName: "当前用户"
+     property string accountSubtitle: "本地账户"
++    signal shortcutGuideRequested()
+     signal selectedChangedByUser(string value)
+     signal searchTextChangedByUser(string value)
+ 
+@@ -64,6 +65,8 @@ Item {
+         var query = sidebar.searchText.trim().toLowerCase()
+         if (query === "") return []
+         var result = []
++        if (["键盘快捷键", "快捷键说明", "热键", "shortcuts"].some(alias => alias.includes(query)))
++            result.push("键盘快捷键")
+         var routes = sidebar.allRoutes()
+         for (var i = 0; i < routes.length; ++i) {
+             if (String(routes[i]).toLowerCase().indexOf(query) !== -1 || sidebar.displayLabel(routes[i]).toLowerCase().indexOf(query) !== -1) result.push(routes[i])
+@@ -82,6 +85,7 @@ Item {
+ 
+     function iconAssetKey(label) {
+         label = sidebar.canonicalRoute(label)
++        if (label === "键盘快捷键") label = "键盘"
+         if (label === "通用") {
+             var nativeIcon = assetProvider["settings/general-native/general.png"]
+             if (nativeIcon !== undefined && String(nativeIcon).indexOf("fallback") === -1)
+@@ -256,7 +260,10 @@ Item {
+             Accessible.name: sidebar.displayLabel(row.label)
+             Accessible.role: Accessible.ListItem
+             Accessible.selected: sidebar.selected === row.label
+-            function activateRow() { sidebar.selected = row.label; sidebar.selectedChangedByUser(row.label) }
++            function activateRow() {
++                if (row.label === "键盘快捷键") sidebar.shortcutGuideRequested()
++                else sidebar.selectedChangedByUser(row.label)
++            }
+             Keys.onReturnPressed: activateRow()
+             Keys.onSpacePressed: activateRow()
+             MouseArea {
+diff --git a/linux-desktop/qml/MacosDesktop/SettingsWindow.qml b/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
+index 5865821..dbdd0fd 100755
+--- a/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
+@@ -22,6 +22,21 @@ AppWindow {
+     readonly property string currentPageTitle: paneRoute.indexOf("general/") === 0
+         ? (generalTitles[paneRoute.substring(8)] || "通用") : displayPageTitle(selectedPane)
+ 
++    property var shortcutGuide: null
++    readonly property bool guideActive: !!shortcutGuide && shortcutGuide.active
++    Component {
++        id: guideComponent
++        ShortcutGuide {
++            parentWindow: settings
++            transitionDock: settings.transitionDock
++        }
++    }
++    function showShortcutGuide() {
++        if (!shortcutGuide) shortcutGuide = guideComponent.createObject(settings)
++        if (shortcutGuide) shortcutGuide.present()
++    }
++    onClosingFixture: if (shortcutGuide && shortcutGuide.fixtureVisible) shortcutGuide.closeFixture()
++
+     function menuRoutes() { return sidebar.allRoutes() }
+     function focusMenuSearch() { sidebar.focusMenuSearch() }
+ 
+@@ -249,6 +264,7 @@ AppWindow {
+                 selected: settings.selectedPane === "共享" ? "通用" : settings.canonicalRoute(settings.selectedPane)
+                 searchText: settings.searchText
+                 entries: settingsFixture.sections || []
++                onShortcutGuideRequested: settings.showShortcutGuide()
+                 onSelectedChangedByUser: function(value) {
+                     settings.navigateRoute(value)
+                 }
+@@ -264,6 +280,7 @@ AppWindow {
+                 title: settings.selectedPane
+                 route: settings.paneRoute
+                 dockPreviewState: settings.dockPreviewState
++                onShortcutGuideRequested: settings.showShortcutGuide()
+                 onGeneralNavigationRequested: function(value) { settings.navigateRoute("general/" + value) }
+             }
+ 
+diff --git a/linux-desktop/qml/MacosDesktop/TopBar.qml b/linux-desktop/qml/MacosDesktop/TopBar.qml
+index 42a55fc..b9ad798 100755
+--- a/linux-desktop/qml/MacosDesktop/TopBar.qml
++++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+@@ -224,7 +224,8 @@ Item {
+         const anchor = ordinaryAnchor(title)
+         if (!anchor || !anchor.visible) return
+         if (!ordinaryMenu.visible) {
+-            const owner = activeApplicationName === "图片查看器" ? imageWindow : activeApplicationName === "文本编辑" ? (finderParentWindow ? finderParentWindow.activeEditorWindow : null) : finderMenus ? finderParentWindow : settingsParentWindow
++            const owner = activeApplicationName === "图片查看器" ? imageWindow : activeApplicationName === "文本编辑" ? (finderParentWindow ? finderParentWindow.activeEditorWindow : null) : finderMenus ? finderParentWindow
++                : settingsParentWindow && settingsParentWindow.guideActive ? settingsParentWindow.shortcutGuide : settingsParentWindow
+             if (!owner) return
+             ordinaryMenuGeneration++
+             ordinaryMenuOwnerWindow = owner

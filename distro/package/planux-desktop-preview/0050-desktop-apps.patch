@@ -1,0 +1,2126 @@
+diff --git a/linux-desktop/CMakeLists.txt b/linux-desktop/CMakeLists.txt
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -179,6 +179,7 @@ qt_add_executable(macos-desktop-shell
+     src/applications/kwin_wayland_backend.cpp
+     src/applications/kwin_wayland_backend.h
+     src/finder/finder_tabs.cpp src/finder/finder_tabs.h
++    src/planux_apps.cpp src/planux_apps.h src/file_job.cpp src/file_tasks.h
+     src/finder/desktop_workspace.cpp
+     src/finder/finder_model.cpp
+     src/finder/finder_model.h
+@@ -277,7 +278,7 @@ set_source_files_properties(qml/MacosDesktop/SettingsLayout.qml
+     PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+ )
+ 
+-target_link_libraries(macos-desktop-shell PRIVATE macos-window-controlsplugin)
++target_link_libraries(macos-desktop-shell PRIVATE macos-window-controlsplugin archive z)
+ add_dependencies(macos-desktop-shell macos-desktop-diagnostics)
+ 
+ set_source_files_properties(qml/MacosDesktop/BatteryHistory.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+@@ -329,7 +330,6 @@ qt_add_qml_module(macos-desktop-shell
+         qml/MacosDesktop/WifiModule.qml
+         qml/MacosDesktop/BluetoothModule.qml
+         qml/MacosDesktop/MirroringModule.qml
+-        qml/MacosDesktop/AirDropModule.qml
+         qml/MacosDesktop/MediaModule.qml
+         qml/MacosDesktop/FocusModule.qml
+         qml/MacosDesktop/ToggleModule.qml
+@@ -351,6 +351,10 @@ qt_add_qml_module(macos-desktop-shell
+         qml/MacosDesktop/BatterySymbol.qml
+         qml/MacosDesktop/BluetoothSymbol.qml
+         qml/MacosDesktop/ControlCenterSymbol.qml
++        qml/MacosDesktop/EditorHost.qml
++        qml/MacosDesktop/PlanuxFileDialog.qml
++        qml/MacosDesktop/ImageViewerWindow.qml
++        qml/MacosDesktop/FinderTools.qml
+         qml/MacosDesktop/TextEditorWindow.qml
+         qml/MacosDesktop/FinderWindow.qml
+         qml/MacosDesktop/FinderSidebar.qml
+@@ -426,13 +430,14 @@ qt_add_qml_module(macos-desktop-shell
+ set_source_files_properties(data/assets/fallback.svg PROPERTIES
+     QT_RESOURCE_ALIAS "fallback.svg"
+ )
+-foreach(dock_asset dock-trash dock-trash-full dock-file dock-folder dock-text-editor)
++foreach(dock_asset dock-trash dock-trash-full dock-file dock-folder dock-text-editor dock-image-viewer)
+     set_source_files_properties(data/assets/${dock_asset}.svg PROPERTIES QT_RESOURCE_ALIAS "${dock_asset}.svg")
+ endforeach()
+ qt_add_resources(macos-desktop-shell fallback_assets
+     PREFIX "/assets/fallback"
+     FILES data/assets/fallback.svg data/assets/dock-trash.svg data/assets/dock-trash-full.svg
+           data/assets/dock-folder.svg data/assets/dock-file.svg data/assets/dock-text-editor.svg
++          data/assets/dock-image-viewer.svg
+ )
+ 
+ qt_add_resources(macos-desktop-shell fixture_assets
+diff --git a/linux-desktop/compositor/screenshot_selection_overlay.cpp b/linux-desktop/compositor/screenshot_selection_overlay.cpp
+index 401afc1..2e171b9 100644
+--- a/linux-desktop/compositor/screenshot_selection_overlay.cpp
++++ b/linux-desktop/compositor/screenshot_selection_overlay.cpp
+@@ -117,6 +117,7 @@ bool ScreenshotSelectionOverlay::start()
+     m_message.clear();
+     clearSelection();
+     m_confirmWhenCaptured = false;
++    m_copyWhenCaptured = false;
+     m_phase = Phase::Capturing;
+     // A Vulkan readback can finish after the user has already pressed Enter.
+     m_window->installEventFilter(this);
+@@ -134,7 +135,7 @@ bool ScreenshotSelectionOverlay::start()
+         self->setAcceptedMouseButtons(Qt::AllButtons);
+         self->setVisible(true);
+         self->update();
+-        if (self->m_confirmWhenCaptured) self->saveScreenshot();
++        if (self->m_confirmWhenCaptured) self->saveScreenshot(self->m_copyWhenCaptured);
+     });
+     if (!accepted && m_phase == Phase::Capturing)
+         showToast(QStringLiteral("当前无法截图，请稍后重试"));
+@@ -171,7 +172,7 @@ void ScreenshotSelectionOverlay::showToast(const QString &message)
+ 
+ QRectF ScreenshotSelectionOverlay::toolbar() const
+ {
+-    const qreal width = std::clamp(this->width() - 16, 16.0, 376.0);
++    const qreal width = std::clamp(this->width() - 16, 16.0, 512.0);
+     constexpr qreal height = 52;
+     const qreal x = std::clamp(m_selection.center().x() - width / 2, 8.0,
+                                std::max(8.0, this->width() - width - 8));
+@@ -214,10 +215,13 @@ void ScreenshotSelectionOverlay::setHoveredAction(std::optional<Action> action)
+ 
+ void ScreenshotSelectionOverlay::activateAction(Action action)
+ {
++    if (action == Action::Copy) { saveScreenshot(true); return; }
+     if (action == Action::Save) { saveScreenshot(); return; }
+     if (action == Action::Cancel) { cancel(); return; }
+     if (action == Action::Undo) {
+-        if (!m_annotations.isEmpty()) m_annotations.removeLast();
++        if (!m_annotations.isEmpty()) m_undone.append(m_annotations.takeLast());
++    } else if (action == Action::Redo) {
++        if (!m_undone.isEmpty()) m_annotations.append(m_undone.takeLast());
+     } else {
+         m_tool = action;
+     }
+@@ -233,6 +237,7 @@ void ScreenshotSelectionOverlay::clearSelection()
+ {
+     m_selection = {};
+     m_annotations.clear();
++    m_undone.clear();
+     m_draft.reset();
+     m_tool = Action::Region;
+     m_dragging = false;
+@@ -253,6 +258,23 @@ void ScreenshotSelectionOverlay::paintAnnotations(QPainter &painter, const QRect
+         switch (annotation.shape) {
+         case Action::Rectangle: painter.drawRect(bounds); break;
+         case Action::Line: painter.drawLine(annotation.start, annotation.end); break;
++        case Action::Mask:
++            painter.save();
++            painter.setRenderHint(QPainter::Antialiasing, false);
++            painter.fillRect(bounds.toAlignedRect(), Qt::black);
++            painter.restore();
++            break;
++        case Action::Arrow: {
++            const QLineF shaft(annotation.start, annotation.end);
++            if (shaft.length() < 1) break;
++            const QPointF unit = (annotation.end - annotation.start) / shaft.length();
++            const QPointF head = unit * std::min(15., shaft.length() * .48);
++            const QPointF wing(-head.y() * .5, head.x() * .5);
++            painter.drawLine(shaft);
++            painter.drawLine(annotation.end, annotation.end - head + wing);
++            painter.drawLine(annotation.end, annotation.end - head - wing);
++            break;
++        }
+         case Action::Ellipse: painter.drawEllipse(bounds); break;
+         default: break;
+         }
+@@ -283,6 +305,16 @@ void ScreenshotSelectionOverlay::drawActionIcon(QPainter &painter, Action action
+     case Action::Rectangle: path.addRoundedRect(QRectF(-7, -5.5, 14, 11), 1.5, 1.5); break;
+     case Action::Line: path.moveTo(-6, 6); path.lineTo(6, -6); break;
+     case Action::Ellipse: path.addEllipse(QRectF(-7, -5.5, 14, 11)); break;
++    case Action::Arrow:
++        path.moveTo(-7, 7); path.lineTo(6, -6); path.lineTo(6, 1);
++        path.moveTo(6, -6); path.lineTo(-1, -6); break;
++    case Action::Mask: painter.fillRect(QRectF(-7, -5, 14, 10), ink); break;
++    case Action::Copy:
++        path.addRect(QRectF(-3, -3, 10, 11));
++        path.moveTo(-7, 4); path.lineTo(-7, -7); path.lineTo(3, -7); break;
++    case Action::Redo:
++        painter.scale(-1, 1);
++        [[fallthrough]];
+     case Action::Undo:
+         path.moveTo(-2, -6); path.lineTo(-7, -1.5); path.lineTo(-2, 3);
+         path.moveTo(-7, -1.5); path.lineTo(2, -1.5);
+@@ -301,13 +333,13 @@ void ScreenshotSelectionOverlay::drawActionIcon(QPainter &painter, Action action
+ 
+ void ScreenshotSelectionOverlay::paintGuide(QPainter &painter, const QRectF &screen, bool preparing)
+ {
+-    const auto width = std::min(328.0, screen.width() - 16);
++    const auto width = std::min(452.0, screen.width() - 16);
+     if (width <= 0) return;
+     const QRectF guide(screen.center().x() - width / 2, 20, width, 42);
+     paintPanel(painter, guide, 12);
+     painter.setPen(panelText);
+-    if (preparing || width < 290) {
+-        const QString text = preparing ? QStringLiteral("正在处理截图…") : QStringLiteral("拖动框选 · Enter 整屏");
++    if (preparing || width < 438) {
++        const QString text = preparing ? QStringLiteral("正在处理截图…") : QStringLiteral("拖动框选 · Enter 保存整屏 · Ctrl+C 仅复制");
+         painter.drawText(guide, Qt::AlignCenter, painter.fontMetrics().elidedText(text, Qt::ElideRight, int(width - 8)));
+         return;
+     }
+@@ -328,7 +360,8 @@ void ScreenshotSelectionOverlay::paintGuide(QPainter &painter, const QRectF &scr
+         painter.drawText(QRectF(cap.right() + 8, y - 12, 44, 24), Qt::AlignVCenter, label);
+     };
+     hint(x + 118, 44, QStringLiteral("Enter"), QStringLiteral("整屏"));
+-    hint(x + 216, 36, QStringLiteral("Esc"), QStringLiteral("取消"));
++    hint(x + 216, 58, QStringLiteral("Ctrl+C"), QStringLiteral("复制"));
++    hint(x + 338, 36, QStringLiteral("Esc"), QStringLiteral("取消"));
+ }
+ 
+ void ScreenshotSelectionOverlay::paintToolbar(QPainter &painter, const QRectF &screen) const
+@@ -343,7 +376,8 @@ void ScreenshotSelectionOverlay::paintToolbar(QPainter &painter, const QRectF &s
+     for (int index = 0; index < int(Action::Count); ++index) {
+         const auto action = Action(index);
+         const auto button = toolbarButton(action);
+-        const bool disabled = action == Action::Undo && m_annotations.isEmpty();
++        const bool disabled = (action == Action::Undo && m_annotations.isEmpty())
++            || (action == Action::Redo && m_undone.isEmpty());
+         const bool hovered = m_hoveredAction == action && !disabled;
+         const bool pressed = m_pressedAction == action && hovered;
+         const bool selected = action == m_tool;
+@@ -373,7 +407,9 @@ void ScreenshotSelectionOverlay::paintToolbar(QPainter &painter, const QRectF &s
+     if (!m_hoveredAction || m_pressedAction) return;
+     static const std::array<QString, int(Action::Count)> labels{
+         QStringLiteral("重新框选"), QStringLiteral("矩形"), QStringLiteral("直线"),
+-        QStringLiteral("椭圆"), QStringLiteral("撤销上一笔"), QStringLiteral("保存选区"),
++        QStringLiteral("椭圆"), QStringLiteral("箭头"), QStringLiteral("实心遮挡"),
++        QStringLiteral("撤销 Ctrl+Z"), QStringLiteral("重做 Ctrl+Shift+Z"),
++        QStringLiteral("仅复制 Ctrl+C"), QStringLiteral("保存并复制 Enter"),
+         QStringLiteral("取消截图")
+     };
+     const auto &label = labels[int(*m_hoveredAction)];
+@@ -453,7 +489,8 @@ void ScreenshotSelectionOverlay::mousePressEvent(QMouseEvent *event)
+         if (toolbar().contains(event->position())) {
+             const auto action = toolbarActionAt(event->position());
+             setHoveredAction(action);
+-            if (action && (*action != Action::Undo || !m_annotations.isEmpty())) {
++            if (action && (*action != Action::Undo || !m_annotations.isEmpty())
++                && (*action != Action::Redo || !m_undone.isEmpty())) {
+                 m_pressedAction = action;
+                 update();
+             }
+@@ -505,9 +542,9 @@ void ScreenshotSelectionOverlay::mouseReleaseEvent(QMouseEvent *event)
+     updateDrag(event->position());
+     if (m_draft) {
+         const QLineF drag(m_draft->start, m_draft->end);
+-        const bool hasShape = m_draft->shape == Action::Line
++        const bool hasShape = (m_draft->shape == Action::Line || m_draft->shape == Action::Arrow)
+             ? drag.length() >= 2 : qAbs(drag.dx()) >= 2 && qAbs(drag.dy()) >= 2;
+-        if (hasShape) m_annotations.append(*m_draft);
++        if (hasShape) { m_annotations.append(*m_draft); m_undone.clear(); }
+         m_draft.reset();
+     }
+     m_dragging = false;
+@@ -543,9 +580,17 @@ bool ScreenshotSelectionOverlay::eventFilter(QObject *watched, QEvent *event)
+     const auto *key = static_cast<QKeyEvent *>(event);
+     const bool confirm = key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter;
+     const bool escape = key->key() == Qt::Key_Escape;
+-    if (m_phase == Phase::Capturing && !confirm && !escape) return false;
++    const bool copy = key->matches(QKeySequence::Copy);
++    if (m_phase == Phase::Capturing && !confirm && !escape && !copy) return false;
+     if (event->type() == QEvent::KeyRelease) return true;
+     if (escape) cancel();
++    else if (m_phase == Phase::Selecting && !m_draft && key->modifiers().testFlag(Qt::ControlModifier)
++             && key->key() == Qt::Key_Z)
++        activateAction(key->modifiers().testFlag(Qt::ShiftModifier) ? Action::Redo : Action::Undo);
++    else if (copy && !key->isAutoRepeat()) {
++        if (m_phase == Phase::Capturing) { m_confirmWhenCaptured = true; m_copyWhenCaptured = true; }
++        else if (m_phase == Phase::Selecting) saveScreenshot(true);
++    }
+     else if (confirm && !key->isAutoRepeat()) {
+         if (m_phase == Phase::Capturing) m_confirmWhenCaptured = true;
+         else if (m_phase == Phase::Selecting) saveScreenshot();
+@@ -553,7 +598,7 @@ bool ScreenshotSelectionOverlay::eventFilter(QObject *watched, QEvent *event)
+     return true;
+ }
+ 
+-void ScreenshotSelectionOverlay::saveScreenshot()
++void ScreenshotSelectionOverlay::saveScreenshot(bool copyOnly)
+ {
+     if (m_phase != Phase::Selecting) return;
+     const QRect pixels = hasSelection()
+@@ -566,7 +611,7 @@ void ScreenshotSelectionOverlay::saveScreenshot()
+     const quint64 generation = m_generation;
+     auto *watcher = new QFutureWatcher<PreparedScreenshot>(this);
+     QObject::connect(watcher, &QFutureWatcher<PreparedScreenshot>::finished, this,
+-                     [self=QPointer<ScreenshotSelectionOverlay>(this), watcher, generation, root=m_picturesRoot] {
++                     [self=QPointer<ScreenshotSelectionOverlay>(this), watcher, generation, copyOnly, root=m_picturesRoot] {
+         auto prepared = watcher->result();
+         watcher->deleteLater();
+         if (!self) return;
+@@ -576,6 +621,11 @@ void ScreenshotSelectionOverlay::saveScreenshot()
+         const bool copied = publisher && !prepared.png.isEmpty() && publisher(prepared.png);
+         if (!self || self->m_generation != generation) return;
+ 
++        if (copyOnly) {
++            self->showToast(copied ? QStringLiteral("截图已复制")
++                                   : QStringLiteral("复制失败，未保存文件"));
++            return;
++        }
+         // Return keyboard input after publishing the image. The disk write
+         // owns its bytes and cannot delay Ctrl+V or republish the clipboard.
+         self->m_writingFile = true;
+diff --git a/linux-desktop/compositor/screenshot_selection_overlay.h b/linux-desktop/compositor/screenshot_selection_overlay.h
+index 3f84c45..83d9c40 100644
+--- a/linux-desktop/compositor/screenshot_selection_overlay.h
++++ b/linux-desktop/compositor/screenshot_selection_overlay.h
+@@ -81,7 +81,7 @@ protected:
+ 
+ private:
+     enum class Phase { Idle, Capturing, Selecting, Preparing, Toast };
+-    enum class Action { Region, Rectangle, Line, Ellipse, Undo, Save, Cancel, Count };
++    enum class Action { Region, Rectangle, Line, Ellipse, Arrow, Mask, Undo, Redo, Copy, Save, Cancel, Count };
+     struct Annotation {
+         Action shape;
+         QPointF start;
+@@ -92,7 +92,7 @@ private:
+     bool hasSelection() const;
+     void clearSelection();
+     void updateDrag(const QPointF &position);
+-    void saveScreenshot();
++    void saveScreenshot(bool copyOnly = false);
+     void resizeToWindow();
+     QRectF toolbar() const;
+     QRectF toolbarButton(Action action) const;
+@@ -111,7 +111,7 @@ private:
+     ClipboardPublish m_publishClipboard;
+     QImage m_frame;
+     QRectF m_selection;
+-    QList<Annotation> m_annotations;
++    QList<Annotation> m_annotations, m_undone;
+     std::optional<Annotation> m_draft;
+     QPointF m_dragStart;
+     QString m_message;
+@@ -122,6 +122,7 @@ private:
+     std::optional<Action> m_hoveredAction;
+     std::optional<Action> m_pressedAction;
+     quint64 m_generation = 0;
++    bool m_copyWhenCaptured = false;
+     bool m_confirmWhenCaptured = false;
+     bool m_dragging = false;
+     bool m_preparingImage = false;
+diff --git a/linux-desktop/data/fixtures/control-center.json b/linux-desktop/data/fixtures/control-center.json
+index 174f274..832732b 100644
+--- a/linux-desktop/data/fixtures/control-center.json
++++ b/linux-desktop/data/fixtures/control-center.json
+@@ -67,12 +67,12 @@
+       "title": "未在播放"
+     },
+     {
+-      "id": "airdrop",
++      "id": "storage",
+       "kind": "wide",
+       "width": 140,
+       "height": 64,
+-      "title": "隔空投送",
+-      "value": "仅限联系人"
++      "title": "本机存储",
++      "value": ""
+     },
+     {
+       "id": "stage",
+@@ -194,8 +194,8 @@
+       {
+         "index": 7,
+         "id": "753C917F-366C-4629-92DC-347D5C52FB4D",
+-        "moduleId": "AirDrop",
+-        "title": "隔空投送",
++        "moduleId": "storage",
++        "title": "本机存储",
+         "size": "medium",
+         "width": 140,
+         "height": 64
+@@ -230,8 +230,8 @@
+       {
+         "index": 11,
+         "id": "FBF31300-1612-4416-BE0A-58F3EC5A21CB",
+-        "moduleId": "AirDrop",
+-        "title": "隔空投送",
++        "moduleId": "storage",
++        "title": "本机存储",
+         "size": "medium",
+         "width": 140,
+         "height": 64
+@@ -266,8 +266,8 @@
+       {
+         "index": 15,
+         "id": "4557DEED-947C-445E-BF94-A980890489D2",
+-        "moduleId": "AirDrop",
+-        "title": "隔空投送",
++        "moduleId": "storage",
++        "title": "本机存储",
+         "size": "medium",
+         "width": 140,
+         "height": 64
+@@ -311,8 +311,8 @@
+       {
+         "index": 20,
+         "id": "30ACE357-50BF-49B0-AFCF-EAA741736E6E",
+-        "moduleId": "AirDrop",
+-        "title": "隔空投送",
++        "moduleId": "storage",
++        "title": "本机存储",
+         "size": "medium",
+         "width": 140,
+         "height": 64
+diff --git a/linux-desktop/data/fixtures/settings.json b/linux-desktop/data/fixtures/settings.json
+index 80e8cae..a5c1a19 100644
+--- a/linux-desktop/data/fixtures/settings.json
++++ b/linux-desktop/data/fixtures/settings.json
+@@ -2,6 +2,49 @@
+   "fixture": "settings",
+   "selectedPane": "通用",
+   "searchText": "",
+-  "suggestions": ["通用", "显示器", "声音", "网络", "电池"],
+-  "sidebar": ["Wi‑Fi", "蓝牙", "网络", "VPN", "电池", "通用", "无障碍", "聚焦", "墙纸", "外观", "显示器", "桌面与程序坞", "Apple 智能与 Siri", "通知", "声音", "专注模式", "屏幕使用时间", "锁定屏幕", "隐私与安全性", "触控 ID 与密码", "用户与群组", "互联网账户", "游戏中心", "钱包与 Apple Pay", "共享", "键盘", "鼠标", "触控板", "游戏控制器", "打印机与扫描仪"]
++  "suggestions": [
++    "通用",
++    "显示器",
++    "声音",
++    "网络",
++    "电池"
++  ],
++  "sections": [
++    [
++      "Wi‑Fi",
++      "蓝牙",
++      "网络",
++      "VPN",
++      "电池"
++    ],
++    [
++      "通用",
++      "无障碍",
++      "菜单栏",
++      "聚焦",
++      "墙纸",
++      "外观",
++      "显示器",
++      "桌面与程序坞"
++    ],
++    [
++      "通知",
++      "声音",
++      "专注模式",
++      "屏幕使用时间"
++    ],
++    [
++      "锁定屏幕",
++      "隐私与安全性",
++      "用户与群组",
++      "互联网账户"
++    ],
++    [
++      "键盘",
++      "鼠标",
++      "触控板",
++      "游戏控制器",
++      "打印机与扫描仪"
++    ]
++  ]
+ }
+diff --git a/linux-desktop/qml/MacosDesktop/AppRoot.qml b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+index 396b820..4c13946 100644
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -36,7 +36,7 @@ Window {
+         {"id": "wifi", "kind": "wide", "title": "Wi‑Fi", "value": "DaMiMi", "asset": "settings/modules/wifi.png"},
+         {"id": "bluetooth", "kind": "wide", "title": "蓝牙", "value": "打开"},
+         {"id": "media", "kind": "media", "title": "未在播放", "value": ""},
+-        {"id": "airdrop", "kind": "wide", "title": "隔空投送", "value": "仅限联系人"},
++        {"id": "storage", "kind": "wide", "title": "本机存储", "value": ""},
+         {"id": "stage", "kind": "small", "title": "台前调度", "value": ""},
+         {"id": "mirroring", "kind": "small", "title": "屏幕镜像", "value": ""},
+         {"id": "dark-mode", "kind": "small", "title": "深色模式", "value": ""},
+@@ -1123,7 +1123,7 @@ Window {
+         onTrayMenuRequested: function(row, anchor) { root.openTrayMenu(row, anchor) }
+         foregroundState: root.foregroundState
+         activeApplicationName: root.foregroundDisplayName
+-        showBuiltinMenus: !root.nativeForeground && (root.active || finder.active || settings.active || activityMonitor.active || activityMonitor.inspectorActive || (root.terminalWindow && root.terminalWindow.active) || (primaryFinder.activeEditorWindow && primaryFinder.activeEditorWindow.active) || root.terminalMenuOpen || desktopSurface.globalMenuOpen)
++        showBuiltinMenus: !root.nativeForeground && (root.active || viewer.active || finder.active || settings.active || activityMonitor.active || activityMonitor.inspectorActive || (root.terminalWindow && root.terminalWindow.active) || (documents.activeEditorWindow && documents.activeEditorWindow.active) || root.terminalMenuOpen || desktopSurface.globalMenuOpen)
+         standaloneSession: root.standaloneSession
+         desktopRefreshAvailable: root.standaloneSession && typeof hostDesktopRefresh !== "undefined" && hostDesktopRefresh
+         onLogoutRequested: root.confirmSessionAction(false)
+@@ -1131,9 +1131,10 @@ Window {
+         onSystemActionRequested: function(action) { root.requestSystemAction(action) }
+         finderWindow:finder
+         settingsWindow:settings
+-        builtInTextEditorRunning: primaryFinder.editorWindows.length > 0
+-        textEditorWindows: primaryFinder.editorWindowRecords
+-        onTextEditorWindowRequested: function(path) { primaryFinder.showEditor(path) }
++        imageWindow: viewer
++        builtInTextEditorRunning: documents.editorWindows.length > 0
++        textEditorWindows: documents.editorWindowRecords
++        onTextEditorWindowRequested: function(path) { documents.showEditor(path) }
+         builtInTerminalVisible: root.terminalWindows.length > 0
+         terminalWindow: root.terminalWindow
+         terminalWindowRecords: root.terminalWindowRecords
+@@ -1151,7 +1152,8 @@ Window {
+         }
+         onBuiltinCloseRequested: function(application) {
+             if (application === "访达") finder.requestClose()
+-            else if (application === "文本编辑") primaryFinder.requestCloseEditors()
++            else if (application === "图片查看器") viewer.closeFixture()
++            else if (application === "文本编辑") documents.requestCloseEditors()
+             else if (application === "终端") root.quitTerminalWindows()
+             else if (application === "活动监视器") activityMonitor.closeMonitor()
+             else if (application === "系统设置") settings.closeFixture()
+@@ -1196,7 +1198,8 @@ Window {
+             if (dockWindowPicker.entries.length) dockWindowPicker.open()
+         }
+         onDockBuiltinHideRequested: function(bundle) {
+-            if (bundle === "org.macoslinux.TextEdit") { primaryFinder.hideEditors(); return }
++            if (bundle === "org.planux.ImageViewer") { viewer.minimizeFixture(); return }
++            if (bundle === "org.macoslinux.TextEdit") { documents.hideEditors(); return }
+             if (bundle === "com.apple.Terminal") {
+                 root.terminalWindows.forEach(function(window) {
+                     if (window.fixtureVisible && window.visibility !== Window.Minimized
+@@ -1336,6 +1339,29 @@ Window {
+         visible: root.useControlCenterScene && fixtureState !== "closed"
+         onCloseRequested: openFixture("closed")
+     }
++    function newDocument() { documents.editText("") }
++    function showViewer(path) { viewer.openImage(path) }
++    readonly property var imageWindow: viewer
++    EditorHost {
++        id: documents
++        parentWindow: root
++        transitionDock: desktopSurface
++        onEditorActivated: root.enterBuiltin("文本编辑")
++        onEditorClosed: if (root.builtinApplicationName === "文本编辑" && !editorWindows.length) root.enterBuiltin("访达")
++    }
++    ImageViewerWindow {
++        id: viewer
++        parentWindow: root
++        transitionDock: desktopSurface
++        x: compositorManagedGeometry ? compositorGeometryX : root.contentGlobalOrigin.x + 84
++        y: compositorManagedGeometry ? compositorGeometryY : root.contentGlobalOrigin.y + 68
++        onKeyboardFocusedChanged: if (keyboardFocused) root.enterBuiltin("图片查看器")
++        onClosingFixture: if (root.builtinApplicationName === "图片查看器") root.enterBuiltin("访达")
++    }
++    Connections {
++        target: planuxApps
++        function onImageRequested(path) { root.showViewer(path) }
++    }
+     property var finder: primaryFinder
+     function confirmEmptyTrash(window) {
+         if (!emptyTrashDialog.visible && window && window.canRequestEmptyTrash) {
+@@ -1376,7 +1402,7 @@ Window {
+     }
+     function createFinderWindow(path) {
+         if (finderWindows.length >= 32) { applicationModel.reportWindowActionFailure("访达窗口数量已达到上限"); return null }
+-        const window = finderWindowComponent.createObject(root, {parentWindow: root, transitionDock: desktopSurface, editorHost: primaryFinder,
++        const window = finderWindowComponent.createObject(root, {parentWindow: root, transitionDock: desktopSurface, editorHost: documents,
+             dockWindowNumber: nextFinderWindowNumber++,
+             x: root.contentGlobalOrigin.x + 24 + (finderWindows.length % 6) * 24,
+             y: root.contentGlobalOrigin.y + 48 + (finderWindows.length % 6) * 24})
+@@ -1405,6 +1431,7 @@ Window {
+         onMinimizingFixture:desktopSurface.dismissWindowMenu()
+         onClosingFixture:desktopSurface.dismissWindowMenu()
+         id: primaryFinder
++        editorHost: documents
+         initialFinderModel: typeof finderModel !== "undefined" ? finderModel : null
+         trashItemCount: applicationModel.dockTrashCount
+         onEmptyTrashRequested: root.confirmEmptyTrash(primaryFinder)
+@@ -1414,8 +1441,6 @@ Window {
+         onTerminalRequested: function(directory, inNewTab) {
+             if (!root.openTerminalDirectory(directory, inNewTab)) primaryFinder.reportTerminalOpenFailure()
+         }
+-        onEditorActivated: root.enterBuiltin("文本编辑")
+-        onEditorClosed: if (root.builtinApplicationName === "文本编辑" && primaryFinder.editorWindows.length === 0) root.enterBuiltin("访达")
+         parentWindow: root
+         x: primaryFinder.compositorManagedGeometry ? primaryFinder.compositorGeometryX : root.contentGlobalOrigin.x + Math.max(16, Math.round((root.width - primaryFinder.fittedWidth) / 2))
+         y: primaryFinder.compositorManagedGeometry ? primaryFinder.compositorGeometryY : root.contentGlobalOrigin.y + Math.max(40, Math.min(88, root.height - primaryFinder.fittedHeight - 112))
+@@ -1474,7 +1499,8 @@ Window {
+         switch (bundle) {
+         case "com.apple.finder": return finder
+         case "com.apple.systempreferences": return settings
+-        case "org.macoslinux.TextEdit": return primaryFinder.activeEditorWindow || primaryFinder.editorWindows[0] || null
++        case "org.planux.ImageViewer": return viewer
++        case "org.macoslinux.TextEdit": return documents.activeEditorWindow || documents.editorWindows[0] || null
+         case "com.apple.Terminal": return root.terminalWindow
+         case "com.apple.ActivityMonitor": return activityMonitor
+         }
+@@ -1485,7 +1511,8 @@ Window {
+         switch (bundle) {
+         case "com.apple.finder": desktopSurface.finderRequested(); break
+         case "com.apple.systempreferences": desktopSurface.settingsRequested(); break
+-        case "org.macoslinux.TextEdit": primaryFinder.showEditor(""); break
++        case "org.planux.ImageViewer": viewer.openImage(""); break
++        case "org.macoslinux.TextEdit": documents.showEditor(""); break
+         case "com.apple.Terminal": root.showTerminal(); break
+         case "com.apple.ActivityMonitor": root.showActivityMonitor(); break
+         }
+@@ -1523,7 +1550,7 @@ Window {
+                 return applicationModel.nativeWindowsForDesktopId(desktopId)
+             }
+             if (bundle === "com.apple.finder") return root.finderWindowRecords
+-            if (bundle === "org.macoslinux.TextEdit") return primaryFinder.editorWindowRecords
++            if (bundle === "org.macoslinux.TextEdit") return documents.editorWindowRecords
+             if (bundle === "com.apple.Terminal") return root.terminalWindowRecords
+             const owner = root.dockBuiltinWindow(bundle)
+             return owner && owner.fixtureVisible ? [{title: applicationTitle}] : []
+@@ -1532,7 +1559,7 @@ Window {
+             const record = entries[index]
+             if (!record) return
+             close()
+-            if (!desktopId && bundle === "org.macoslinux.TextEdit") primaryFinder.showEditor(record.path)
++            if (!desktopId && bundle === "org.macoslinux.TextEdit") documents.showEditor(record.path)
+             else if (!desktopId && bundle === "com.apple.finder") { root.finder = record.window; record.window.showFixture("finder") }
+             else if (!desktopId && bundle === "com.apple.Terminal") root.activateTerminalWindow(record.window)
+             else if (!desktopId) root.openDockBuiltin(bundle)
+diff --git a/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml b/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
+index 06de6f6..c01309f 100644
+--- a/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
++++ b/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
+@@ -45,6 +45,8 @@ Popup {
+         { name: "访达", aliases: ["finder"], desktopId: "", iconSource: assetProvider["finder/Finder.png"], builtin: "finder" },
+         { name: "系统设置", aliases: ["settings", "system settings"], desktopId: "", iconSource: assetProvider["settings/Settings.png"], builtin: "settings" },
+         { name: "活动监视器", aliases: ["activity monitor"], desktopId: "", iconSource: assetProvider["dock/icons/activity.png"], builtin: "activity" },
++        { name: "文本编辑", aliases: ["text", "editor", "记事本"], desktopId: "", iconSource: "qrc:/assets/fallback/dock-text-editor.svg", builtin: "editor" },
++        { name: "图片查看器", aliases: ["image", "viewer", "照片"], desktopId: "", iconSource: "qrc:/assets/fallback/dock-image-viewer.svg", builtin: "viewer" },
+         { name: "终端", aliases: ["terminal"], desktopId: "", iconSource: assetProvider["dock/icons/terminal.png"], builtin: "terminal" }
+     ]
+     property var filteredItems: {
+@@ -80,6 +82,8 @@ Popup {
+                 if (item.builtin === "finder") { shellRoot.builtinApplicationName = "访达"; finderWindow.showFixture("finder") }
+                 else if (item.builtin === "settings") { shellRoot.builtinApplicationName = "系统设置"; settingsWindow.showFixture("settings") }
+                 else if (item.builtin === "activity") shellRoot.showActivityMonitor()
++                else if (item.builtin === "editor") shellRoot.newDocument()
++                else if (item.builtin === "viewer") shellRoot.showViewer("")
+                 else if (item.builtin === "terminal") shellRoot.showTerminal()
+             })
+             return
+diff --git a/linux-desktop/qml/MacosDesktop/BentoGrid.qml b/linux-desktop/qml/MacosDesktop/BentoGrid.qml
+index 45f0dbb..c436400 100644
+--- a/linux-desktop/qml/MacosDesktop/BentoGrid.qml
++++ b/linux-desktop/qml/MacosDesktop/BentoGrid.qml
+@@ -28,7 +28,7 @@ Item {
+             "wifi": Qt.rect(0, 0, 140, 64),
+             "bluetooth": Qt.rect(0, u, 140, 64),
+             "media": Qt.rect(2 * u, 0, 140, 140),
+-            "airdrop": Qt.rect(0, 2 * u, 140, 64),
++            "storage": Qt.rect(0, 2 * u, 140, 64),
+             "mirroring": Qt.rect(3 * u, 2 * u, 64, 64),
+             "stage": Qt.rect(2 * u, 2 * u, 64, 64),
+             "dark-mode": Qt.rect(0, 3 * u, 64, 64),
+@@ -52,7 +52,7 @@ Item {
+             sourceComponent: {
+                 if (modelData.id === "wifi") return wifiComponent
+                 if (modelData.id === "bluetooth") return bluetoothComponent
+-                if (modelData.id === "airdrop") return airdropComponent
++                if (modelData.id === "storage") return storageComponent
+                 if (modelData.id === "media") return mediaComponent
+                 if (modelData.id === "focus") return focusComponent
+                 if (modelData.kind === "slider") return sliderComponent
+@@ -92,8 +92,24 @@ Item {
+         BluetoothModule { bluetoothController: grid.bluetoothController; inputRouter: grid.inputRouter; backdropItem: grid.backdropItem; backdropMappingRevision: grid.backdropMappingRevision; title: modelData.title; value: modelData.value || ""; subdued: grid.subdued; unavailable: grid.fixtureState === "unavailable" || grid.fixtureState === "error" }
+     }
+     Component {
+-        id: airdropComponent
+-        AirDropModule { backdropItem: grid.backdropItem; backdropMappingRevision: grid.backdropMappingRevision; title: modelData.title; value: modelData.value || ""; subdued: grid.subdued; unavailable: grid.fixtureState === "unavailable" || grid.fixtureState === "error" }
++        id: storageComponent
++        Rectangle {
++            radius: 18
++            color: ThemeTokens.surfaceElevated
++            Column {
++                anchors.centerIn: parent
++                width: parent.width - 24
++                spacing: 4
++                Text { text: "本机存储"; color: ThemeTokens.textStrong; font.pixelSize: 13; font.bold: true }
++                Text {
++                    width: parent.width; elide: Text.ElideRight
++                    text: typeof planuxApps !== "undefined" ? planuxApps.homeSpace : "正在读取…"
++                    color: ThemeTokens.mutedText; font.pixelSize: 12
++                }
++            }
++            Component.onCompleted: if (visible && typeof planuxApps !== "undefined") planuxApps.refreshVolumes()
++            onVisibleChanged: if (visible && typeof planuxApps !== "undefined") planuxApps.refreshVolumes()
++        }
+     }
+     Component {
+         id: mediaComponent
+diff --git a/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml b/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml
+index 537efbe..3c4e2d9 100644
+--- a/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml
++++ b/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml
+@@ -35,20 +35,33 @@ QtObject {
+ 
+     function actions(title, finder, owner, editor) {
+         const textDocument = !!owner && owner.fixtureKind === "text-editor"
+-        const appName = textDocument ? "文本编辑" : finder ? "访达" : "系统设置"
++        const viewer = !!owner && owner.fixtureKind === "image-viewer"
++        const appName = viewer ? "图片查看器" : textDocument ? "文本编辑" : finder ? "访达" : "系统设置"
+         const open = !!owner && owner.fixtureVisible && owner.visibility !== Window.Minimized
+         const model = finder && owner ? owner.modelObject : null
+         // Cached C++ getters have no implicit QML dependency; a listing reply
+         // must refresh menu eligibility even when selection/path stayed equal.
+         const metadataRevision = model ? model.metadataRevision : 0
+         const selected = open && !!model && model.selectedPath !== ""
++        if (viewer && title === "app") return [
++            item("about", "关于图片查看器"), item("hide", "隐藏图片查看器", open), item("close", "退出图片查看器", open)]
++        if (viewer && title === "文件") return [
++            item("openImage", "打开…", open, "Ctrl+O"), item("prevImage", "上一张", owner.siblings.length > 1, "←"),
++            item("nextImage", "下一张", owner.siblings.length > 1, "→"), item("close", "关闭", open, "Ctrl+W")]
++        if (viewer && title === "显示") return [
++            item("larger", "放大", owner.ready), item("smaller", "缩小", owner.ready),
++            item("actual", "原始大小", owner.ready), item("fit", "适应窗口", owner.ready, "Ctrl+0"),
++            item("rotate", "向右旋转", owner.ready, "R"), item("fullscreen", "进入或退出全屏幕", open)]
+         if (textDocument && title === "app") return [
+             item("about", "关于文本编辑"), item("editorSettings", "设置…", open, "Ctrl+,"), divider(), item("hide", "隐藏文本编辑", open),
+             divider(), item("close", "退出文本编辑", open)]
+         if (textDocument && title === "文件") return [
++            item("newDocument", "新建", open, "Ctrl+N"), item("openDocument", "打开…", open, "Ctrl+O"),
++            item("saveAs", "另存为…", open && !owner.documentBusy, "Ctrl+Alt+S"),
+             item("saveDocument", "保存", open && owner.documentModified && owner.documentWritable && !owner.documentBusy, "Ctrl+S"),
+             divider(), item("close", "关闭", open, "Ctrl+W")]
+-        if (textDocument && title === "编辑") return textActions(editor)
++        if (textDocument && title === "编辑") return textActions(editor).concat([
++            divider(), item("findText", "查找…", open, "Ctrl+F"), item("replaceText", "替换…", open, "Ctrl+H")])
+         if (textDocument && title === "显示") return [
+             item("toggleLineNumbers", "显示行号", open, "", textEditorPreferences.showLineNumbers),
+             item("toggleWordWrap", "自动换行", open, "", textEditorPreferences.wordWrap),
+@@ -119,7 +132,8 @@ QtObject {
+             item("quickLook", "快速查看", selected && (model.informationForPath(model.selectedPath).text || model.informationForPath(model.selectedPath).image)), divider(), item("trash", "移到废纸篓", selected && !model.canRestore(model.selectedPath)),
+             item("restoreTrash", "放回原处", selected && model.selectionCount === 1
+                 && !model.operationBusy && model.canRestore(model.selectedPath)),
+-            unsupported("推出")
++            item("zip", "压缩所选项目…", selected && model.canCreateFolder),
++            item("extract", "解压到新文件夹…", selected && model.selectionCount === 1 && model.canCreateFolder && /\.(zip|tar|tgz|tar\.gz)$/i.test(model.selectedPath))
+         ]
+         if (title === "编辑") return [
+             item("undoTrash", "撤销移到废纸篓", !!model && model.canUndoTrash === true),
+@@ -144,6 +158,7 @@ QtObject {
+             divider(), item("fullscreen", "进入或退出全屏幕", open)
+         ]
+         if (title === "前往") return [
++            item("volumes", "磁盘与卷…", open && !!model), divider(),
+             item("back", "返回", open && !!model && model.canGoBack),
+             item("forward", "前进", open && !!model && model.canGoForward),
+             item("up", "上层文件夹", open && !!model && model.canGoUp),
+@@ -152,7 +168,7 @@ QtObject {
+             item("desktop", "桌面", !!model && model.desktopPath !== ""),
+             item("downloads", "下载", !!model && model.downloadsPath !== ""),
+             item("home", "个人", !!model), item("computer", "电脑", !!model),
+-            unsupported("隔空投送"), unsupported("网络"),
++            unsupported("网络"),
+             item("applications", "应用程序", !!model),
+             item("openTrash", "废纸篓", !!model),
+             divider(), item("goTo", "前往文件夹…", !!model), unsupported("连接服务器…")
+@@ -166,6 +182,12 @@ QtObject {
+         case "hide":
+         case "minimize": owner.minimizeFixture(); break
+         case "close": if (typeof owner.requestClose === "function") owner.requestClose(); else owner.closeFixture(); break
++        case "volumes": case "zip": case "extract": owner.showTools(id); break
++        case "openImage": case "prevImage": case "nextImage": case "larger": case "smaller":
++        case "fit": case "actual": case "rotate": owner.command(id); break
++        case "newDocument": owner.documentRequested(""); break
++        case "openDocument": case "saveAs": owner.chooseFile(id === "saveAs"); break
++        case "findText": case "replaceText": owner.showFind(id === "replaceText"); break
+         case "saveDocument": owner.saveDocument(); break
+         case "editorSettings": owner.showEditorSettings(); break
+         case "toggleLineNumbers": owner.toggleViewOption("showLineNumbers"); break
+diff --git a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+--- a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
++++ b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+@@ -41,6 +41,7 @@ Item {
+     property var finderWindow:null
+     property var settingsWindow:null
+     property bool builtInTerminalVisible:false
++    property var imageWindow: null
+     property bool builtInTextEditorRunning: false
+     property var textEditorWindows: []
+     signal textEditorWindowRequested(string path)
+@@ -407,6 +408,7 @@ Item {
+             else if(desktop.globalMenuOwner==="活动监视器")desktop.globalMenuOwner=""
+             desktop.globalMenuOpen=desktop.globalMenuOwner!==""
+         }
++        imageWindow: desktop.imageWindow
+         finderParentWindow:desktop.finderWindow
+         settingsParentWindow:desktop.settingsWindow
+         onOrdinaryWindowMenuOpenChanged:function(opened,ownerName){
+@@ -459,6 +461,7 @@ Item {
+         onTerminalNewWindowRequested: desktop.terminalNewWindowRequested()
+         builtInTerminalVisible:desktop.builtInTerminalVisible
+         terminalWindowRecords: desktop.terminalWindowRecords
++        imageWindow: desktop.imageWindow
+         builtInTextEditorRunning: desktop.builtInTextEditorRunning
+         textEditorWindows: desktop.textEditorWindows
+         onTextEditorWindowRequested: function(path) { desktop.textEditorWindowRequested(path) }
+diff --git a/linux-desktop/qml/MacosDesktop/DisplaySettingsPane.qml b/linux-desktop/qml/MacosDesktop/DisplaySettingsPane.qml
+index 6cc8af6..5587bb8 100644
+--- a/linux-desktop/qml/MacosDesktop/DisplaySettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/DisplaySettingsPane.qml
+@@ -68,7 +68,7 @@ Item {
+                 }
+                 Text { id: settingsBrightnessValue; objectName: "settingsBrightnessValue"; text: brightnessController && brightnessController.available ? brightnessController.pendingPercent + "%" : "不可用"; color: brightnessController && brightnessController.errorText ? ThemeTokens.errorText : (brightnessController && brightnessController.available ? ThemeTokens.mutedText : ThemeTokens.errorText); font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
+             } }
+-            SettingsSection { width: parent.width; title: "显示选项"; rows: [ {label: "夜览", asset: "settings/native-suite/focus.png", enabled: false, detail: "此选项暂不可用"}, {label: "True Tone", asset: "settings/native-suite/display.png", enabled: false, detail: "此选项暂不可用"} ] }
++            SettingsSection { width: parent.width; title: "显示选项"; rows: [ {label: "夜览", asset: "settings/native-suite/focus.png", enabled: false, detail: "此选项暂不可用"} ] }
+             Text { visible: !!(brightnessController && brightnessController.errorText) || !!serviceState.errorText || !(brightnessController && brightnessController.available); text: (brightnessController && brightnessController.errorText) || (serviceState.errorText ? serviceState.errorText : (!(brightnessController && brightnessController.available) ? "没有可用的内建背光设备。" : "")); color: (brightnessController && brightnessController.errorText) || serviceState.errorText ? ThemeTokens.errorText : ThemeTokens.tertiaryText; font.pixelSize: 11; wrapMode: Text.WordWrap; width: parent.width }
+         }
+     }
+diff --git a/linux-desktop/qml/MacosDesktop/Dock.qml b/linux-desktop/qml/MacosDesktop/Dock.qml
+index a1d87d8..77b1e6f 100644
+--- a/linux-desktop/qml/MacosDesktop/Dock.qml
++++ b/linux-desktop/qml/MacosDesktop/Dock.qml
+@@ -57,6 +57,7 @@ Item {
+     readonly property Item subMenuItem: dockSubMenu
+     property bool builtInTerminalVisible:false
+     property var terminalWindowRecords: []
++    property var imageWindow: null
+     property bool builtInTextEditorRunning: false
+     property var textEditorWindows: []
+     signal textEditorWindowRequested(string path)
+@@ -279,6 +280,9 @@ Item {
+         }
+         // Built-in document windows belong to the Shell process and are not
+         // external desktop entries. Keep one runtime application tile for them.
++        if (imageWindow && imageWindow.fixtureVisible)
++            recents.push({key: "runtime:image-viewer", name: "图片查看器", bundle: "org.planux.ImageViewer",
++                transientApp: true, transientBuiltin: true, localIcon: "qrc:/assets/fallback/dock-image-viewer.svg"})
+         if (builtInTextEditorRunning)
+             recents.push({key: "runtime:text-editor", name: "文本编辑", bundle: "org.macoslinux.TextEdit",
+                 transientApp: true, transientBuiltin: true, localIcon: "qrc:/assets/fallback/dock-text-editor.svg"})
+@@ -1349,6 +1353,7 @@ Item {
+         var revision = dock.applicationStateRevision
+         if (!dock.showRunning) return false
+         if (title === "访达") return true
++        if (title === "图片查看器") return !!imageWindow && imageWindow.fixtureVisible
+         if (title === "文本编辑") return dock.builtInTextEditorRunning
+         if (bundleForTitle(title) === "com.apple.Terminal") return dock.builtInTerminalVisible
+         if (bundleForTitle(title) === "com.apple.ActivityMonitor") return dock.builtInActivityMonitorVisible
+@@ -1358,6 +1363,7 @@ Item {
+         return id !== "" && applicationModel.isRunningDesktopId(id)
+     }
+     function bundleForTitle(title) {
++        if (title === "图片查看器") return "org.planux.ImageViewer"
+         if (title === "文本编辑") return "org.macoslinux.TextEdit"
+         var records = dockCatalog.persistent.concat(dockCatalog.recent)
+         for (var i = 0; i < records.length; ++i) if (catalogLabel(records[i]) === title) return records[i].bundleIdentifier
+@@ -1498,6 +1504,7 @@ Item {
+         var bundle = macBundleId || bundleForTitle(title)
+         if (bundle === "com.apple.apps.launcher") { dock.applicationsRequested(); return }
+         if (bundle === "com.apple.Terminal") { dock.terminalRequested(); return }
++        if (bundle === "org.planux.ImageViewer") { imageWindow.openImage(""); return }
+         if (bundle === "org.macoslinux.TextEdit") { dock.textEditorWindowRequested(""); return }
+         if (bundle === "com.apple.ActivityMonitor") { dock.activityMonitorRequested(); return }
+         if (typeof applicationModel === "undefined") return
+@@ -1539,6 +1546,7 @@ Item {
+ 
+     function builtinRunning(title, bundle) {
+         if (title === "访达") return true
++        if (bundle === "org.planux.ImageViewer") return !!imageWindow && imageWindow.fixtureVisible
+         if (bundle === "org.macoslinux.TextEdit") return builtInTextEditorRunning
+         if (bundle === "com.apple.Terminal") return builtInTerminalVisible
+         if (bundle === "com.apple.ActivityMonitor") return builtInActivityMonitorVisible
+diff --git a/linux-desktop/qml/MacosDesktop/FinderWindow.qml b/linux-desktop/qml/MacosDesktop/FinderWindow.qml
+index 0862595..f8327bb 100644
+--- a/linux-desktop/qml/MacosDesktop/FinderWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/FinderWindow.qml
+@@ -66,69 +66,17 @@ AppWindow {
+             onCanceled: action.down=false
+         }
+     }
+-    property var editorWindows: []
+-    property var activeEditorWindow: null
+-    property bool closingAllEditors: false
+-    readonly property var editorWindowRecords: editorWindows.map(function(window) {
+-        return {path: window.documentPath, title: window.fileName + (window.documentModified ? " — 已编辑" : ""),
+-            minimized: window.visibility === Window.Minimized || window.compositorState.minimized === true,
+-            current: finder.activeEditorWindow === window}
+-    })
+-    function showEditor(path) {
+-        const selected = editorWindows.filter(function(window) { return window.documentPath === path })
+-        const window = selected.length ? selected[0] : activeEditorWindow || editorWindows[editorWindows.length - 1]
+-        if (window) window.showFixture("text-editor")
+-    }
+-    function hideEditors() {
+-        for (const window of editorWindows)
+-            if (window.fixtureVisible && window.visibility !== Window.Minimized && window.compositorState.minimized !== true) window.minimizeFixture()
+-    }
+-    function requestCloseEditors() { closingAllEditors = true; closeNextEditor() }
+-    function closeNextEditor() {
+-        if (!editorWindows.length) { closingAllEditors = false; return }
+-        const window = editorWindows[editorWindows.length - 1]
+-        if (window.documentModified) window.showFixture("text-editor")
+-        window.requestClose()
+-    }
+     signal terminalRequested(string directory, bool inNewTab)
+     function reportTerminalOpenFailure() { finderContent.terminalOpenError = "无法打开终端" }
+-    signal editorActivated()
+-    signal editorClosed()
+     function showSelectedAction(action) { finderContent.showSelectedAction(action) }
+     function showExternalInformation(path) { finderContent.showInformationForPath(path) }
+-    function editText(path) {
+-        if (editorHost && editorHost !== finder) { editorHost.editText(path); return }
+-        for (var i = 0; i < editorWindows.length; ++i) {
+-            if (editorWindows[i].documentPath === path) {
+-                editorWindows[i].showFixture("text-editor")
+-                return
+-            }
+-        }
+-        const component = Qt.createComponent(Qt.resolvedUrl("TextEditorWindow.qml"))
+-        if (component.status !== Component.Ready) { console.warn(component.errorString()); return }
+-        const window = component.createObject(finder, {
+-            documentPath: path, parentWindow: finder.parentWindow,
+-            transitionDock: finder.transitionDock, x: finder.x + 32, y: finder.y + 24
+-        })
+-        if (!window) return
+-        editorWindows = editorWindows.concat([window])
+-        window.activeChanged.connect(function() {
+-            if (window.active) { finder.activeEditorWindow = window; finder.editorActivated() }
+-        })
+-        window.closeCancelled.connect(function() { finder.closingAllEditors = false })
+-        window.documentClosed.connect(function() {
+-            finder.editorWindows = finder.editorWindows.filter(function(item) { return item !== window })
+-            if (finder.activeEditorWindow === window) finder.activeEditorWindow = finder.editorWindows.length ? finder.editorWindows[finder.editorWindows.length - 1] : null
+-            finder.editorClosed()
+-            Qt.callLater(function() {
+-                window.destroy()
+-                if (finder.closingAllEditors) finder.closeNextEditor()
+-            })
+-        })
+-        window.showFixture("text-editor")
+-    }
++    function editText(path) { editorHost.editText(path) }
++    readonly property var activeEditorWindow: editorHost ? editorHost.activeEditorWindow : null
++    function showTools(mode) { tools.showMode(mode) }
++    FinderTools { id: tools; parent: finder.contentItem; browser: finder.modelObject; storage: storageVolumes }
+     Connections {
+         target: finder.modelObject
++        function onImageRequested(path) { planuxApps.showImage(path) }
+         function onTextEditRequested(path) { finder.editText(path) }
+     }
+ 
+diff --git a/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml b/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml
+index 96d066b..1f4a9ab 100644
+--- a/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml
+@@ -25,13 +25,10 @@ Item {
+         {id: "about", title: "关于本机", description: "查看这台电脑的系统与硬件信息。"},
+         {id: "software-update", title: "软件更新", description: "管理系统更新和自动更新。"},
+         {id: "storage", title: "储存空间", description: "查看储存空间使用情况并管理电脑上的内容。"},
+-        {id: "warranty", title: "AppleCare与保修", description: "查看设备的保障和支持信息。"},
+-        {id: "airdrop-handoff", title: "隔空投送与连续互通", description: "在附近设备之间共享内容，并在设备之间继续工作。"},
+         {id: "login-items", title: "登录项与扩展", description: "管理登录时打开的项目、后台活动和扩展。"},
+         {id: "sharing", title: "共享", description: "选择允许其他设备访问的内容和服务。"},
+         {id: "startup-disk", title: "启动磁盘", description: "选择用于启动这台电脑的系统。"},
+         {id: "date-time", title: "日期与时间", description: "设置电脑的日期、时间和时区。"},
+-        {id: "time-machine", title: "时间机器", description: "为电脑设置备份并管理备份磁盘。"},
+         {id: "language-region", title: "语言与地区", description: "设置语言、地区以及日期和数字的显示格式。"},
+         {id: "passwords", title: "自动填充与密码", description: "管理密码自动填充和密码提供方。"},
+         {id: "device-management", title: "设备管理", description: "查看配置描述文件和设备管理信息。"},
+@@ -43,7 +40,7 @@ Item {
+ 
+     function pageForRoute(route) {
+         for (var i = 0; i < routes.length; ++i) if (routes[i].id === route) return routes[i]
+-        return {id: "general", title: "通用", description: "管理电脑的整体设置和偏好设置，例如软件更新、设备语言、隔空投送等。"}
++        return {id: "general", title: "通用", description: "查看 Planux 的系统信息，管理储存空间、语言和登录项。"}
+     }
+     function resolvedIcon(key) {
+         if (typeof assetProvider === "undefined") return ""
+@@ -91,5 +88,5 @@ Item {
+     function homeGroups() {
+         var result = []
+-        var indices = [[0, 1, 2], [3], [4], [5, 6, 7, 8, 9, 10, 11], [12], [13]]
++        var indices = [[0, 1, 2], [3, 4, 5, 6, 7, 8], [9], [10]]
+         for (var i = 0; i < indices.length; ++i) {
+             var rows = []
+@@ -110,7 +107,8 @@ Item {
+                 {label: "处理器", value: identityValue("processor"), kind: "value"},
+                 {label: "内存", value: identityValue("memory"), kind: "value"}]},
+             {title: "系统", rows: [
+-                {label: "系统", value: identityValue("osName", "Linux"), kind: "value"},
++                {label: "桌面", value: "Plaos", kind: "value"},
++                {label: "系统", value: identityValue("osName", "Planux"), kind: "value"},
+                 {label: "架构", value: identityValue("architecture"), kind: "value"},
+                 {label: "内核", value: identityValue("kernel"), kind: "value"}]},
+             {title: "", rows: [{label: "储存空间", icon: "storage", route: "storage", kind: "disclosure"}]}]
+@@ -130,16 +128,6 @@ Item {
+                 {label: "照片", icon: "photos", value: "待统计", kind: "info", explanation: "照片占用空间的分类统计尚未提供。"},
+                 {label: "废纸篓", icon: "trash", value: "待统计", kind: "info", explanation: "废纸篓占用空间的分类统计尚未提供。"},
+                 {label: "系统数据", icon: "general", value: "待统计", kind: "info", explanation: "系统数据占用空间的分类统计尚未提供。"}]}]
+-        case "warranty": return [
+-            {title: "此设备", rows: [{label: identityValue("hostname", "这台电脑"), value: "不适用", kind: "value"}]},
+-            {title: "", footer: "AppleCare 服务仅适用于符合条件的 Apple 设备。", rows: [
+-                {label: "保障状态", value: "此设备不支持 AppleCare", kind: "value"}]}]
+-        case "airdrop-handoff": return [
+-            {title: "隔空投送", rows: [
+-                {label: "允许以下用户发现我", value: "未提供", kind: "info", explanation: "附近设备发现和文件传输尚未提供。"}]},
+-            {title: "连续互通", rows: [
+-                {label: "允许在设备之间使用接力", kind: "toggle", available: false, value: "未提供", info: true, explanation: "跨设备接力尚未提供。"},
+-                {label: "隔空播放接收器", kind: "toggle", available: false, value: "未提供", info: true, explanation: "隔空播放接收功能尚未提供。"}]}]
+         case "login-items": return [
+             {title: "后台App活动", footer: "这些App可在后台自动运行，执行同步数据和检查更新等任务。", empty: "后台App活动管理尚未提供", rows: []}]
+         case "sharing": return [
+@@ -173,11 +161,6 @@ Item {
+                 {label: "使用你的位置自动设定时区", kind: "toggle", available: false, value: "未提供", info: true, explanation: "自动时区设置尚未提供。"},
+                 {label: "时区", value: identityValue("timeZone"), kind: "value"},
+                 {label: "时区城市", value: identityValue("timeZoneCity"), kind: "value"}]}]
+-        case "time-machine": return [
+-            {title: "备份磁盘", empty: "尚未添加备份磁盘", rows: []},
+-            {title: "", footer: "自动备份和恢复功能尚未提供。", rows: [
+-                {label: "添加备份磁盘…", kind: "action", explanation: "备份磁盘设置尚未提供。"},
+-                {label: "选项…", kind: "action", explanation: "备份频率和排除项目设置尚未提供。"}]}]
+         case "language-region": return [
+             {title: "首选语言", rows: [{label: "系统语言", value: identityValue("language"), kind: "value"}]},
+             {title: "", rows: [
+@@ -427,7 +410,7 @@ Item {
+             y: SettingsLayout.contentTop; width: scroll.width; spacing: 10
+             Rectangle {
+                 objectName: "general-home-hero"
+-                visible: generalPane.isHome || generalPane.subpage === "about" || generalPane.subpage === "software-update" || generalPane.subpage === "warranty" || generalPane.subpage === "time-machine"
++                visible: generalPane.isHome || generalPane.subpage === "about" || generalPane.subpage === "software-update"
+                 width: parent.width
+                 height: generalPane.isHome ? 146 : (generalPane.subpage === "about" ? 192 : 154)
+                 radius: 12
+diff --git a/linux-desktop/qml/MacosDesktop/MenuBarSettingsPane.qml b/linux-desktop/qml/MacosDesktop/MenuBarSettingsPane.qml
+index aadace6..89daa67 100644
+--- a/linux-desktop/qml/MacosDesktop/MenuBarSettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/MenuBarSettingsPane.qml
+@@ -186,12 +186,10 @@ Item {
+                     Repeater {
+                         model: [
+                             {label:"时钟", key:"clock", icon:"clock", kind:"clock"},
+-                            {label:"Siri", key:"siri", icon:"siri", mode:"always", reference:true},
+                             {label:"聚焦", key:"spotlight", icon:"spotlight", mode:"always", reference:true, backend:true},
+                             {label:"Wi‑Fi", key:"wifi", icon:"wifi", backend:true},
+                             {label:"蓝牙", key:"bluetooth", icon:"bluetooth", backend:true},
+                             {label:"电池", key:"battery", icon:"battery", kind:"battery", backend:true},
+-                            {label:"隔空投送", key:"airdrop", icon:"airdrop"},
+                             {label:"专注模式", key:"focus", icon:"focus", modeRow:true},
+                             {label:"屏幕镜像", key:"screenMirroring", icon:"screen-mirroring", modeRow:true},
+                             {label:"显示器", key:"display", icon:"display", modeRow:true},
+@@ -199,7 +197,6 @@ Item {
+                             {label:"播放中", key:"nowPlaying", icon:"now-playing", modeRow:true},
+                             {label:"快速用户切换", key:"userSwitcher", icon:"user-switcher", userRow:true},
+                             {label:"文字输入", key:"textInput", icon:"keyboard"},
+-                            {label:"时间机器", key:"timeMachine", icon:"time-machine"},
+                             {label:"键盘亮度", key:"keyboardBrightness", icon:"keyboard-brightness"},
+                             {label:"计时器", key:"timer", icon:"timer", modeRow:true},
+                             {label:"天气", key:"weather", icon:"weather"}
+diff --git a/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml b/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
+index b109964..ebba973 100644
+--- a/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
+@@ -61,8 +61,7 @@ Item {
+     readonly property color groupColor: ThemeTokens.isDark ? "#303031" : "#f7f7f7"
+     readonly property color dividerColor: ThemeTokens.isDark ? "#454546" : "#e7e7e7"
+     readonly property string kind: {
+-        var aliases = {"Game Center":"游戏中心", "隐私与安全":"隐私与安全性", "锁屏":"锁定屏幕",
+-            "触控ID与密码":"触控 ID 与密码", "Apple智能与Siri":"Apple 智能与 Siri", "钱包与Apple Pay":"钱包与 Apple Pay"}
++        var aliases = { "隐私与安全":"隐私与安全性", "锁屏":"锁定屏幕"}
+         return aliases[pageKind] || pageKind
+     }
+ 
+@@ -71,7 +70,7 @@ Item {
+     function canWriteService() { return hasService() && serviceState.busy !== true && serviceState.stale !== true }
+     function serviceName() {
+         var names = {"VPN":"vpn", "电池":"power", "共享":"sharing", "屏幕使用时间":"screenTime",
+-            "游戏中心":"gameCenter", "无障碍":"accessibility", "菜单栏":"menuBar", "锁定屏幕":"lockScreen",
++             "无障碍":"accessibility", "菜单栏":"menuBar", "锁定屏幕":"lockScreen",
+             "桌面与程序坞":"desktopDock", "窗口与工作区":"windowWorkspace", "键盘":"ime"}
+         return names[kind] || ""
+     }
+@@ -109,10 +108,10 @@ Item {
+ 
+     function iconKey() {
+         var names = {"VPN":"vpn", "电池":"battery", "无障碍":"accessibility", "聚焦":"spotlight", "菜单栏":"menu-bar",
+-            "锁定屏幕":"lock-screen", "共享":"sharing", "屏幕使用时间":"screen-time", "游戏中心":"game-center",
+-            "窗口与工作区":"window-workspace", "桌面与程序坞":"desktop", "Apple 智能与 Siri":"siri",
+-            "控制中心":"menu-bar", "屏幕保护程序":"wallpaper", "隐私与安全性":"privacy", "触控 ID 与密码":"touch-id",
+-            "钱包与 Apple Pay":"wallet", "键盘":"keyboard", "鼠标":"mouse", "触控板":"trackpad",
++            "锁定屏幕":"lock-screen", "共享":"sharing", "屏幕使用时间":"screen-time",
++            "窗口与工作区":"window-workspace", "桌面与程序坞":"desktop",
++            "控制中心":"menu-bar", "屏幕保护程序":"wallpaper", "隐私与安全性":"privacy",
++             "键盘":"keyboard", "鼠标":"mouse", "触控板":"trackpad",
+             "游戏控制器":"game-controller", "打印机与扫描仪":"printer-scanner"}
+         return names[kind] || "general"
+     }
+@@ -260,7 +259,7 @@ Item {
+             section("动作交互",[link("语音控制","a11y-voice-control","accessibility"),link("键盘","a11y-keyboard","keyboard","",boolSummary("slowKeys")),link("指针控制","a11y-pointer","mouse"),link("切换控制","a11y-switch","accessibility")]),
+             section("听觉",[link("助听设备","a11y-hearing-device","sound"),link("音频","a11y-audio","sound"),link("字幕与隐藏式字幕","a11y-captions","accessibility"),link("实时字幕","a11y-live-captions","accessibility"),link("姓名识别","a11y-name-recognition","accessibility")]),
+             section("语音",[link("实时语音","a11y-live-speech","sound"),link("个人声音","a11y-personal-voice","sound"),link("人声快捷指令","a11y-vocal-shortcuts","sound")]),
+-            section("通用",[link("Siri","a11y-siri","siri"),link("快捷键","a11y-shortcuts","keyboard")])]
++            section("通用",[link("快捷键","a11y-shortcuts","keyboard")])]
+         if (kind === "聚焦") return [
+             section("搜索",[unavailableToggle("显示相关内容","在聚焦中显示相关搜索结果。"),link("搜索隐私…","spotlight-privacy","","选择不希望聚焦搜索的位置。")]),
+             section("来自 App 的搜索结果",[unavailableToggle("应用程序"),unavailableToggle("文稿"),unavailableToggle("文件夹"),unavailableToggle("图像"),unavailableToggle("邮件与信息"),unavailableToggle("音乐"),unavailableToggle("联系人"),unavailableToggle("日历与提醒事项")]),
+@@ -270,27 +269,18 @@ Item {
+             section("",[toggle("要求输入密码",s.lockEnabled,"lockScreen","setLockEnabled",{},"从睡眠或屏幕保护程序唤醒时保护这台电脑。"),link("显示大时钟","lock-clock"),link("屏幕保护程序","lock-saver")]),
+             section("登录窗口",[link("显示登录窗口为","lock-login"),unavailableToggle("显示关机、重新启动和睡眠按钮"),unavailableToggle("显示密码提示")])]
+         if (kind === "隐私与安全性") {
+-            var personal = ["访问网页浏览器的通行密钥","家庭","联系人","媒体与 Apple Music","日历","提醒事项","完全磁盘访问权限","文件与文件夹","照片"]
++            var personal = ["访问网页浏览器的通行密钥","家庭","联系人","媒体","日历","提醒事项","完全磁盘访问权限","文件与文件夹","照片"]
+             var devices = ["本地网络","开发者工具","蓝牙","录屏与系统录音","麦克风","设备控制和数据访问","摄像头","输入监控","语音识别","远程桌面","运动与健身","专注模式","自动化","App 管理"]
+             var personalRows = [], deviceRows = []
+             for (var i=0;i<personal.length;++i) personalRows.push(link(personal[i],"privacy-personal-"+i,"privacy","查看请求访问此项功能的应用程序。"))
+             for (var j=0;j<devices.length;++j) deviceRows.push(link(devices[j],"privacy-device-"+j,"privacy","查看请求访问此项功能的应用程序。"))
+             return [section("隐私",[link("定位服务","privacy-location","privacy")]),section("",personalRows),section("",deviceRows),
+                 section("",[link("敏感内容警告","privacy-sensitive"),link("屏蔽的联系人","privacy-blocked")]),
+-                section("",[link("分析与改进","privacy-analytics"),link("Apple 广告","privacy-advertising")]),
++                section("",[link("分析与改进","privacy-analytics")]),
+                 section("安全性",[link("允许以下来源的应用程序","security-apps"),link("文件保险箱","security-filevault"),link("配件","security-accessories"),link("后台安全改进","security-background")]),
+                 section("锁定模式",[link("锁定模式","security-lockdown","privacy","为可能受到高度针对性攻击的用户提供额外保护。")]),
+                 section("",[link("高级…","security-advanced")])]
+         }
+-        if (kind === "Apple 智能与 Siri") return [
+-            section("Apple 智能",[unavailableToggle("Apple 智能","写作、交流和获取信息的智能功能。")]),
+-            section("Siri",[unavailableToggle("Siri"),link("语言","siri-language"),link("声音","siri-voice"),link("键盘快捷键","siri-shortcut"),unavailableToggle("在锁定时允许使用 Siri")]),
+-            section("",[link("Siri 与听写历史记录","siri-history"),link("关于 Siri、听写与隐私…","siri-privacy")])]
+-        if (kind === "触控 ID 与密码") return [
+-            section("触控 ID",[link("添加指纹…","touch-add","touch-id")]),
+-            section("使用触控 ID 来",[unavailableToggle("解锁电脑"),unavailableToggle("Apple Pay"),unavailableToggle("在商店中购买"),unavailableToggle("自动填充密码"),unavailableToggle("快速切换用户")]),
+-            section("密码",[link("更改密码…","password-change","","更改用于登录这台电脑的密码。")])]
+-        if (kind === "钱包与 Apple Pay") return [section("付款卡",[],"", "添加卡片以使用 Apple Pay"),section("",[link("添加卡片…","wallet-add","wallet"),link("付款详细信息","wallet-details"),link("关于 Apple Pay 与隐私…","wallet-privacy")])]
+         if (kind === "键盘") return [
+             section("",[unavailableSlider("键重复速率"),unavailableSlider("重复前延迟")]),
+             section("",[unavailableToggle("在光线较弱时调整键盘亮度"),unavailableSlider("键盘亮度"),link("闲置后关闭键盘背光灯","keyboard-backlight"),link("按下地球仪键时","keyboard-globe"),unavailableToggle("键盘导航","使用键盘在控制项之间移动焦点。"),link("键盘快捷键…","keyboard-shortcuts")]),
+@@ -302,11 +292,6 @@ Item {
+             section("更多手势",[link("在页面之间轻扫","mouse-swipe"),link("在全屏幕 App 之间轻扫","mouse-fullscreen"),link("调度中心","mouse-mission-control")])]
+         if (kind === "游戏控制器") return [section("游戏控制器",[],"连接控制器以自定按钮和游戏设置。","控制器设置尚未提供"),section("",[link("添加游戏控制器…","controller-add","game-controller"),link("自定控制","controller-custom"),link("好友控制器","controller-buddy")])]
+         if (kind === "打印机与扫描仪") return [section("打印机",[],"", "打印机列表尚未提供"),section("",[link("添加打印机、扫描仪或传真机…","printer-add","printer-scanner"),link("默认打印机","printer-default"),link("默认纸张大小","printer-paper")])]
+-        if (kind === "游戏中心") return [
+-            section("",[link("登录…","game-signin","game-center","与好友一起畅玩游戏。")]),
+-            section("个人资料",[link("昵称","game-nickname"),link("头像","game-avatar")]),
+-            section("好友与隐私",[unavailableToggle("附近玩家"),link("游戏活动","game-activity"),link("好友列表","game-friends"),link("连接好友","game-connect")]),
+-            section("游戏提供方",[valueRow("提供方",hasService() ? (s.provider || s.value || "已检测到") : "未提供")])]
+         return legacySections()
+     }
+ 
+@@ -349,11 +334,7 @@ Item {
+             return [section("已有短语",rows,"点击短语可删除。更改将在下次登录后用于拼音候选。",
+                             rows.length ? "" : "暂无自定义短语")]
+         }
+-        if (route === "touch-add") return [section("",[],"使用指纹来解锁电脑或确认身份。","指纹录入尚未提供")]
+         if (route === "printer-add") return [section("添加打印机",[],"打印机发现和添加尚未提供。","没有可显示的设备列表")]
+-        if (route === "wallet-add") return [section("",[],"卡片添加和付款功能尚未提供。","无法在这里添加卡片")]
+-        if (route === "password-change") return [section("",[],"密码修改尚未提供。此页面不会更改你的登录密码。","无法在这里更改密码")]
+-        if (route.indexOf("game-") === 0) return [section("",[],"Game Center 账户与社交功能尚未提供。","没有可显示的账户内容")]
+         return [section("",[],"此设置尚未提供。","暂时没有可配置的项目")]
+     }
+ 
+@@ -363,7 +344,7 @@ Item {
+         if (kind === "电池") return [section("电池",[valueRow("电池电量",hasService() && s.percent >= 0 ? s.percent+"%" : "尚未读取"),valueRow("电源状态",hasService() ? s.state : "尚未读取"),unavailableToggle("优化电池充电")]),section("使用情况",[link("过去 24 小时","battery-history"),link("过去 10 天","battery-history")])]
+         if (kind === "屏幕使用时间") return [section("使用情况",[valueRow("当前会话",hasService() ? s.value : "尚未读取"),link("App 与网站活动","screentime-activity")]),section("限制",[unavailableToggle("停用时间"),link("App 限额","screentime-limits"),unavailableToggle("内容与隐私限制")])]
+         if (kind === "菜单栏" || kind === "控制中心") {
+-            var moduleKeys = [["时钟","clock"],["Siri","siri"],["聚焦","spotlight"],["Wi‑Fi","wifi"],["蓝牙","bluetooth"],["电池","battery"],["隔空投送","airdrop"],["专注模式","focus"],["屏幕镜像","screenMirroring"],["显示器","display"],["声音","sound"],["播放中","nowPlaying"],["快速用户切换","userSwitcher"],["文字输入","textInput"],["时间机器","timeMachine"],["键盘亮度","keyboardBrightness"],["VPN","vpn"],["计时器","timer"],["天气","weather"]]
++            var moduleKeys = [["时钟","clock"],["聚焦","spotlight"],["Wi‑Fi","wifi"],["蓝牙","bluetooth"],["电池","battery"],["专注模式","focus"],["屏幕镜像","screenMirroring"],["显示器","display"],["声音","sound"],["播放中","nowPlaying"],["快速用户切换","userSwitcher"],["文字输入","textInput"],["键盘亮度","keyboardBrightness"],["VPN","vpn"],["计时器","timer"],["天气","weather"]]
+             var modules = []
+             for (var i=0;i<moduleKeys.length;++i) {
+                 var id = "controlcenter-"+moduleKeys[i][1]+"-id"
+@@ -394,12 +375,10 @@ Item {
+     }
+     function description() {
+         var values = {"聚焦":"选择搜索结果中包含的内容，并管理搜索隐私。", "VPN":"使用虚拟专用网络连接到专用网络。",
+-            "无障碍":"自定视觉、听觉、动作交互和语音辅助功能。",
+-            "钱包与 Apple Pay":"在支持的设备上管理付款卡和付款信息。", "游戏中心":"个人资料、好友和游戏活动。",
+-            "Apple 智能与 Siri":"管理智能功能、Siri 以及语音相关设置。", "触控 ID 与密码":"使用指纹和密码保护这台电脑。"}
++            "无障碍":"自定视觉、听觉、动作交互和语音辅助功能。"}
+         return values[kind] || ""
+     }
+-    function showHero() { return ["无障碍","钱包与 Apple Pay","游戏中心","触控 ID 与密码","游戏控制器","打印机与扫描仪"].indexOf(kind) !== -1 }
++    function showHero() { return ["无障碍","游戏控制器","打印机与扫描仪"].indexOf(kind) !== -1 }
+ 
+     Rectangle { anchors.fill: parent; color: ThemeTokens.windowBackground }
+     Flickable {
+diff --git a/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml b/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml
+index d192b69..d73b82a 100644
+--- a/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml
+@@ -13,8 +13,8 @@ Item {
+     readonly property real tileSize: Math.min(width, height) * (formTile ? 1 : 26 / 32)
+     readonly property color tileColor: formTile ? (formColors[key] || enclosureColor) : enclosureColor
+     readonly property var formColors: ({
+-        clock: "#909096", siri: "#251942", spotlight: "#007ff2", wifi: "#0a83f3",
+-        bluetooth: "#0a83f3", battery: "#32b94f", airdrop: "#1687ed", focus: "#6656dc",
++        clock: "#909096", spotlight: "#007ff2", wifi: "#0a83f3",
++        bluetooth: "#0a83f3", battery: "#32b94f", focus: "#6656dc",
+         "screen-mirroring": "#1188ef", display: "#1388ee", sound: "#f05368",
+         "now-playing": "#e94676", "user-switcher": "#8c8c94", keyboard: "#888992",
+         "time-machine": "#2b9d92", "keyboard-brightness": "#8e8e95", timer: "#f29831", weather: "#398ee9"
+@@ -25,8 +25,8 @@ Item {
+     readonly property string legacySource: chooseSource([asset])
+     readonly property bool nativeTile: nativeSource !== ""
+     readonly property bool legacyTile: {
+-        var names = "|bluetooth|accessibility|display|desktop|siri|notifications|sound|focus|screen-time|privacy|game-center|wallet|wallpaper|keyboard|"
+-        var modules = "|wifi|battery|airdrop|screen-mirroring|now-playing|user-switcher|keyboard-brightness|vpn|timer|music-recognition|hearing-accessibility|energy|"
++        var names = "|bluetooth|accessibility|display|desktop|notifications|sound|focus|screen-time|privacy|wallpaper|keyboard|"
++        var modules = "|wifi|battery|screen-mirroring|now-playing|user-switcher|keyboard-brightness|vpn|timer|music-recognition|hearing-accessibility|energy|"
+         return names.indexOf("|" + key + "|") !== -1 || (String(asset).indexOf("/modules/") !== -1 && modules.indexOf("|" + key + "|") !== -1)
+     }
+     readonly property bool encloseGlyph: !nativeTile && !legacyTile
+@@ -93,18 +93,6 @@ Item {
+                 c.beginPath(); c.roundedRect(7, 8, 18, 7, 3.5, 3.5); c.roundedRect(7, 18, 18, 7, 3.5, 3.5); c.stroke()
+                 c.beginPath(); c.arc(20, 11.5, 2.5, 0, Math.PI * 2); c.fill()
+                 c.beginPath(); c.arc(12, 21.5, 2.5, 0, Math.PI * 2); c.fill()
+-            } else if (k === "siri") {
+-                var orb = c.createLinearGradient(8, 8, 24, 24)
+-                orb.addColorStop(0, "#fa518e"); orb.addColorStop(0.5, "#6a69f9"); orb.addColorStop(1, "#25dfc9")
+-                c.fillStyle = orb
+-                c.beginPath(); c.arc(16, 16, 9, 0, Math.PI * 2); c.fill()
+-                c.strokeStyle = "#bfeaff"
+-                c.beginPath(); c.moveTo(9, 18); c.bezierCurveTo(14, 7, 18, 25, 23, 13); c.stroke()
+-            } else if (k === "airdrop") {
+-                for (var ring = 0; ring < 3; ++ring) {
+-                    c.beginPath(); c.arc(16, 15, 5 + ring * 3, 2.25, 7.17); c.stroke()
+-                }
+-                c.beginPath(); c.moveTo(16, 17); c.lineTo(21, 25); c.lineTo(11, 25); c.closePath(); c.fill()
+             } else if (k === "screen-mirroring") {
+                 c.beginPath(); c.roundedRect(6, 7, 15, 12, 2, 2); c.stroke()
+                 c.fillStyle = icon.tileColor
+@@ -162,7 +150,7 @@ Item {
+                 c.strokeRect(6, 10, 20, 13)
+                 for (var y = 13; y <= 17; y += 4) for (var x = 9; x <= 23; x += 4) c.fillRect(x, y, 1.7, 1.7)
+                 c.fillRect(11, 20, 10, 1)
+-            } else if (k === "lock-screen" || k === "privacy" || k === "touch-id" || k === "passwords") {
++            } else if (k === "lock-screen" || k === "privacy" || k === "passwords") {
+                 c.strokeRect(9, 14, 14, 11); c.beginPath(); c.arc(16, 13, 5, Math.PI, 0); c.stroke(); c.fillRect(15, 18, 2, 4)
+             } else {
+                 c.beginPath(); c.arc(16, 16, 8, 0, Math.PI * 2); c.stroke()
+diff --git a/linux-desktop/qml/MacosDesktop/SettingsPane.qml b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+index 3d4ddb4..2dce9ae 100644
+--- a/linux-desktop/qml/MacosDesktop/SettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+@@ -52,9 +52,7 @@ Item {
+     property bool desktopDockRoute: pane.title === "桌面与程序坞"
+     property bool catalogRoute: pane.title === "聚焦" || pane.title === "VPN" || pane.title === "无障碍"
+         || pane.title === "锁定屏幕"
+-        || pane.title === "游戏中心" || pane.title === "隐私与安全性"
+-        || pane.title === "Apple 智能与 Siri" || pane.title === "触控 ID 与密码"
+-        || pane.title === "钱包与 Apple Pay" || pane.title === "键盘"
++        || pane.title === "隐私与安全性" || pane.title === "键盘"
+         || pane.title === "鼠标" || pane.title === "游戏控制器" || pane.title === "打印机与扫描仪"
+     property color paneBackground: ThemeTokens.windowBackground
+ 
+@@ -69,9 +67,8 @@ Item {
+     function pageSections() {
+         if (pane.title === "通用") return [
+             {title: "系统信息", rows: [
+-                row("关于本机", "ⓘ", "settings/icons/general.png", "#8d8f98", undefined, "macOS Desktop", "版本与硬件信息"),
++                row("关于本机", "ⓘ", "settings/icons/general.png", "#8d8f98", undefined, "Planux", "版本与硬件信息"),
+                 row("软件更新", "↻", "settings/icons/general.png", "#8d8f98", undefined, "已是最新", "检查更新和自动安装"),
+-                row("AirDrop 与接力", "⌁", "settings/icons/network.png", "#398fe5", undefined, "所有人", "在附近设备之间共享内容")
+             ]},
+             {title: "语言与地区", rows: [
+                 row("语言与地区", "文", "settings/icons/general.png", "#8d8f98", undefined, "简体中文", "格式、日历和数字"),
+@@ -86,9 +83,6 @@ Item {
+                 row("内建显示器", "▣", "settings/icons/display.png", "#5a9df5", undefined, "默认", "分辨率、刷新率和排列"),
+                 row("排列", "↔", "settings/icons/window-workspace.png", "#8b93a2", undefined, "扩展显示器", "拖动显示器以排列位置"),
+                 row("夜览", "☾", "settings/icons/focus.png", "#e5a44a", false, undefined, "在夜间减少蓝光")
+-            ]},
+-            {title: "色彩", rows: [
+-                row("True Tone", "◉", "settings/icons/display.png", "#5a9df5", true, undefined, "根据环境光自动调整颜色")
+             ]}
+         ]
+         if (pane.title === "声音") return [
+@@ -161,7 +155,7 @@ Item {
+             {title: "内容与媒体", rows: [
+                 row("文件共享", "▣", "settings/icons/file-sharing.png", "#55bce8", false, undefined, "允许访问共享文件夹"),
+                 row("媒体共享", "♫", "settings/icons/media-sharing.png", "#f09a43", false, undefined, "在局域网共享媒体"),
+-                row("屏幕共享", "▣", "settings/icons/screen-sharing.png", "#625bea", true, undefined, "允许远程控制此 Mac"),
++                row("屏幕共享", "▣", "settings/icons/screen-sharing.png", "#625bea", true, undefined, "允许远程控制此电脑"),
+                 row("内容缓存", "◷", "settings/icons/content-cache.png", "#9ca1aa", false, undefined, "缓存软件和系统内容")
+             ]},
+             {title: "配件与互联网", rows: [
+@@ -181,7 +175,7 @@ Item {
+         ]
+         if (pane.title === "蓝牙") return [
+             {title: "蓝牙", rows: [
+-                row("蓝牙", "B", "settings/icons/bluetooth.png", "#3478f6", true, undefined, "允许附近设备发现此 Mac"),
++                row("蓝牙", "B", "settings/icons/bluetooth.png", "#3478f6", true, undefined, "允许附近设备发现此电脑"),
+                 row("WH-1000XM4", "◉", "settings/icons/bluetooth.png", "#3478f6", undefined, "已连接", "音频设备")
+             ]},
+             {title: "我的设备", rows: [
+@@ -218,7 +212,7 @@ Item {
+         ]
+         if (pane.title === "墙纸") return [
+             {title: "墙纸", rows: [
+-                row("当前墙纸", "▧", "settings/icons/wallpaper.png", "#4eb9e3", undefined, "macOS Forest", "选择桌面背景和动态墙纸"),
++                row("当前墙纸", "▧", "settings/icons/wallpaper.png", "#4eb9e3", undefined, "森林", "选择桌面背景和动态墙纸"),
+                 row("颜色", "●", "settings/icons/wallpaper.png", "#4eb9e3", undefined, "蓝色", "选择纯色背景")
+             ]},
+             {title: "屏幕保护程序", rows: [
+@@ -234,15 +228,8 @@ Item {
+                 row("App 限额", "◷", "settings/icons/screen-time.png", "#8e91a0", undefined, "未设置", "限制应用和网站的使用时间")
+             ]}
+         ]
+-        if (pane.title === "游戏中心") return [
+-            {title: "游戏中心", rows: [
+-                row("游戏中心账户", "✦", "settings/icons/game-center.png", "#e29b42", undefined, "jianwei xu", "登录以使用好友和排行榜"),
+-                row("附近玩家", "✦", "settings/icons/game-center.png", "#e29b42", false, undefined, "允许附近玩家找到你")
+-            ]}
+-        ]
+         if (pane.title === "窗口与工作区") return [
+             {title: "窗口管理", rows: [
+-                row("舞台管理器", "▦", "settings/icons/window-workspace.png", "#8f91a0", false, undefined, "整理应用和窗口"),
+                 row("调度中心", "▦", "settings/icons/window-workspace.png", "#8f91a0", undefined, "快捷键", "查看所有窗口和工作区")
+             ]},
+             {title: "工作区", rows: [
+@@ -252,13 +239,13 @@ Item {
+         return [
+             {title: "常用设置", rows: [
+                 row("系统设置", "⚙", "settings/icons/general.png", "#8d8f98", undefined, "", "此 pane 的 Linux 适配器尚未连接"),
+-                row("更多选项", "…", "settings/icons/general.png", "#8d8f98", false, undefined, "保留与 macOS 一致的导航入口")
++                row("更多选项", "…", "settings/icons/general.png", "#8d8f98", false, undefined, "更多设置暂不可用")
+             ]}
+         ]
+     }
+ 
+     function pageIntro() {
+-        if (pane.title === "共享") return "允许其他用户访问此 Mac 上的服务。"
++        if (pane.title === "共享") return "允许其他用户访问此电脑 上的服务。"
+         if (pane.title === "网络") return "管理网络服务、接口和安全连接。"
+         return ""
+     }
+@@ -519,7 +506,7 @@ Item {
+                 }
+             }
+             Text {
+-                text: "页面内容依据当前 macOS 侧栏和设置扩展边界实现；尚未连接的 Linux 服务会保持明确的占位状态。"
++                text: "当前设备不支持的设置会显示为不可用。"
+                 color: ThemeTokens.tertiaryText
+                 font.pixelSize: 11
+                 wrapMode: Text.WordWrap
+diff --git a/linux-desktop/qml/MacosDesktop/SettingsSection.qml b/linux-desktop/qml/MacosDesktop/SettingsSection.qml
+index 1f76e89..e2aa2ae 100644
+--- a/linux-desktop/qml/MacosDesktop/SettingsSection.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsSection.qml
+@@ -32,7 +32,7 @@ Column {
+ 
+     function primary(button) { return typeof inputRouter !== "undefined" ? inputRouter.isPrimaryButton(button) : button === Qt.LeftButton }
+     function assetOwnsBackground(asset) {
+-        var names = "|bluetooth|display|focus|accessibility|desktop|privacy|siri|game-center|keyboard|wallet|notifications|sound|screen-time|wallpaper|"
++        var names = "|bluetooth|display|focus|accessibility|desktop|privacy|keyboard|notifications|sound|screen-time|wallpaper|"
+         var key = String(asset || "").split("/").pop().replace(/\.(png|svg)$/, "")
+         return names.indexOf("|" + key + "|") !== -1
+     }
+diff --git a/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml b/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
+index b068025..2a7571e 100644
+--- a/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
+@@ -40,16 +40,7 @@ Item {
+     // owns the top bar, but it is not a second "menu" column in this view.
+     // The visible routes below are the actual Settings pages presented by the
+     // current target layout; provider-only controls stay out of this list.
+-    function sidebarSections() {
+-        return [
+-            ["Wi‑Fi", "蓝牙", "网络", "VPN", "电池"],
+-            ["通用", "无障碍", "菜单栏", "聚焦", "墙纸", "外观", "显示器", "桌面与程序坞", "Apple 智能与 Siri"],
+-            ["通知", "声音", "专注模式", "屏幕使用时间"],
+-            ["锁定屏幕", "隐私与安全性", "触控 ID 与密码", "用户与群组"],
+-            ["互联网账户", "游戏中心", "钱包与 Apple Pay"],
+-            ["键盘", "鼠标", "触控板", "游戏控制器", "打印机与扫描仪"]
+-        ]
+-    }
++    function sidebarSections() { return entries }
+     function canonicalRoute(label) {
+         // Older fixture data used these provider names as if they were
+         // Settings pages.  Normalize them to the real sidebar menu instead
+@@ -58,8 +49,7 @@ Item {
+         return aliases[label] || label
+     }
+     function displayLabel(label) {
+-        var labels = {"声音": "声效", "屏幕使用时间": "屏幕时间", "锁定屏幕": "锁屏", "隐私与安全性": "隐私与安全",
+-            "触控 ID 与密码": "触控ID与密码", "Apple 智能与 Siri": "Siri", "游戏中心": "Game Center", "钱包与 Apple Pay": "钱包与Apple Pay"}
++        var labels = {"声音": "声效", "屏幕使用时间": "屏幕时间", "锁定屏幕": "锁屏", "隐私与安全性": "隐私与安全"}
+         return labels[label] || label
+     }
+     function allRoutes() {
+@@ -97,13 +87,13 @@ Item {
+             if (nativeIcon !== undefined && String(nativeIcon).indexOf("fallback") === -1)
+                 return "settings/general-native/general.png"
+         }
+-        var icons = {"Wi‑Fi":"wifi", "蓝牙":"bluetooth", "网络":"network", "VPN":"vpn", "电池":"battery", "菜单栏":"menu-bar", "通用":"general", "无障碍":"accessibility", "聚焦":"spotlight", "墙纸":"wallpaper", "外观":"appearance", "Apple 智能与 Siri":"siri", "显示器":"display", "桌面与程序坞":"desktop", "声音":"sound", "通知":"notifications", "专注模式":"focus", "屏幕使用时间":"screen-time", "锁定屏幕":"lock-screen", "隐私与安全性":"privacy", "触控 ID 与密码":"touch-id", "用户与群组":"users-groups", "互联网账户":"internet-accounts", "游戏中心":"game-center", "共享":"sharing", "钱包与 Apple Pay":"wallet", "键盘":"keyboard", "鼠标":"mouse", "触控板":"trackpad", "游戏控制器":"game-controller", "打印机与扫描仪":"printer-scanner"}
++        var icons = {"Wi‑Fi":"wifi", "蓝牙":"bluetooth", "网络":"network", "VPN":"vpn", "电池":"battery", "菜单栏":"menu-bar", "通用":"general", "无障碍":"accessibility", "聚焦":"spotlight", "墙纸":"wallpaper", "外观":"appearance",  "显示器":"display", "桌面与程序坞":"desktop", "声音":"sound", "通知":"notifications", "专注模式":"focus", "屏幕使用时间":"screen-time", "锁定屏幕":"lock-screen", "隐私与安全性":"privacy",  "用户与群组":"users-groups", "互联网账户":"internet-accounts",  "共享":"sharing",  "键盘":"keyboard", "鼠标":"mouse", "触控板":"trackpad", "游戏控制器":"game-controller", "打印机与扫描仪":"printer-scanner"}
+         return icons[label] ? "settings/icons/" + icons[label] + ".png" : ""
+     }
+ 
+     function iconColorFor(label) {
+         label = sidebar.canonicalRoute(label)
+-        var colors = {"Wi‑Fi":"#3d8cf5", "蓝牙":"#3478f6", "网络":"#398fe5", "VPN":"#5b8eea", "电池":"#56bd6f", "通用":"#8d8f98", "无障碍":"#4f8ee7", "聚焦":"#6d788c", "墙纸":"#4eb9e3", "外观":"#202126", "Apple 智能与 Siri":"#8e91a0", "显示器":"#4c99f5", "桌面与程序坞":"#7d8be8", "声音":"#e39a43", "通知":"#f06d5e", "专注模式":"#6d6eea", "屏幕使用时间":"#8e91a0", "锁定屏幕":"#7a8797", "隐私与安全性":"#7a8797", "触控 ID 与密码":"#e06c96", "用户与群组":"#4a91ed", "互联网账户":"#4b9ae8", "游戏中心":"#e29b42", "共享":"#8c93a0", "钱包与 Apple Pay":"#8c93a0", "键盘":"#8c93a0", "鼠标":"#8c93a0", "触控板":"#8c93a0", "游戏控制器":"#8c93a0", "打印机与扫描仪":"#8c93a0"}
++        var colors = {"Wi‑Fi":"#3d8cf5", "蓝牙":"#3478f6", "网络":"#398fe5", "VPN":"#5b8eea", "电池":"#56bd6f", "通用":"#8d8f98", "无障碍":"#4f8ee7", "聚焦":"#6d788c", "墙纸":"#4eb9e3", "外观":"#202126",  "显示器":"#4c99f5", "桌面与程序坞":"#7d8be8", "声音":"#e39a43", "通知":"#f06d5e", "专注模式":"#6d6eea", "屏幕使用时间":"#8e91a0", "锁定屏幕":"#7a8797", "隐私与安全性":"#7a8797",  "用户与群组":"#4a91ed", "互联网账户":"#4b9ae8",  "共享":"#8c93a0",  "键盘":"#8c93a0", "鼠标":"#8c93a0", "触控板":"#8c93a0", "游戏控制器":"#8c93a0", "打印机与扫描仪":"#8c93a0"}
+         return colors[label] || "#8c93a0"
+     }
+ 
+@@ -206,17 +196,16 @@ Item {
+                 width: parent.width
+                 spacing: 0
+                 visible: sidebar.searchText.trim() === ""
+-                Repeater { model: ["Wi‑Fi", "蓝牙", "网络", "VPN", "电池"]; delegate: sidebarRowComponent }
+-                Item { width: parent.width; height: 12 }
+-                Repeater { model: ["通用", "无障碍", "菜单栏", "聚焦", "墙纸", "外观", "显示器", "桌面与程序坞", "Apple 智能与 Siri"]; delegate: sidebarRowComponent }
+-                Item { width: parent.width; height: 12 }
+-                Repeater { model: ["通知", "声音", "专注模式", "屏幕使用时间"]; delegate: sidebarRowComponent }
+-                Item { width: parent.width; height: 12 }
+-                Repeater { model: ["锁定屏幕", "隐私与安全性", "触控 ID 与密码", "用户与群组"]; delegate: sidebarRowComponent }
+-                Item { width: parent.width; height: 12 }
+-                Repeater { model: ["互联网账户", "游戏中心", "钱包与 Apple Pay"]; delegate: sidebarRowComponent }
+-                Item { width: parent.width; height: 12 }
+-                Repeater { model: ["键盘", "鼠标", "触控板", "游戏控制器", "打印机与扫描仪"]; delegate: sidebarRowComponent }
++                Repeater {
++                    model: sidebar.sidebarSections()
++                    delegate: Column {
++                        required property var modelData
++                        required property int index
++                        width: parent.width
++                        Item { width: parent.width; height: parent.index ? 12 : 0 }
++                        Repeater { model: parent.modelData; delegate: sidebarRowComponent }
++                    }
++                }
+             }
+             Column {
+                 width: parent.width
+diff --git a/linux-desktop/qml/MacosDesktop/SettingsWindow.qml b/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
+index 3a31b05..5865821 100644
+--- a/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
+@@ -14,10 +14,10 @@ AppWindow {
+     property string searchText: settingsFixture.searchText || ""
+     property var suggestions: settingsFixture.suggestions || ["通用", "显示器", "声音", "网络", "电池"]
+     property string paneRoute: settingsFixture.selectedPane && String(settingsFixture.selectedPane).indexOf("general/") === 0
+-        ? String(settingsFixture.selectedPane) : selectedPane
++        ? (generalTitles[String(settingsFixture.selectedPane).slice(8)] ? String(settingsFixture.selectedPane) : "通用") : selectedPane
+     readonly property var generalTitles: ({"about":"关于本机", "software-update":"软件更新", "storage":"储存空间",
+-        "warranty":"AppleCare与保修", "airdrop-handoff":"隔空投送与连续互通", "login-items":"登录项与扩展",
+-        "sharing":"共享", "startup-disk":"启动磁盘", "date-time":"日期与时间", "time-machine":"时间机器",
++          "login-items":"登录项与扩展",
++        "sharing":"共享", "startup-disk":"启动磁盘", "date-time":"日期与时间",
+         "language-region":"语言与地区", "passwords":"自动填充与密码", "device-management":"设备管理", "transfer-reset":"传输或还原"})
+     readonly property string currentPageTitle: paneRoute.indexOf("general/") === 0
+         ? (generalTitles[paneRoute.substring(8)] || "通用") : displayPageTitle(selectedPane)
+@@ -65,15 +65,17 @@ AppWindow {
+     property string typographyEvidence: typographyTokens.evidenceId
+ 
+     function displayPageTitle(value) {
+-        var labels = {"声音":"声效", "屏幕使用时间":"屏幕时间", "锁定屏幕":"锁屏", "隐私与安全性":"隐私与安全", "触控 ID 与密码":"触控ID与密码", "Apple 智能与 Siri":"Siri", "游戏中心":"Game Center", "钱包与 Apple Pay":"钱包与Apple Pay"}
++        var labels = {"声音":"声效", "屏幕使用时间":"屏幕时间", "锁定屏幕":"锁屏", "隐私与安全性":"隐私与安全"}
+         return labels[value] || value
+     }
+     function canonicalRoute(value) {
+         // MenuBarAgent is a desktop chrome provider, not a Settings sidebar
+         // page.  Normalize legacy route values into the visible Settings
+         // menu so a stale fixture cannot create a synthetic "菜单栏" pane.
+-        var aliases = {"声效":"声音", "屏幕时间":"屏幕使用时间", "锁屏":"锁定屏幕", "隐私与安全":"隐私与安全性", "触控ID与密码":"触控 ID 与密码", "Siri":"Apple 智能与 Siri", "Game Center":"游戏中心", "钱包与Apple Pay":"钱包与 Apple Pay", "辅助功能": "无障碍", "控制中心": "通用", "桌面与 Dock": "桌面与程序坞", "桌面和 Dock": "桌面与程序坞", "屏幕保护程序": "墙纸", "电源": "电池", "窗口与工作区": "桌面与程序坞"}
+-        return aliases[value] || value
++        var aliases = {"声效":"声音", "屏幕时间":"屏幕使用时间", "锁屏":"锁定屏幕", "隐私与安全":"隐私与安全性",     "辅助功能": "无障碍", "控制中心": "通用", "桌面与 Dock": "桌面与程序坞", "桌面和 Dock": "桌面与程序坞", "屏幕保护程序": "墙纸", "电源": "电池", "窗口与工作区": "桌面与程序坞"}
++        const route = aliases[value] || value
++        const sections = settingsFixture.sections || []
++        return sections.some(group => group.indexOf(route) >= 0) ? route : "通用"
+     }
+ 
+     function recordRoute(value) {
+@@ -246,7 +248,7 @@ AppWindow {
+                 width: 232
+                 selected: settings.selectedPane === "共享" ? "通用" : settings.canonicalRoute(settings.selectedPane)
+                 searchText: settings.searchText
+-                entries: []
++                entries: settingsFixture.sections || []
+                 onSelectedChangedByUser: function(value) {
+                     settings.navigateRoute(value)
+                 }
+diff --git a/linux-desktop/qml/MacosDesktop/TerminalWindow.qml b/linux-desktop/qml/MacosDesktop/TerminalWindow.qml
+index 20e34d7..ec1b658 100644
+--- a/linux-desktop/qml/MacosDesktop/TerminalWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/TerminalWindow.qml
+@@ -2,6 +2,7 @@
+ import QtQuick
+ import QtQuick.Window
+ import QtQuick.Controls
++import QtQuick.Layouts
+ import MacosDesktop 1.0
+ import MacosDesktop.WindowControls
+ import MacosTerminal 1.0
+@@ -22,6 +23,21 @@ AppWindow {
+     minimumHeight:compositorManagedGeometry ? Math.min(340, compositorGeometryHeight) : 340
+     readonly property var darkAnsi:[Qt.rgba(0.208221729,0.2588729473,0.2961375701,1),Qt.rgba(0.7050900829,0.3357157301,0.2811490643,1),Qt.rgba(0.4241566305,0.6672818346,0.4415227165,1),Qt.rgba(0.768627451,0.6745098039,0.3843137255,1),Qt.rgba(0.4274509804,0.5882352941,0.7058823529,1),Qt.rgba(0.7411764706,0.4823529412,0.8039215686,1),Qt.rgba(0.4847151205,0.7950070909,0.805706814,1),Qt.rgba(0.8687835755,0.8995435314,0.9221739477,1),Qt.rgba(0.2763328949,0.3625957779,0.4260602691,1),Qt.rgba(0.8761320153,0.424238529,0.352688727,1),Qt.rgba(0.4742048482,0.7433320203,0.4923891166,1),Qt.rgba(0.8980392157,0.7843137255,0.4470588235,1),Qt.rgba(0.4039215686,0.7098039216,0.9294117647,1),Qt.rgba(0.8274509804,0.537254902,0.8980392157,1),Qt.rgba(0.5177743662,0.8677316158,0.8797991071,1),Qt.rgba(0.8995791401,0.9354739751,0.9618821747,1)]
+     readonly property var lightAnsi:[Qt.rgba(0.1764705882,0.2196078431,0.2509803922,1),Qt.rgba(0.7050900829,0.3357157301,0.2811490643,1),Qt.rgba(0.4241566305,0.6672818346,0.4415227165,1),Qt.rgba(0.768627451,0.6745098039,0.3843137255,1),Qt.rgba(0.337254902,0.5215686275,0.6588235294,1),Qt.rgba(0.6784313725,0.3921568627,0.7450980392,1),Qt.rgba(0.4117647059,0.7764705882,0.7882352941,1),Qt.rgba(0.7568627451,0.7843137255,0.8,1),Qt.rgba(0.3137254902,0.3960784314,0.4509803922,1),Qt.rgba(0.8761320153,0.424238529,0.352688727,1),Qt.rgba(0.4742048482,0.7433320203,0.4923891166,1),Qt.rgba(0.8980392157,0.7843137255,0.4470588235,1),Qt.rgba(0.2862745098,0.6352941176,0.8823529412,1),Qt.rgba(0.8274509804,0.537254902,0.8980392157,1),Qt.rgba(0.4666666667,0.8823529412,0.8980392157,1),Qt.rgba(0.8470588235,0.8823529412,0.9058823529,1)]
++    property int terminalFontSize: 16
++    property int leftPane: -1
++    property int rightPane: -1
++    readonly property bool split: leftPane >= 0 && rightPane >= 0
++    function unsplit() { leftPane = -1; rightPane = -1 }
++    function toggleSplit() {
++        if (split) { unsplit(); focusSession(); return }
++        const original = currentIndex
++        if (original < 0 || !newTab(currentSurface ? currentSurface.workingDirectory : "")) return
++        leftPane = original
++        rightPane = currentIndex
++    }
++    function search(backwards) {
++        noMatch.visible = !!query.text && !!currentSurface && !currentSurface.findText(query.text, backwards)
++    }
+     property int currentIndex:-1
+     property int nextSessionId:1
+     property int sessionRevision:0
+@@ -56,10 +72,11 @@ AppWindow {
+             if(terminal.currentSurface)terminal.currentSurface.forceActiveFocus()
+         })
+     }
+-    function activateTab(index){if(index<0||index>=tabs.count)return;currentIndex=index;focusSession()}
++    function activateTab(index){if(index<0||index>=tabs.count)return;if(index!==leftPane && index!==rightPane)unsplit();currentIndex=index;focusSession()}
+     function newTab(directory){
+         if(closeDialog.opened)return false
+         var key="session-"+(nextSessionId++)
++        unsplit()
+         tabs.append({sessionKey:key,sessionLabel:"终端",startDirectory:typeof directory === "string" ? directory : ""})
+         currentIndex=tabs.count-1
+         Qt.callLater(focusSession)
+@@ -77,10 +94,16 @@ AppWindow {
+         var i=indexForKey(key);if(i<0)return
+         var surface=surfaces.itemAt(i)
+         if(surface)surface.closeSession()
++        if (i === leftPane || i === rightPane) {
++            currentIndex = i === leftPane ? rightPane : leftPane
++            unsplit()
++        } else {
++            if (i < leftPane) --leftPane
++            if (i < rightPane) --rightPane
++        }
+         tabs.remove(i)
+         if(!tabs.count){currentIndex=-1;closingTerminal();closeFixture();return}
+-        if(currentIndex>=tabs.count)currentIndex=tabs.count-1
+-        else if(i<currentIndex)currentIndex--
++        if(i<currentIndex || currentIndex>=tabs.count) currentIndex--
+         focusSession()
+     }
+     function requestClose(keys,wholeWindow){
+@@ -127,6 +150,11 @@ AppWindow {
+         else if(action==="close")closeTerminal()
+         else if(action==="copy"&&currentSurface)currentSurface.copySelection()
+         else if(action==="paste"&&currentSurface)currentSurface.pasteClipboard()
++        else if(action==="split")toggleSplit()
++        else if(action==="find"){searchBar.visible=true;query.forceActiveFocus();query.selectAll()}
++        else if(action==="font-up")terminalFontSize=Math.min(40,terminalFontSize+1)
++        else if(action==="font-down")terminalFontSize=Math.max(9,terminalFontSize-1)
++        else if(action==="font-reset")terminalFontSize=16
+         else if(action==="clear"&&currentSurface)currentSurface.clearScreen()
+         else if(action==="clear-scrollback"&&currentSurface)currentSurface.clearScrollback()
+         else if(action==="select-all"&&currentSurface)currentSurface.selectAll()
+@@ -147,6 +175,12 @@ AppWindow {
+         enabled: terminal.keyboardFocused && !closeDialog.visible
+         onActivated: terminal.newWindowRequested()
+     }
++    Shortcut { sequence:"Ctrl+Shift+F"; enabled:terminal.active; onActivated:terminal.menuAction("find") }
++    Shortcut { sequence:"Ctrl+Shift+D"; enabled:terminal.active; onActivated:terminal.toggleSplit() }
++    Shortcut { sequences:["Ctrl+=","Ctrl++"]; enabled:terminal.active; onActivated:terminal.menuAction("font-up") }
++    Shortcut { sequence:"Ctrl+-"; enabled:terminal.active; onActivated:terminal.menuAction("font-down") }
++    Shortcut { sequence:"Ctrl+0"; enabled:terminal.active; onActivated:terminal.menuAction("font-reset") }
++    Shortcut { sequence:"Escape"; enabled:terminal.active && searchBar.visible; onActivated:{searchBar.visible=false;terminal.focusSession()} }
+     Shortcut { sequence:"Ctrl+Shift+T";enabled:terminal.active;onActivated:terminal.newTab() }
+     Shortcut { sequence:"Ctrl+Shift+W";enabled:terminal.active;onActivated:terminal.closeTab("") }
+     Shortcut { sequence:"Ctrl+Tab";enabled:terminal.active;onActivated:terminal.menuAction("next-tab") }
+@@ -198,8 +232,20 @@ AppWindow {
+                     }
+                     Rectangle{anchors.bottom:parent.bottom;width:parent.width;height:1;color:ThemeTokens.divider}
+                 }
++                RowLayout {
++                    id: searchBar
++                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: tabBar.bottom
++                    visible: false
++                    height: visible ? 38 : 0
++                    TextField { id: query; Layout.fillWidth: true; placeholderText: "查找终端输出"; onAccepted: terminal.search(false) }
++                    Label { id: noMatch; visible: false; text: "未找到"; color: ThemeTokens.mutedText }
++                    Button { text: "上一处"; onClicked: terminal.search(true) }
++                    Button { text: "下一处"; onClicked: terminal.search(false) }
++                    Button { text: "完成"; onClicked: { searchBar.visible = false; terminal.focusSession() } }
++                }
+                 Item {
+-                    anchors.left:parent.left;anchors.right:parent.right;anchors.top:tabBar.bottom;anchors.bottom:parent.bottom
++                    anchors.left:parent.left;anchors.right:parent.right;anchors.top:searchBar.bottom;anchors.bottom:parent.bottom
++                    Rectangle { visible: terminal.split; width: 2; height: parent.height; anchors.horizontalCenter: parent.horizontalCenter; color: ThemeTokens.accent }
+                     Repeater {
+                         id:surfaces
+                         model:tabs
+@@ -207,11 +253,25 @@ AppWindow {
+                         onItemRemoved:terminal.sessionRevision++
+                         TerminalSurface {
+                             objectName:"terminalSurface-"+sessionKey
+-                            anchors.fill:parent
+-                            visible:index===terminal.currentIndex
++                            id: pane
++                            width: terminal.split ? Math.floor((parent.width - 2) / 2) : parent.width
++                            height: parent.height
++                            x: terminal.split && index === terminal.rightPane ? parent.width - width : 0
++                            clip: true
++                            visible: terminal.split ? index === terminal.leftPane || index === terminal.rightPane : index === terminal.currentIndex
++                            onActiveFocusChanged: if (activeFocus && visible && index >= 0) terminal.currentIndex = index
++                            DropArea {
++                                anchors.fill: parent
++                                onDropped: function(drop) {
++                                    if (drop.hasUrls && pane.running && pane.pastePaths(drop.urls)) {
++                                        pane.forceActiveFocus()
++                                        drop.accept(Qt.CopyAction)
++                                    }
++                                }
++                            }
+                             smoothWheelScrolling: terminal.parentWindow?.runtimeServiceSnapshot?.accessibility?.reduceMotion !== true
+                             fontFamily:"Noto Sans Mono"
+-                            fontPixelSize:16
++                            fontPixelSize:terminal.terminalFontSize
+                             backgroundColor:ThemeTokens.isDark?Qt.rgba(.09838771145,.1138777476,.152602838,.95):Qt.rgba(1,1,1,.93)
+                             inputRouter:terminal.desktopInputRouter
+                             ansiColors:ThemeTokens.isDark?terminal.darkAnsi:terminal.lightAnsi
+diff --git a/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml b/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml
+index da0604c..f1fb1b3 100644
+--- a/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml
+@@ -15,7 +15,7 @@ AppWindow {
+     transientParent: null
+     property string documentPath: ""
+     property bool closeAfterSave: false
+-    readonly property string fileName: documentPath.slice(documentPath.lastIndexOf("/") + 1)
++    readonly property string fileName: documentPath.slice(documentPath.lastIndexOf("/") + 1) || ("未命名 " + untitledKey.slice(9))
+     title: fileName + (document.modified ? " — 已编辑" : "") + " — 文本编辑"
+     width: compositorManagedGeometry ? compositorGeometryWidth : Math.min(720, parentWindow ? parentWindow.width - 40 : 720)
+     height: compositorManagedGeometry ? compositorGeometryHeight : Math.min(540, parentWindow ? parentWindow.height - 80 : 540)
+@@ -35,7 +35,51 @@ AppWindow {
+         contentWidth: textFlick.contentWidth, viewportWidth: textFlick.width,
+         contentHeight: textFlick.contentHeight, viewportHeight: textFlick.height
+     })
+-    function saveDocument() { document.save() }
++    property string untitledKey: ""
++    signal documentRequested(string path)
++    property bool replacing: false
++    readonly property bool acceptsCommands: active && !picker.visible && !settingsDialog.visible && !closePrompt.visible
++    function saveDocument() {
++        if (document.path) document.save()
++        else chooseFile(true)
++    }
++    function chooseFile(save) { picker.choose(save, document.path) }
++    function showFind(replace) {
++        replacing = replace
++        findBar.visible = true
++        if (textArea.selectedText) query.text = textArea.selectedText
++        query.forceActiveFocus()
++        query.selectAll()
++    }
++    function findNext(back) {
++        if (!query.text) return false
++        const start = back ? textArea.selectionStart : textArea.selectionEnd
++        const value = textArea.text
++        let at = back ? value.lastIndexOf(query.text, start - 1) : value.indexOf(query.text, start)
++        if (at < 0 || (back && start === 0)) at = back ? value.lastIndexOf(query.text) : value.indexOf(query.text)
++        matchStatus.text = at < 0 ? "未找到" : ""
++        if (at < 0) return false
++        textArea.select(at, at + query.text.length)
++        textFlick.contentY = Math.max(0, Math.min(textFlick.contentHeight - textFlick.height, textArea.cursorRectangle.y - textFlick.height / 2))
++        return true
++    }
++    function replaceMatch() {
++        if (textArea.selectedText !== query.text && !findNext(false)) return
++        const at = textArea.selectionStart
++        textArea.remove(at, textArea.selectionEnd)
++        textArea.insert(at, replacement.text)
++        textArea.cursorPosition = at + replacement.text.length
++        findNext(false)
++    }
++    PlanuxFileDialog {
++        id: picker
++        parent: editor.contentItem
++        onChosen: function(path) {
++            if (saving) document.saveAs(path)
++            else editor.documentRequested(path)
++        }
++        onRejected: { editor.closeAfterSave = false; editor.closeCancelled() }
++    }
+     function showEditorSettings() { settingsDialog.open() }
+     function toggleViewOption(key) { textEditorPreferences[key] = !textEditorPreferences[key] }
+     signal documentClosed()
+@@ -52,7 +96,7 @@ AppWindow {
+     Connections {
+         target: document
+         function onLoaded() { textArea.text = document.text; textArea.forceActiveFocus() }
+-        function onSaved() { if (editor.closeAfterSave) editor.closeFixture() }
++        function onSaved() { editor.documentPath = document.path; if (editor.closeAfterSave) editor.closeFixture() }
+         function onChanged() { if (!document.busy && document.error !== "") { editor.closeAfterSave = false; editor.closeCancelled() } }
+     }
+     WindowFrame {
+@@ -105,7 +149,7 @@ AppWindow {
+                         width: 58; height: 28; text: "保存"
+                         font.pixelSize: WindowStyle.bodySize
+                         enabled: document.modified && document.writable && !document.busy
+-                        onClicked: document.save()
++                        onClicked: editor.saveDocument()
+                     }
+                 }
+             }
+@@ -113,6 +157,24 @@ AppWindow {
+         contentItem: ColumnLayout {
+             anchors.fill: parent
+             spacing: 0
++            ColumnLayout {
++                id: findBar
++                visible: false
++                Layout.fillWidth: true
++                Layout.margins: 8
++                RowLayout {
++                    TextField { id: query; placeholderText: "查找"; Layout.fillWidth: true; onAccepted: editor.findNext(false) }
++                    Label { id: matchStatus; color: ThemeTokens.mutedText }
++                    Button { text: "上一处"; onClicked: editor.findNext(true) }
++                    Button { text: "下一处"; onClicked: editor.findNext(false) }
++                    Button { text: "完成"; onClicked: { findBar.visible = false; textArea.forceActiveFocus() } }
++                }
++                RowLayout {
++                    visible: editor.replacing
++                    TextField { id: replacement; placeholderText: "替换为"; Layout.fillWidth: true; onAccepted: if (replaceButton.enabled) editor.replaceMatch() }
++                    Button { id: replaceButton; text: "替换并查找"; enabled: !textArea.readOnly && query.text.length > 0; onClicked: editor.replaceMatch() }
++                }
++            }
+             Rectangle {
+                 Layout.fillWidth: true
+                 implicitHeight: errorText.implicitHeight + 18
+@@ -231,7 +293,7 @@ AppWindow {
+         footer: DialogButtonBox {
+             Button { text: "不保存"; DialogButtonBox.buttonRole: DialogButtonBox.DestructiveRole; onClicked: { closePrompt.decided = true; closePrompt.close(); editor.closeFixture() } }
+             Button { text: "取消"; DialogButtonBox.buttonRole: DialogButtonBox.RejectRole; onClicked: closePrompt.close() }
+-            Button { text: "保存"; enabled: document.writable; DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole; onClicked: { closePrompt.decided = true; closePrompt.close(); editor.closeAfterSave = true; document.save() } }
++            Button { text: "保存"; enabled: document.writable; DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole; onClicked: { closePrompt.decided = true; closePrompt.close(); editor.closeAfterSave = true; editor.saveDocument() } }
+         }
+     }
+     Dialog {
+@@ -264,7 +326,13 @@ AppWindow {
+             }
+         }
+     }
+-    Shortcut { sequences: ["Ctrl+,", "Meta+,"]; enabled: editor.active; onActivated: editor.showEditorSettings() }
+-    Shortcut { sequences: ["Ctrl+S", "Meta+S"]; enabled: editor.active && !settingsDialog.opened && !closePrompt.opened && document.modified && document.writable && !document.busy; onActivated: document.save() }
+-    Shortcut { sequences: ["Ctrl+W", "Meta+W"]; enabled: editor.active && !settingsDialog.opened && !closePrompt.opened; onActivated: editor.requestClose() }
++    Shortcut { sequence: "Ctrl+N"; enabled: editor.acceptsCommands; onActivated: editor.documentRequested("") }
++    Shortcut { sequence: "Ctrl+O"; enabled: editor.acceptsCommands; onActivated: editor.chooseFile(false) }
++    Shortcut { sequence: "Ctrl+Alt+S"; enabled: editor.acceptsCommands && !document.busy; onActivated: editor.chooseFile(true) }
++    Shortcut { sequence: "Ctrl+F"; enabled: editor.acceptsCommands; onActivated: editor.showFind(false) }
++    Shortcut { sequence: "Ctrl+H"; enabled: editor.acceptsCommands; onActivated: editor.showFind(true) }
++    Shortcut { sequence: "Escape"; enabled: editor.acceptsCommands && findBar.visible; onActivated: { findBar.visible = false; textArea.forceActiveFocus() } }
++    Shortcut { sequences: ["Ctrl+,", "Meta+,"]; enabled: editor.acceptsCommands; onActivated: editor.showEditorSettings() }
++    Shortcut { sequences: ["Ctrl+S", "Meta+S"]; enabled: editor.acceptsCommands && document.modified && document.writable && !document.busy; onActivated: editor.saveDocument() }
++    Shortcut { sequences: ["Ctrl+W", "Meta+W"]; enabled: editor.acceptsCommands; onActivated: editor.requestClose() }
+ }
+diff --git a/linux-desktop/qml/MacosDesktop/TopBar.qml b/linux-desktop/qml/MacosDesktop/TopBar.qml
+index 7801bd6..501c8cf 100644
+--- a/linux-desktop/qml/MacosDesktop/TopBar.qml
++++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+@@ -25,7 +25,8 @@ Item {
+     property var panelWindow:null
+     property var finderParentWindow:null
+     property var settingsParentWindow:null
+-    readonly property bool ordinaryWindowMenus:showBuiltinMenus&&(activeApplicationName==="访达"||activeApplicationName==="系统设置"||activeApplicationName==="文本编辑")
++    property var imageWindow: null
++    readonly property bool ordinaryWindowMenus:showBuiltinMenus&&(activeApplicationName==="访达"||activeApplicationName==="系统设置"||activeApplicationName==="文本编辑"||activeApplicationName==="图片查看器")
+     property var ordinaryMenuOwnerWindow:null
+     property string ordinaryMenuOwnerName:""
+     property var nativeWindowRecords: []
+@@ -181,7 +182,7 @@ Item {
+     property bool ordinaryPanelFocused: false
+     property int ordinaryMenuGeneration: 0
+     readonly property bool finderMenus: activeApplicationName === "访达"
+-    readonly property var ordinaryTitles: activeApplicationName === "文本编辑" ? ["app", "文件", "编辑", "显示", "窗口", "帮助"] : menuCommands.titles(finderMenus)
++    readonly property var ordinaryTitles: activeApplicationName === "图片查看器" ? ["app", "文件", "显示", "窗口", "帮助"] : activeApplicationName === "文本编辑" ? ["app", "文件", "编辑", "显示", "窗口", "帮助"] : menuCommands.titles(finderMenus)
+     BuiltinMenuCommands { id: menuCommands }
+ 
+     function activateMenuOwner(owner, item) {
+@@ -223,7 +224,7 @@ Item {
+         const anchor = ordinaryAnchor(title)
+         if (!anchor || !anchor.visible) return
+         if (!ordinaryMenu.visible) {
+-            const owner = activeApplicationName === "文本编辑" ? (finderParentWindow ? finderParentWindow.activeEditorWindow : null) : finderMenus ? finderParentWindow : settingsParentWindow
++            const owner = activeApplicationName === "图片查看器" ? imageWindow : activeApplicationName === "文本编辑" ? (finderParentWindow ? finderParentWindow.activeEditorWindow : null) : finderMenus ? finderParentWindow : settingsParentWindow
+             if (!owner) return
+             ordinaryMenuGeneration++
+             ordinaryMenuOwnerWindow = owner
+@@ -278,7 +279,7 @@ Item {
+             ordinaryInfo.owner = owner
+             ordinaryInfo.title = row.label
+             ordinaryInfo.details = action === "about"
+-                ? (ordinaryMenuOwnerName === "访达" ? "访达 · MacOS Linux 的文件管理器" : ordinaryMenuOwnerName === "文本编辑" ? "文本编辑 · MacOS Linux 的纯文本编辑器" : "系统设置 · MacOS Linux")
++                ? ordinaryMenuOwnerName + " · Planux"
+                 : "Ctrl+F2 打开应用菜单。方向键切换和选择命令，回车执行，Esc 关闭。"
+             ordinaryInfo.open()
+             return
+@@ -379,6 +380,8 @@ Item {
+         ]:kind==="编辑"?[
+             {id:"copy",label:"拷贝",enabled:terminalHasSelection},{id:"paste",label:"粘贴",enabled:terminalCanPaste},{id:"select-all",label:"全选",enabled:terminalSessionCount>0}
+         ]:kind==="显示"?[
++            {id:"split",label:"切换左右分屏"},{id:"find",label:"查找终端输出…"},
++            {id:"font-up",label:"放大字体"},{id:"font-down",label:"缩小字体"},{id:"font-reset",label:"恢复字号"},
+             {id:"clear",label:"清除屏幕"},{id:"clear-scrollback",label:"清除回滚"},{id:"tabs",label:"显示/隐藏标签页栏"}
+         ]:kind==="窗口"?[
+             {id:"minimize",label:"最小化"},
+diff --git a/linux-desktop/src/finder/finder_model.cpp b/linux-desktop/src/finder/finder_model.cpp
+index e45787e..e499739 100644
+--- a/linux-desktop/src/finder/finder_model.cpp
++++ b/linux-desktop/src/finder/finder_model.cpp
+@@ -1,3 +1,4 @@
++#include <QImageReader>
+ #include <stdexcept>
+ #include <utility>
+ #include "finder_model.h"
+@@ -152,6 +153,11 @@ QVariantList fileApplications(const QString &path) {
+             {"isDefault", isDefault}, {"canSetDefault", true}, {"mime", mime.name()}});
+     };
+     if (defaultApp) append(defaultApp);
++    if (QImageReader::supportedMimeTypes().contains(mime.name().toLatin1())) {
++        result.append(QVariantMap{{"id", "builtin:image-viewer"},
++            {"name", defaultApp ? QStringLiteral("图片查看器") : QStringLiteral("图片查看器（默认）")},
++            {"isDefault", !defaultApp}, {"canSetDefault", false}, {"mime", mime.name()}});
++    }
+     if (text && !builtinDefault) appendBuiltin();
+     for (GList *node = apps; node; node = node->next) append(G_APP_INFO(node->data));
+     g_list_free_full(apps, g_object_unref);
+@@ -793,6 +799,12 @@ bool FinderModel::openWith(const QString &path, const QString &desktopId) {
+     const QString target = normalizedPath(path);
+     const QFileInfo info(target);
+     if (!info.isFile() || !info.isReadable()) return setError(QStringLiteral("文件不存在或不可读"));
++    if (desktopId == QStringLiteral("builtin:image-viewer")) {
++        QPointer<FinderModel> alive(this);
++        if (!testMode_) emit imageRequested(target);
++        if (!alive) return false;
++        return succeed(QStringLiteral("已请求用图片查看器打开 %1").arg(info.fileName()));
++    }
+     if (desktopId == QStringLiteral("builtin:text-edit")) {
+         QPointer<FinderModel> alive(this);
+         if (!testMode_) emit textEditRequested(target);
+@@ -825,6 +837,7 @@ bool FinderModel::dispatchFileOpen(const QString &target, const QString &desktop
+     // values only: no model, GObject, mutable selection or process environment.
+     const auto base = QProcessEnvironment::systemEnvironment();
+     const auto backend = ExternalLaunch::sessionBackend(base);
++    const auto image = std::make_shared<bool>(false);
+     const auto builtin = std::make_shared<bool>(false);
+     const auto directory = std::make_shared<bool>(false);
+     const auto navigation = navigationRevision_;
+@@ -832,7 +845,7 @@ bool FinderModel::dispatchFileOpen(const QString &target, const QString &desktop
+     QPointer<FinderModel> self(this);
+     const QString key = target + QChar(0) + desktopId + QChar(0) + (textFallback ? "fallback" : "explicit");
+     const auto admitted = fileOpenWorker_.request(key,
+-        [target, desktopId, textFallback, base, backend, builtin, directory, gate=fileOpenWorkGate_] {
++        [target, desktopId, textFallback, base, backend, builtin, image, directory, gate=fileOpenWorkGate_] {
+             if(gate)gate(target);
+             LaunchResult result;
+             const QFileInfo info(target);
+@@ -851,6 +864,9 @@ bool FinderModel::dispatchFileOpen(const QString &target, const QString &desktop
+             GAppInfo *app = nullptr;
+             if (desktopId.isEmpty()) {
+                 app = defaultFileHandler(mime);
++                if (textFallback && !app && QImageReader::supportedMimeTypes().contains(mime.name().toLatin1())) {
++                    *image = true; result.ok = true; return result;
++                }
+                 if (textFallback && useBuiltinTextEditor(mime, app)) {
+                     const QFileInfo fresh(target);
+                     if (!fresh.isFile() || !fresh.isReadable()) { result.error = QStringLiteral("文件已不存在或不可读"); return result; }
+@@ -889,11 +905,12 @@ bool FinderModel::dispatchFileOpen(const QString &target, const QString &desktop
+             if (!result.ok && result.error.isEmpty()) result.error = QStringLiteral("应用启动失败");
+             g_object_unref(context); g_list_free(files); g_object_unref(file); g_object_unref(app);
+             return result;
+-        }, [self, target, builtin, directory, navigation, intent](const LaunchResult &result) {
++        }, [self, target, builtin, image, directory, navigation, intent](const LaunchResult &result) {
+             if (!self) return;
+             if(*directory&&(navigation!=self->navigationRevision_||intent!=self->fileOpenIntentRevision_))return;
+             if (!result.ok) { self->setError(QStringLiteral("无法打开 %1：%2").arg(QFileInfo(target).fileName(), result.error)); return; }
+             if(*directory){self->setPath(target);return;}
++            if (*image) { emit self->imageRequested(target); return; }
+             if (*builtin) {
+                 // Worker has already validated the path; TextDocument performs
+                 // its own background read. Do not stat a slow mount on GUI.
+diff --git a/linux-desktop/src/finder/finder_model.h b/linux-desktop/src/finder/finder_model.h
+index f612977..10b6042 100644
+--- a/linux-desktop/src/finder/finder_model.h
++++ b/linux-desktop/src/finder/finder_model.h
+@@ -262,6 +262,7 @@ signals:
+     void statusMessageChanged();
+     void testModeChanged();
+     void openRequested(const QUrl &url);
++    void imageRequested(const QString &path);
+     void textEditRequested(const QString &path);
+     void directoryRequested(const QString &path);
+     void operationFailed(const QString &message);
+diff --git a/linux-desktop/src/finder/text_document.cpp b/linux-desktop/src/finder/text_document.cpp
+index 384ead9..48754a4 100644
+--- a/linux-desktop/src/finder/text_document.cpp
++++ b/linux-desktop/src/finder/text_document.cpp
+@@ -56,6 +56,7 @@ void TextDocument::setText(const QString &text) {
+ }
+ void TextDocument::open(const QString &path) {
+     if (busy_ || !path_.isEmpty()) return;
++    if (path.isEmpty()) { writable_ = true; emit changed(); emit loaded(); return; }
+     busy_ = true; error_.clear(); emit changed();
+     QPointer<TextDocument> self(this);
+     QThreadPool::globalInstance()->start(QRunnable::create([self, path] {
+@@ -74,7 +75,12 @@ void TextDocument::open(const QString &path) {
+     }));
+ }
+ void TextDocument::save() {
+-    if (busy_ || !writable_ || !modified()) return;
++    saveAs(path_);
++}
++void TextDocument::saveAs(const QString &destination) {
++    const bool creating = destination != path_;
++    if (busy_ || destination.isEmpty() || !QFileInfo(destination).isAbsolute()
++        || (!creating && (!writable_ || !modified()))) return;
+     QString encodedText = text_;
+     if (newline_ != "\n") encodedText.replace("\n", newline_);
+     const auto encoding = encoding_ == "UTF-16 LE" ? QStringConverter::Utf16LE
+@@ -83,19 +89,27 @@ void TextDocument::save() {
+     const QByteArray bytes = encoder(encodedText);
+     if (encoder.hasError() || bytes.size() > limit) { error_ = QStringLiteral("文稿无法按原编码保存，或已超过 8 MB"); emit changed(); return; }
+     busy_ = true; error_.clear(); emit changed();
+-    const QString path = path_, canonical = canonical_, snapshot = text_;
++    const QString path = destination, canonical = canonical_, snapshot = text_;
+     const QByteArray expected = original_;
+     QPointer<TextDocument> self(this);
+-    QThreadPool::globalInstance()->start(QRunnable::create([self, path, canonical, bytes, expected, snapshot] {
++    QThreadPool::globalInstance()->start(QRunnable::create([self, path, canonical, bytes, expected, snapshot, creating] {
+         QString error;
+         const QFileInfo info(path);
+-        if (!info.isFile() || info.isSymLink() || info.canonicalFilePath() != canonical || !info.isWritable())
++        if (creating) {
++            QFile output(path);
++            if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly))
++                error = QStringLiteral("无法另存，请使用未占用的名称：%1").arg(output.errorString());
++            else if (output.write(bytes) != bytes.size() || !output.flush()) {
++                error = output.errorString();
++                output.remove();
++            }
++        } else if (!info.isFile() || info.isSymLink() || info.canonicalFilePath() != canonical || !info.isWritable())
+             error = QStringLiteral("文件位置或权限已改变，未保存");
+         QFile current(path);
+-        if (error.isEmpty() && (!current.open(QIODevice::ReadOnly) || current.read(limit + 1) != expected))
++        if (!creating && error.isEmpty() && (!current.open(QIODevice::ReadOnly) || current.read(limit + 1) != expected))
+             error = QStringLiteral("文件已被其他程序修改，未覆盖。请保留编辑内容后重新打开文件");
+         current.close();
+-        if (error.isEmpty()) {
++        if (!creating && error.isEmpty()) {
+             QSaveFile output(path);
+             // Never fall back to truncating the original file in place.
+             output.setDirectWriteFallback(false);
+@@ -103,10 +117,13 @@ void TextDocument::save() {
+                 error = QStringLiteral("保存失败：%1").arg(output.errorString());
+         }
+         if (!self) return;
+-        QMetaObject::invokeMethod(self, [self, error, bytes, snapshot] {
++        QMetaObject::invokeMethod(self, [self, error, bytes, snapshot, path, resolved=QFileInfo(path).canonicalFilePath()] {
+             if (!self) return;
+             self->busy_ = false; self->error_ = error;
+-            if (error.isEmpty()) { self->original_ = bytes; self->savedText_ = snapshot; }
++            if (error.isEmpty()) {
++                self->original_ = bytes; self->savedText_ = snapshot;
++                self->path_ = path; self->canonical_ = resolved; self->writable_ = true;
++            }
+             emit self->changed();
+             if (error.isEmpty()) emit self->saved();
+         }, Qt::QueuedConnection);
+diff --git a/linux-desktop/src/finder/text_document.h b/linux-desktop/src/finder/text_document.h
+index e232292..16b1b63 100644
+--- a/linux-desktop/src/finder/text_document.h
++++ b/linux-desktop/src/finder/text_document.h
+@@ -28,6 +28,7 @@ public:
+     void setText(const QString &text);
+     Q_INVOKABLE void open(const QString &path);
+     Q_INVOKABLE void save();
++    Q_INVOKABLE void saveAs(const QString &destination);
+     Q_INVOKABLE void dismissError() { error_.clear(); emit changed(); }
+ signals:
+     void changed();
+diff --git a/linux-desktop/src/linux_adapters/runtime_settings_probe.cpp b/linux-desktop/src/linux_adapters/runtime_settings_probe.cpp
+index b5102e9..a1301dd 100644
+--- a/linux-desktop/src/linux_adapters/runtime_settings_probe.cpp
++++ b/linux-desktop/src/linux_adapters/runtime_settings_probe.cpp
+@@ -252,14 +252,14 @@ QVariantMap menuBarSnapshot(bool freshReadback) {
+     QVariantMap moduleVisibility;
+     moduleSettings.beginGroup(QStringLiteral("moduleVisibility"));
+     const QStringList moduleIds = {
+-        QStringLiteral("controlcenter-clock-id"), QStringLiteral("controlcenter-siri-id"),
++        QStringLiteral("controlcenter-clock-id"),
+         QStringLiteral("controlcenter-spotlight-id"), QStringLiteral("controlcenter-wifi-id"),
+         QStringLiteral("controlcenter-bluetooth-id"), QStringLiteral("controlcenter-battery-id"),
+-        QStringLiteral("controlcenter-airdrop-id"), QStringLiteral("controlcenter-focus-id"),
++        QStringLiteral("controlcenter-focus-id"),
+         QStringLiteral("controlcenter-screenMirroring-id"), QStringLiteral("controlcenter-display-id"),
+         QStringLiteral("controlcenter-sound-id"), QStringLiteral("controlcenter-nowPlaying-id"),
+         QStringLiteral("controlcenter-userSwitcher-id"), QStringLiteral("controlcenter-textInput-id"),
+-        QStringLiteral("controlcenter-timeMachine-id"), QStringLiteral("controlcenter-keyboardBrightness-id"),
++        QStringLiteral("controlcenter-keyboardBrightness-id"),
+         QStringLiteral("controlcenter-vpn-id"), QStringLiteral("controlcenter-timer-id"),
+         QStringLiteral("controlcenter-weather-id"), QStringLiteral("controlcenter-musicRecognition-id"),
+         QStringLiteral("controlcenter-hearingAccessibility-id"), QStringLiteral("controlcenter-accessibility-id"),
+diff --git a/linux-desktop/src/main.cpp b/linux-desktop/src/main.cpp
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -25,6 +25,7 @@
+ #include "wayland_shell.h"
+ #include "finder/finder_thumbnail.h"
+ #include "finder/finder_model.h"
++#include "planux_apps.h"
+ #include "finder/desktop_workspace.h"
+ #include "finder/file_manager_service.h"
+ #include "finder/file_chooser_portal.h"
+@@ -170,19 +171,15 @@ int main(int argc, char **argv) {
+         QStringLiteral("settings/icons/appearance.png"),
+         QStringLiteral("settings/icons/display.png"),
+         QStringLiteral("settings/icons/desktop.png"),
+-        QStringLiteral("settings/icons/siri.png"),
+         QStringLiteral("settings/icons/sound.png"),
+         QStringLiteral("settings/icons/notifications.png"),
+         QStringLiteral("settings/icons/focus.png"),
+         QStringLiteral("settings/icons/screen-time.png"),
+         QStringLiteral("settings/icons/lock-screen.png"),
+         QStringLiteral("settings/icons/privacy.png"),
+-        QStringLiteral("settings/icons/touch-id.png"),
+         QStringLiteral("settings/icons/users-groups.png"),
+         QStringLiteral("settings/icons/internet-accounts.png"),
+-        QStringLiteral("settings/icons/game-center.png"),
+         QStringLiteral("settings/icons/sharing.png"),
+-        QStringLiteral("settings/icons/wallet.png"),
+         QStringLiteral("settings/icons/keyboard.png"),
+         QStringLiteral("settings/icons/mouse.png"),
+         QStringLiteral("settings/icons/trackpad.png"),
+@@ -199,12 +196,10 @@ int main(int argc, char **argv) {
+         QStringLiteral("settings/icons/printer-sharing.png"),
+         QStringLiteral("settings/icons/internet-sharing.png"),
+         QStringLiteral("settings/modules/clock.png"),
+-        QStringLiteral("settings/modules/siri.png"),
+         QStringLiteral("settings/modules/spotlight.png"),
+         QStringLiteral("settings/modules/wifi.png"),
+         QStringLiteral("settings/modules/bluetooth.png"),
+         QStringLiteral("settings/modules/battery.png"),
+-        QStringLiteral("settings/modules/airdrop.png"),
+         QStringLiteral("settings/modules/focus.png"),
+         QStringLiteral("settings/modules/screen-mirroring.png"),
+         QStringLiteral("settings/modules/display.png"),
+@@ -212,7 +207,6 @@ int main(int argc, char **argv) {
+         QStringLiteral("settings/modules/now-playing.png"),
+         QStringLiteral("settings/modules/user-switcher.png"),
+         QStringLiteral("settings/modules/text-input.png"),
+-        QStringLiteral("settings/modules/time-machine.png"),
+         QStringLiteral("settings/modules/keyboard-brightness.png"),
+         QStringLiteral("settings/modules/vpn.png"),
+         QStringLiteral("settings/modules/timer.png"),
+@@ -224,7 +218,6 @@ int main(int argc, char **argv) {
+         QStringLiteral("settings/vectors/modules/clock.svg"),
+         QStringLiteral("settings/vectors/modules/spotlight.svg"),
+         QStringLiteral("settings/vectors/modules/text-input.svg"),
+-        QStringLiteral("settings/vectors/modules/time-machine.svg"),
+         QStringLiteral("settings/vectors/modules/keyboard-brightness.svg"),
+         QStringLiteral("settings/vectors/modules/weather.svg"),
+         QStringLiteral("settings/vectors/modules/music-recognition.svg"),
+@@ -232,9 +225,7 @@ int main(int argc, char **argv) {
+         QStringLiteral("settings/vectors/modules/energy.svg"),
+         QStringLiteral("settings/vectors/modules/wifi.svg"),
+         QStringLiteral("settings/vectors/modules/bluetooth.svg"),
+-        QStringLiteral("settings/vectors/modules/siri.svg"),
+         QStringLiteral("settings/vectors/modules/battery.svg"),
+-        QStringLiteral("settings/vectors/modules/airdrop.svg"),
+         QStringLiteral("settings/vectors/modules/focus.svg"),
+         QStringLiteral("settings/vectors/modules/screen-mirroring.svg"),
+         QStringLiteral("settings/vectors/modules/display.svg"),
+@@ -352,6 +343,7 @@ int main(int argc, char **argv) {
+     applicationModel.setWaylandSession(waylandSession);
+     applicationModel.setQtCompositorSession(qtCompositorSession);
+     FinderModel finderModel;
++    PlanuxApps planuxApps;
+     DesktopWorkspace desktopFiles;
+     TextEditorPreferences textEditorPreferences;
+     ActivityMonitorModel activityMonitorModel;
+@@ -442,6 +434,7 @@ int main(int argc, char **argv) {
+     engine.rootContext()->setContextProperty(QStringLiteral("finderFixture"), fixtureStore.load(QStringLiteral("finder")));
+     engine.rootContext()->setContextProperty(QStringLiteral("settingsFixture"), fixtureStore.load(QStringLiteral("settings")));
+     engine.rootContext()->setContextProperty(QStringLiteral("dockFixture"), fixtureStore.load(QStringLiteral("dock")));
++    engine.rootContext()->setContextProperty(QStringLiteral("planuxApps"), &planuxApps);
+     engine.rootContext()->setContextProperty(QStringLiteral("desktopFiles"), &desktopFiles);
+     engine.rootContext()->setContextProperty(QStringLiteral("glassFallback"),
+                                                qEnvironmentVariableIntValue("MACOS_GLASS_FALLBACK") == 1);
+diff --git a/linux-desktop/src/terminal/terminal_surface.cpp b/linux-desktop/src/terminal/terminal_surface.cpp
+index 07f66f1..ff38715 100644
+--- a/linux-desktop/src/terminal/terminal_surface.cpp
++++ b/linux-desktop/src/terminal/terminal_surface.cpp
+@@ -97,6 +97,66 @@ void TerminalSurface::scrollHistoryWithWheel(int lines)
+     schedulePaint(false);
+ }
+ void TerminalSurface::clearScreen(){clearSelection();setScrollOffset(0);m_session->clearScreen();}void TerminalSurface::clearScrollback(){clearSelection();m_session->clearScrollback();setScrollOffset(0);}
++bool TerminalSurface::pastePaths(const QList<QUrl> &urls)
++{
++    QStringList paths;
++    for (const auto &url : urls) {
++        QString path = url.toLocalFile();
++        if (!url.isLocalFile() || !url.host().isEmpty() || !path.startsWith('/')) return false;
++        for (const QChar c : path)
++            if (c.category() == QChar::Other_Control) return false;
++        paths.append("'" + path.replace("'", "'\\''") + "'");
++    }
++    if (paths.isEmpty()) return false;
++    pasteText(paths.join(' ') + ' ');
++    return true;
++}
++
++bool TerminalSurface::findText(const QString &needle, bool backwards)
++{
++    if (needle.isEmpty() || !m_session || rows() <= 0) return false;
++    const int history = m_session->historyLines();
++    const int first = m_session->alternateScreen() ? history : 0;
++    const int count = history + rows() - first;
++    const QPoint from = backwards ? m_anchor : m_end;
++    const bool resume = m_hasSelection && from.y() >= first && from.y() < first + count;
++    const int start = resume ? from.y() : backwards ? first + count - 1 : first;
++    // Build a UTF-16 offset to cell mapping, including wide glyphs and combining marks.
++    for (int step = 0; step < count + int(resume); ++step) {
++        const int row = first + (start - first + count + (backwards ? -step : step)) % count;
++        QString line;
++        QVector<int> cells;
++        for (int x = 0; x < columns(); ++x) {
++            const auto cell = m_session->cell(row, x);
++            if (cell.chars[0] == UINT32_MAX) continue;
++            if (!cell.chars[0]) line += ' ';
++            for (uint32_t code : cell.chars) {
++                if (!code || code == UINT32_MAX) break;
++                const char32_t c = code;
++                line += QString::fromUcs4(&c, 1);
++            }
++            while (cells.size() < line.size()) cells.append(x);
++        }
++        int at = backwards ? line.lastIndexOf(needle, -1, Qt::CaseInsensitive)
++                           : line.indexOf(needle, 0, Qt::CaseInsensitive);
++        while (at >= 0 && resume && step == 0 && (backwards ? cells.at(at) >= from.x() : cells.at(at) <= from.x())) {
++            if (backwards && at == 0) { at = -1; break; }
++            at = backwards ? line.lastIndexOf(needle, at - 1, Qt::CaseInsensitive)
++                           : line.indexOf(needle, at + 1, Qt::CaseInsensitive);
++        }
++        if (at < 0) continue;
++        setScrollOffset(history - row + rows() / 2);
++        m_anchor = QPoint(cells.at(at), row);
++        m_end = QPoint(cells.at(at + needle.size() - 1), row);
++        m_hasSelection = true;
++        m_selecting = false;
++        emit selectionChanged();
++        schedulePaint();
++        return true;
++    }
++    return false;
++}
++
+ void TerminalSurface::clearSelection(){if(!m_hasSelection)return;m_hasSelection=false;m_selecting=false;emit selectionChanged();schedulePaint();}
+ void TerminalSurface::selectAll(){m_anchor=QPoint(0,0);m_end=QPoint(columns()-1,m_session->historyLines()+rows()-1);m_hasSelection=true;emit selectionChanged();schedulePaint();}
+ static bool beforePoint(const QPoint&a,const QPoint&b){return a.y()<b.y()||a.y()==b.y()&&a.x()<b.x();}
+diff --git a/linux-desktop/src/terminal/terminal_surface.h b/linux-desktop/src/terminal/terminal_surface.h
+index 9ea3db8..160f5b5 100644
+--- a/linux-desktop/src/terminal/terminal_surface.h
++++ b/linux-desktop/src/terminal/terminal_surface.h
+@@ -1,3 +1,4 @@
++#include <QUrl>
+ #pragma once
+ #include <QQuickPaintedItem>
+ #include <QColor>
+@@ -59,6 +60,8 @@ public:
+      * Applies to normal history only. No PTY I/O, failure or completion callback. */
+     void setSmoothWheelScrolling(bool enabled);
+     bool hasSelection()const{return m_hasSelection;}QString selectedText()const;
++    Q_INVOKABLE bool findText(const QString &needle, bool backwards);
++    Q_INVOKABLE bool pastePaths(const QList<QUrl> &urls);
+     Q_INVOKABLE bool start(const QString& directory={});Q_INVOKABLE void sendText(const QString&);Q_INVOKABLE void pasteText(const QString&);
+     Q_INVOKABLE void copySelection();Q_INVOKABLE void pasteClipboard();Q_INVOKABLE void clearSelection();Q_INVOKABLE void selectAll();
+     Q_INVOKABLE void clearScreen();Q_INVOKABLE void clearScrollback();Q_INVOKABLE void scrollBy(int lines);Q_INVOKABLE void resizeToCells(int columns,int rows);

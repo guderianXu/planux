@@ -1,0 +1,129 @@
+Keep the lock menu entry available for visual testing without advertising a secure lock in WSLg.
+
+--- a/linux-desktop/src/linux_adapters/desktop_settings_controller.cpp
++++ b/linux-desktop/src/linux_adapters/desktop_settings_controller.cpp
+@@ -22,7 +22,8 @@
+ bool planuxMenuEnabled() { return qEnvironmentVariableIntValue("PLANUX_DESKTOP_MENU") == 1; }
+ // Both desktop compositors require a provisioned account before sleep.
+ bool planuxLockSupported() {
+-    return planuxMenuEnabled() && QFile::exists(QStringLiteral("/etc/planux-lock-enabled"));
++    return planuxMenuEnabled() && qEnvironmentVariable("PLANUX_DESKTOP") != QStringLiteral("plaos-wsl")
++        && QFile::exists(QStringLiteral("/etc/planux-lock-enabled"));
+ }
+ 
+ class PlanuxPowerTransport final : public Login1Transport {
+@@ -71,6 +72,16 @@
+     return {{"available", false}, {"busy", false}, {"error", QString()}, {"backend", backend}};
+ }
+ 
++// Determine the menu row before the first asynchronous power refresh.
++QVariantMap systemActionBase() {
++    auto value = stateBase(planuxMenuEnabled() ? QStringLiteral("Planux desktop service")
++                                               : QStringLiteral("login1 typed GIO"));
++    const bool canLock = planuxLockSupported();
++    value["canLock"] = canLock;
++    value["canPreviewLock"] = planuxMenuEnabled() && !canLock;
++    return value;
++}
++
+ QVariantMap notificationBase() {
+     return {{"policyKnown", false}, {"enabled", false}, {"doNotDisturb", false},
+             {"writable", false}, {"busy", false}, {"error", QString()}, {"revision", quint64(0)}};
+@@ -233,8 +244,7 @@
+ }
+ 
+ void Worker::refreshPower() {
+-    QVariantMap value = stateBase(planuxMenuEnabled() ? QStringLiteral("Planux desktop service")
+-                                                     : QStringLiteral("login1 typed GIO"));
++    QVariantMap value = systemActionBase();
+     bool available = false;
+     for (const QString &action : {QStringLiteral("Suspend"), QStringLiteral("Reboot"), QStringLiteral("PowerOff")}) {
+         const Login1Capability capability = power_->can(action);
+@@ -245,8 +255,7 @@
+     }
+     // logind permission is necessary but not sufficient for secure sleep.
+     // Keep its raw result visible while refusing the unsupported session path.
+-    const bool safeSuspend = planuxLockSupported() && value.value("canSuspend").toBool();
+-    value["canLock"] = planuxLockSupported();
++    const bool safeSuspend = value.value("canLock").toBool() && value.value("canSuspend").toBool();
+     value["canSuspend"] = safeSuspend;
+     value["secureLockAvailable"] = value["canLock"];
+     value["safeSuspendAvailable"] = safeSuspend;
+@@ -521,8 +530,7 @@
+     state_ = {{"battery", stateBase("sysfs/UPower")}, {"appearance", stateBase("GSettings + user config")},
+         {"menuBar", stateBase("RuntimeServices QSettings/GSettings")}, {"screenTime", usage_.state()},
+         {"trackpad", stateBase("native QPA ack")}, {"system", stateBase("Linux host")},
+-        {"systemActions", stateBase(planuxMenuEnabled() ? QStringLiteral("Planux desktop service")
+-                                                         : QStringLiteral("login1 typed GIO"))},
++        {"systemActions", systemActionBase()},
+         {"wallpaper", stateBase("local verified wallpaper snapshots")},
+         {"powerProfiles", profileSnapshot({})}};
+     auto wallpaper = state_.value(QStringLiteral("wallpaper")).toMap();
+@@ -1274,6 +1282,11 @@
+         && QProcess::startDetached(QStringLiteral("/usr/bin/lock-session"), {});
+ }
+ 
++bool DesktopSettingsController::previewLockScreen() {
++    return standalone_ && planuxMenuEnabled() && !planuxLockSupported()
++        && QProcess::startDetached(QStringLiteral("/usr/bin/lock-preview"), {});
++}
++
+ QVariantMap DesktopSettingsController::requestSystemAction(QString action, bool confirmed) {
+     if (!QSet<QString>{"suspend", "reboot", "powerOff"}.contains(action)) return {{"accepted", false}, {"busy", false}, {"error", "unknown action"}};
+     if (!confirmed || !standalone_) return {{"accepted", false}, {"busy", false}, {"error", "confirmation and standalone session required"}};
+--- a/linux-desktop/src/linux_adapters/desktop_settings_controller.h
++++ b/linux-desktop/src/linux_adapters/desktop_settings_controller.h
+@@ -123,6 +123,8 @@
+     /** Launch the Planux lock in the caller's graphical session. True means
+      * the launcher started. Presentation and authentication belong to Sway. */
+     Q_INVOKABLE bool lockDesktop();
++    /** Open an ordinary demo window without requesting a session lock. */
++    Q_INVOKABLE bool previewLockScreen();
+     Q_INVOKABLE QVariantMap requestSystemAction(QString action, bool confirmed);
+     void setStandaloneSession(bool enabled);
+     /** Owner-thread admission for scalar foreground/input metadata. One worker
+--- a/linux-desktop/qml/MacosDesktop/TopBar.qml
++++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+@@ -447,6 +447,7 @@
+         if (action === "reboot") return state.available === true && state.canReboot === true
+         if (action === "powerOff") return state.available === true && state.canPowerOff === true
+         if (action === "lock") return state.canLock === true
++        if (action === "lockPreview") return state.canPreviewLock === true
+         return false
+     }
+     // Native menu windows sit below the panel's TopBar region. Expose their
+@@ -1116,10 +1117,14 @@
+                 AppleMenuItem {
+                     id: lockRow
+                     objectName: "appleMenuLock"
+-                    visible: bar.systemActionAvailable("lock")
+-                    text: "锁定屏幕"
++                    readonly property bool preview: bar.systemActionAvailable("lockPreview")
++                    visible: preview || bar.systemActionAvailable("lock")
++                    text: preview ? "锁屏预览" : "锁屏"
+                     onPointerEntered: menuContent.setHighlight(menuContent.rows().indexOf(lockRow))
+-                    onTriggered: { sessionMenu.close(); bar.systemActionRequested("lock") }
++                    onTriggered: {
++                        sessionMenu.close()
++                        bar.systemActionRequested(preview ? "lockPreview" : "lock")
++                    }
+                 }
+                 AppleMenuItem { id: logoutRow; objectName: "appleMenuLogout"; text: "退出桌面会话…"; onPointerEntered: menuContent.setHighlight(menuContent.rows().indexOf(logoutRow)); onTriggered: { sessionMenu.close(); bar.logoutRequested() } }
+             }
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -95,7 +95,13 @@
+     function requestSystemAction(action) {
+         if (action === "about") { aboutDialog.open(); return }
+         if (action === "settings") { settings.showFixture("settings"); root.enterBuiltin("系统设置"); return }
+-        if (action === "lock") { desktopSettings.lockDesktop(); return }
++        if (action === "lock" || action === "lockPreview") {
++            const preview = action === "lockPreview"
++            const started = preview ? desktopSettings.previewLockScreen() : desktopSettings.lockDesktop()
++            if (!started)
++                applicationModel.reportWindowActionFailure(preview ? "无法打开锁屏预览" : "无法启动锁屏")
++            return
++        }
+         root.pendingSystemAction = action
+         root.pendingSystemActionRequestId = ""
+         root.systemActionError = ""

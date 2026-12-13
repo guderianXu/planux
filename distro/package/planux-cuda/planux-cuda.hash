@@ -1,0 +1,31 @@
+# From NVIDIA's https://developer.download.nvidia.com/compute/cuda/redist/redistrib_13.5.1.json
+sha256  5139f641e72df6b0c64ee9e68cabaeafa9a5e36a4b1f7d370a1dc0dac62dd72f  cccl-linux-x86_64-13.3.5.0.6-archive.tar.xz
+sha256  4112b29757a19e88b2a3e580575f067b16e2699d331b4323967ee1951bc7be5c  cuda_crt-linux-x86_64-13.5.79-archive.tar.xz
+sha256  f1d6e5fa74d91c7c18ebeeb13d0067530ad288b6b173b643167a97b8870a3826  cuda_cudart-linux-x86_64-13.5.76-archive.tar.xz
+sha256  f99aec216ff53cf22a0bee107dc990589274f5c315fd99e79ac8d72967bf0a7b  cuda_cuobjdump-linux-x86_64-13.5.76-archive.tar.xz
+sha256  3687e304bc656c7e0217caa3fa4cefd2c7f8ad11cb37132f7419ecbadba56baa  cuda_cupti-linux-x86_64-13.5.76-archive.tar.xz
+sha256  72eab9a2c664fcd20229dee662c9f021a9c6a29ad2b2621e45bab0cadc337784  cuda_culibos-linux-x86_64-13.5.76-archive.tar.xz
+sha256  76d11137cd996c32fbc81e6100625767101d6134a7f0a8d53ed6cbe8cb92b98d  cuda_nvcc-linux-x86_64-13.5.79-archive.tar.xz
+sha256  109cec9ca8341cccfab4c02310bcc5dd715a7f397dd37ab8c90bbef01f01231b  cuda_nvdisasm-linux-x86_64-13.5.76-archive.tar.xz
+sha256  cbca98465aca0b57ff78c9c0020143dea77aa49d948f889a7bc5917470e65613  cuda_nvrtc-linux-x86_64-13.5.79-archive.tar.xz
+sha256  83b443f536a90eb4ff5152c0bf2ab4dc29cb181d1566d55b8380d9b4990e38fc  cuda_nvtx-linux-x86_64-13.5.76-archive.tar.xz
+sha256  77d8f5ce84e8845d3156238856e890e2aad3f3585ee8be96be0a8409c5633c43  cuda_tileiras-linux-x86_64-13.5.79-archive.tar.xz
+sha256  a1e42017fcf530e351613c1a736e0e439685dd0dfb5731e19882cf428640d3f0  libnvjitlink-linux-x86_64-13.5.79-archive.tar.xz
+sha256  00f710d7596767458b8fb40ed184d7649ec6861e88666cd96288b5daa46ec130  libnvvm-linux-x86_64-13.5.79-archive.tar.xz
+sha256  ac479efa183ae2e7913b4fe13299ad5c093613b525f88e55433d9c7ffda04ed1  libcublas-linux-x86_64-13.11.0.59-archive.tar.xz
+
+# Licenses contained in the hash-pinned archives.
+sha256  f96f51edda77fb9897de29d924d615e6bd153f4969db85fc6b7a22d7a624631e  payload/cccl-linux-x86_64-13.3.5.0.6-archive/LICENSE
+sha256  b305b6a8403837284106bed3b03aca0f7692ee321895a21aa9091757a5eebd64  payload/cuda_crt-linux-x86_64-13.5.79-archive/LICENSE
+sha256  b305b6a8403837284106bed3b03aca0f7692ee321895a21aa9091757a5eebd64  payload/cuda_cudart-linux-x86_64-13.5.76-archive/LICENSE
+sha256  b305b6a8403837284106bed3b03aca0f7692ee321895a21aa9091757a5eebd64  payload/cuda_culibos-linux-x86_64-13.5.76-archive/LICENSE
+sha256  b305b6a8403837284106bed3b03aca0f7692ee321895a21aa9091757a5eebd64  payload/cuda_cuobjdump-linux-x86_64-13.5.76-archive/LICENSE
+sha256  b305b6a8403837284106bed3b03aca0f7692ee321895a21aa9091757a5eebd64  payload/cuda_cupti-linux-x86_64-13.5.76-archive/LICENSE
+sha256  b305b6a8403837284106bed3b03aca0f7692ee321895a21aa9091757a5eebd64  payload/cuda_nvcc-linux-x86_64-13.5.79-archive/LICENSE
+sha256  b305b6a8403837284106bed3b03aca0f7692ee321895a21aa9091757a5eebd64  payload/cuda_nvdisasm-linux-x86_64-13.5.76-archive/LICENSE
+sha256  b305b6a8403837284106bed3b03aca0f7692ee321895a21aa9091757a5eebd64  payload/cuda_nvrtc-linux-x86_64-13.5.79-archive/LICENSE
+sha256  b305b6a8403837284106bed3b03aca0f7692ee321895a21aa9091757a5eebd64  payload/cuda_nvtx-linux-x86_64-13.5.76-archive/LICENSE
+sha256  b305b6a8403837284106bed3b03aca0f7692ee321895a21aa9091757a5eebd64  payload/cuda_tileiras-linux-x86_64-13.5.79-archive/LICENSE
+sha256  b305b6a8403837284106bed3b03aca0f7692ee321895a21aa9091757a5eebd64  payload/libcublas-linux-x86_64-13.11.0.59-archive/LICENSE
+sha256  b305b6a8403837284106bed3b03aca0f7692ee321895a21aa9091757a5eebd64  payload/libnvjitlink-linux-x86_64-13.5.79-archive/LICENSE
+sha256  b305b6a8403837284106bed3b03aca0f7692ee321895a21aa9091757a5eebd64  payload/libnvvm-linux-x86_64-13.5.79-archive/LICENSE

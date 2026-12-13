@@ -1,0 +1,779 @@
+Direct scanout for a single uncovered native fullscreen client.
+
+--- a/linux-desktop/rendering/vulkan_output_contract.h
++++ b/linux-desktop/rendering/vulkan_output_contract.h
+@@ -64,6 +64,17 @@
+ } MacosVulkanOutputCallbacks;
+ 
+ #ifdef __cplusplus
++// Single-plane implicit-sync DMA-BUF. The fd is borrowed during submission.
++// Success transfers the lease to QPA until replacement or output retirement.
++// Failure retains neither fd nor lease. Release runs on the Wayland thread.
++struct MacosDirectBuffer {
++    int fd = -1;
++    uint32_t width = 0, height = 0, fourcc = 0, stride = 0, offset = 0;
++    uint64_t modifier = 0;
++    void *lease = nullptr;
++    void (*release)(void *) = nullptr;
++};
++
+ struct MacosVulkanOutputV1 {
+     uint32_t abi_version = MACOS_VULKAN_OUTPUT_ABI_VERSION;
+     uint32_t struct_size = sizeof(MacosVulkanOutputV1);
+@@ -107,6 +118,9 @@
+     // graphics queue in configure_instance's queue family. The caller
+     // serializes acquire/present with all other host uses of this queue.
+     bool (*bind_output_queue)(void *platform, uint32_t index, VkQueue queue) = nullptr;
++    // Optional ABI5 tail. Reuse the acquired identity, leaving its VkImage
++    // untouched. Rejection permits normal rendering on that same target.
++    bool (*present_direct)(void *, uint64_t token, uint64_t generation, const MacosDirectBuffer *) = nullptr;
+ };
+ #else
+ typedef struct MacosVulkanOutputV1 MacosVulkanOutputV1;
+--- /dev/null
++++ b/linux-desktop/compositor/direct_scanout.h
+@@ -0,0 +1,64 @@
++#pragma once
++#include "../rendering/vulkan_output_contract.h"
++#include <QQuickItem>
++#include <QPointer>
++#include <QSGNode>
++#include <QQuickWindow>
++#include <QtQuick/private/qquickclipnode_p.h>
++#include <QtQuick/private/qquickitem_p.h>
++#include <QtQuick/private/qquickwindow_p.h>
++#include <QtQuick/private/qsgrenderer_p.h>
++
++namespace DirectScanout {
++// A candidate replaces ONLY its own paint node during sync. On rejection
++// the item is synced again without a probe before Qt records any draw.
++class Marker final : public QSGNode {
++public:
++    QPointer<QObject> source;
++};
++struct Probe {
++    QSize size;
++    QQuickItem *item = nullptr;
++    Marker *marker = nullptr;
++    MacosDirectBuffer buffer{};
++    bool top = false;
++    ~Probe() { if (buffer.lease) buffer.release(buffer.lease); }
++};
++inline thread_local Probe *current = nullptr;
++
++enum class Result { Empty, Candidate, Obstructed };
++inline Result topmost(QSGNode *node, const QSGNode *marker, const QSGNode *clip)
++{
++    if (node == marker) return Result::Candidate;
++    // Previously culled client geometry must still count as foreground.
++    if (node->type() == QSGNode::OpacityNodeType && node->isSubtreeBlocked())
++        return Result::Empty;
++    if (node->type() == QSGNode::GeometryNodeType || node->type() == QSGNode::RenderNodeType
++        || node->type() == QSGNode::RootNodeType || node->flags().testFlag(QSGNode::UsePreprocess))
++        return Result::Obstructed;
++    for (auto *child = node->lastChild(); child; child = child->previousSibling()) {
++        const auto result = topmost(child, marker, clip);
++        if (result == Result::Empty) continue;
++        if (result == Result::Obstructed || node->isSubtreeBlocked()
++            || (node->type() == QSGNode::ClipNodeType && node != clip)
++            || (node->type() == QSGNode::OpacityNodeType && static_cast<QSGOpacityNode *>(node)->opacity() != 1)
++            || (node->type() == QSGNode::TransformNodeType && !static_cast<QSGTransformNode *>(node)->matrix().isIdentity()))
++            return Result::Obstructed;
++        return Result::Candidate;
++    }
++    return Result::Empty;
++}
++
++inline bool unobstructed(QQuickWindow *window, const QSGNode *marker)
++{
++    auto *renderer = QQuickWindowPrivate::get(window)->renderer;
++    auto *root = renderer ? renderer->rootNode() : nullptr;
++    if (!root || !marker || window->effectiveDevicePixelRatio() != 1) return false;
++    auto *clip = QQuickItemPrivate::get(window->contentItem())->clipNode();
++    for (auto *node = root->lastChild(); node; node = node->previousSibling()) {
++        const auto result = topmost(node, marker, clip);
++        if (result != Result::Empty) return result == Result::Candidate;
++    }
++    return false;
++}
++} // namespace DirectScanout
+--- a/linux-desktop/compositor/gpu_dmabuf_server.h
++++ b/linux-desktop/compositor/gpu_dmabuf_server.h
+@@ -8,6 +8,7 @@
+ class QObject;
+ class QSGTexture;
+ class QWaylandBufferRef;
++struct MacosDirectBuffer;
+ class GpuDmabufServer
+ {
+   public:
+@@ -21,6 +22,7 @@
+     ~GpuDmabufServer();
+     bool initialize(QString *error);
+     QJsonObject statistics() const;
++    static bool directBuffer(const QWaylandBufferRef &, QQuickWindow *, bool opaque, MacosDirectBuffer *);
+     static bool ownsBuffer(const QWaylandBufferRef &);
+     static QSGTexture *textureFor(const QWaylandBufferRef &, QQuickWindow *, QString *error, bool *pending = nullptr);
+     static ProducerFenceReadiness producerReadiness(const QWaylandBufferRef &, QQuickWindow *, QString *error);
+--- a/linux-desktop/compositor/gpu_dmabuf_server.cpp
++++ b/linux-desktop/compositor/gpu_dmabuf_server.cpp
+@@ -6,6 +6,7 @@
+ #include "gpu_dmabuf_server.h"
+ #include "output_queue.h"
+ #include "wayland_buffer_lease.h"
++#include "../rendering/vulkan_output_contract.h"
+ #include "../rendering/blocking_deadline.h"
+ #include "linux-dmabuf-server-protocol.h"
+ #include "../native-session/vulkan_dmabuf_import.h"
+@@ -744,6 +745,25 @@
+         vkDestroyCommandPool(s->device, s->pool, nullptr);
+     s->pool = VK_NULL_HANDLE;
+ }
++bool GpuDmabufServer::directBuffer(const QWaylandBufferRef &ref, QQuickWindow *window,
++                                   bool opaque, MacosDirectBuffer *out)
++{
++    auto b = lookup(ref.wl_buffer());
++    auto state = b ? b->state.lock() : nullptr;
++    if (!state || !state->active || state->window != window || !b->image
++        || b->image->acquired || b->image->readers || b->flags || b->fd < 0
++        || (b->format != DRM_FORMAT_XRGB8888 && !(opaque && b->format == DRM_FORMAT_ARGB8888)))
++        return false;
++    QString error;
++    if (state->checkProducer(*b, &error) != ProducerFenceReadiness::Ready) return false;
++    // KMS ignores the alpha byte only when the whole surface is opaque.
++    *out = {b->fd, uint32_t(b->size.width()), uint32_t(b->size.height()), DRM_FORMAT_XRGB8888,
++            b->stride, b->offset, b->modifier,
++            new WaylandBufferLease(holdWaylandBufferForGpu(ref, *state->waylandOwner)),
++            [](void *p) { delete static_cast<WaylandBufferLease *>(p); }};
++    return true;
++}
++
+ bool GpuDmabufServer::ownsBuffer(const QWaylandBufferRef &ref) { return bool(lookup(ref.wl_buffer())); }
+ QSGTexture *GpuDmabufServer::textureFor(const QWaylandBufferRef &ref, QQuickWindow *w, QString *error, bool *pending)
+ {
+--- a/linux-desktop/compositor/compositor_surface_item.cpp
++++ b/linux-desktop/compositor/compositor_surface_item.cpp
+@@ -211,6 +211,7 @@
+ #include <QtWaylandCompositor/private/qwaylandquickitem_p.h>
+ #include <QtWaylandCompositor/private/qwaylandsurface_p.h>
+ #include "output_occlusion.h"
++#include "direct_scanout.h"
+ #include <QtQuick/private/qquickitem_p.h>
+ class GpuSurfaceMaterial final : public QSGMaterial
+ {
+@@ -361,6 +362,12 @@
+ QSGNode *CompositorSurfaceItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *data)
+ {
+     const auto ref = view()->currentBuffer();
++    const auto *marker = dynamic_cast<DirectScanout::Marker *>(old);
++    const bool restoring = marker && marker->source == surface();
++    if (marker) {
++        delete old;
++        old = nullptr;
++    }
+     if (!GpuDmabufServer::ownsBuffer(ref))
+     {
+         if (m_gpuNode)
+@@ -378,12 +385,37 @@
+     }
+     auto *priv = static_cast<QWaylandQuickItemPrivate *>(QQuickItemPrivate::get(this));
+     priv->lastMatrix = data->transformNode->combinedMatrix();
+-    if (view()->isBufferLocked() && isPaintEnabled())
++    if (!restoring && view()->isBufferLocked() && isPaintEnabled())
+         return old;
+     if (!ref.hasContent() || !isPaintEnabled() || !surface())
+     {
+         delete old;
+         return nullptr;
++    }
++    auto *probe = DirectScanout::current;
++    if (probe && !probe->item && !m_panelSurface && !view()->isBufferLocked()
++        && isVisible() && opacity() == 1
++        && ref.size() == probe->size && size() == QSizeF(probe->size)
++        && surface()->bufferScale() == 1 && surface()->destinationSize() == probe->size
++        && surface()->sourceGeometry() == QRectF(QPointF(), probe->size)
++        && surface()->contentOrientation() == Qt::PrimaryOrientation
++        && surface()->primaryView() == view() && surface()->views().size() == 1) {
++        auto *xdg = qobject_cast<QWaylandXdgSurface *>(shellSurface());
++        auto *state = QWaylandSurfacePrivate::get(surface());
++        const auto full = QRegion(QRect(QPoint(), probe->size));
++        if (xdg && xdg->toplevel() && xdg->toplevel()->fullscreen() && state->bufferRef == ref
++            && (!old || DirectScanout::unobstructed(window(), old))
++            && GpuDmabufServer::directBuffer(ref, window(), full == state->opaqueRegion, &probe->buffer)) {
++            delete old;
++            m_gpuNode = false;
++            if (!m_gpuProvider) m_gpuProvider = new GpuSurfaceProvider;
++            m_gpuProvider->set(nullptr, ref);
++            m_pendingDamage = {};
++            probe->item = this;
++            probe->marker = new DirectScanout::Marker;
++            probe->marker->source = surface();
++            return probe->marker;
++        }
+     }
+     if (!m_gpuNode)
+     {
+@@ -434,6 +466,18 @@
+             m_gpuProvider->setAvailable(false);
+             delete node;
+             return nullptr;
++        }
++        // A pending replacement after direct scanout has no old Vulkan
++        // paint node. Recover the pinned, distinct front only under the
++        // same retention policy as an ordinary composited client.
++        if (restoring && !node && !m_gpuProvider->current
++            && QSizeF(m_gpuProvider->buffer.size()) == size()) {
++            const auto previous = m_gpuProvider->buffer;
++            if (auto *texture = GpuDmabufServer::textureFor(previous, window(), &error)) {
++                m_gpuProvider->set(texture, previous);
++                node = new GpuSurfaceNode;
++                node->update(m_gpuProvider->current, boundingRect(), QRectF(0, 0, 1, 1), smooth(), {}, {});
++            }
+         }
+         return node;
+     }
+--- /dev/null
++++ b/linux-desktop/native-session/direct_frames.h
+@@ -0,0 +1,53 @@
++#pragma once
++#include "../rendering/vulkan_output_contract.h"
++#include <utility>
++
++// The primary plane keeps reading its current FB until the NEXT matching
++// page flip, even when the next frame comes from the Vulkan pool.
++class DirectFrames {
++    struct Entry {
++        uint32_t fb = 0;
++        void *lease = nullptr;
++        void (*release)(void *) = nullptr;
++        template<class Remove> void retire(Remove remove) {
++            if (fb) remove(fb);
++            if (lease) release(lease);
++            *this = {};
++        }
++    };
++    Entry front, pending;
++    uint64_t pendingToken = 0;
++public:
++    DirectFrames() = default;
++    DirectFrames(const DirectFrames &) = delete;
++    bool queued(uint64_t token) const { return pendingToken && pendingToken == token; }
++
++    template<class Import, class Flip, class Remove>
++    bool submit(uint64_t token, const MacosDirectBuffer &buffer, Import import, Flip flip, Remove remove)
++    {
++        if (!token || pendingToken || !buffer.lease || !buffer.release || buffer.fd < 0) return false;
++        const uint32_t fb = import(buffer);
++        if (!fb) return false;
++        if (!flip(fb, token)) {
++            remove(fb);
++            return false;
++        }
++        pending = {fb, buffer.lease, buffer.release};
++        pendingToken = token;
++        return true;
++    }
++    // Call only for a verified presentation, including a composited one.
++    template<class Remove> void presented(uint64_t token, Remove remove)
++    {
++        if (!token || (pendingToken && pendingToken != token)) return;
++        front.retire(remove);
++        front = std::exchange(pending, Entry{});
++        pendingToken = 0;
++    }
++    template<class Remove> void reset(Remove remove)
++    {
++        pending.retire(remove);
++        front.retire(remove);
++        pendingToken = 0;
++    }
++};
+--- a/linux-desktop/native-session/vulkan_output_platform.cpp
++++ b/linux-desktop/native-session/vulkan_output_platform.cpp
+@@ -5,6 +5,7 @@
+ #include "vulkan_output_platform.h"
+ #include "platform_integration.h"
+ #include "drm_output.h"
++#include "direct_frames.h"
+ #include "input_backend.h"
+ #include "vulkan_dmabuf_import.h"
+ #include "../src/input/native_pointer_motion.h"
+@@ -284,6 +285,63 @@
+         return true;
+     }
+ 
++    template<class Import, class Flip>
++    bool submitDirect(uint64_t token, uint64_t generation, const MacosDirectBuffer &buffer,
++                      Import import, Flip flip)
++    {
++        if (!token || m_localCount || m_pendingToken || m_kmsQueuedToken || !m_configured
++            || m_paused || m_detaching || m_deviceRevoked || m_scanoutFrozen
++            || m_failed || generation != m_generation) return false;
++        auto *slot = find(token);
++        if (!slot || !slot->acquired || slot->pending || slot->front
++            || slot->publicFrame.generation != generation
++            || buffer.fourcc != DRM_FORMAT_XRGB8888 || buffer.modifier == DRM_FORMAT_MOD_INVALID
++            || buffer.width != slot->publicFrame.extent.width || buffer.height != slot->publicFrame.extent.height
++            || !buffer.width || !buffer.height || buffer.stride < uint64_t(buffer.width) * 4) return false;
++        if (!m_direct.submit(token, buffer, import, flip, [this](uint32_t fb) {
++                m_deviceOperations.removeFramebuffer(m_scanoutFd, fb);
++            })) return false;
++        slot->acquired = false;
++        m_pendingToken = m_kmsQueuedToken = token;
++        return true;
++    }
++
++    bool presentDirect(uint64_t token, uint64_t generation, const MacosDirectBuffer *buffer)
++    {
++        auto *output = m_integration ? m_integration->scanoutGroup() : nullptr;
++        auto *slot = find(token);
++        if (!buffer || !output || !slot || m_scanoutFd < 0 || output->outputCount() != 1
++            || output->crossGpu() || !output->canQueueFrame() || !output->hasCurrentDevice()
++            || output->hardwareCursorFailed()
++            || (!output->hardwareCursorActive() && !output->hardwareCursorNeedsShape())
++            || buffer->width != uint32_t(output->modeSize().width())
++            || buffer->height != uint32_t(output->modeSize().height())) return false;
++        // The pool's modifier is already verified. Other client layouts must
++        // also be supported by the primary plane on this device generation.
++        if (slot->publicFrame.drm_modifier != buffer->modifier && m_directModifier != buffer->modifier) {
++            if (!output->supportsLocalModifier(buffer->fourcc, buffer->modifier)) return false;
++            m_directModifier = buffer->modifier;
++        }
++        const int fd = m_scanoutFd;
++        return submitDirect(token, generation, *buffer, [&](const MacosDirectBuffer &b) -> uint32_t {
++            uint32_t handles[4]{}, strides[4]{b.stride}, offsets[4]{b.offset}, fb = 0;
++            uint64_t modifiers[4]{b.modifier};
++            if (drmPrimeFDToHandle(fd, b.fd, handles) != 0) return 0;
++            // PRIME can return an existing handle on this DRM file. Never
++            // close an alias owned by a compositor pool image.
++            for (const auto &frame : m_frames)
++                if (frame.gemHandle == handles[0]) return 0;
++            const int result = drmModeAddFB2WithModifiers(fd, b.width, b.height, b.fourcc,
++                handles, strides, offsets, modifiers, &fb, DRM_MODE_FB_MODIFIERS);
++            drmCloseBufferHandle(fd, handles[0]); // the FB now owns the GEM reference
++            return result == 0 ? fb : 0;
++        }, [output](uint32_t fb, uint64_t id) {
++            // Unsupported client layouts are ordinary fallback, not a GPU
++            // failure. Do not enter the normal present recovery path here.
++            return output->queueExternalFramebuffer(fb, id);
++        });
++    }
++
+     void cancel(uint64_t token)
+     {
+         if (FrameStorage *frame = find(token)) {
+@@ -332,11 +390,13 @@
+         if (!token || !m_configured || m_paused || m_detaching || token != m_pendingToken || token != m_kmsQueuedToken)
+             return;
+         FrameStorage *completed = find(token);
+-        if (!completed || !completed->pending || completed->acquired || completed->front
++        const bool direct = m_direct.queued(token);
++        if (!completed || completed->pending == direct || completed->acquired || completed->front
+             || completed->publicFrame.generation != m_generation)
+             return;
+         completed->pending = false;
+-        completed->front = true;
++        completed->front = !direct;
++        m_direct.presented(token, [this](uint32_t fb) { m_deviceOperations.removeFramebuffer(m_scanoutFd, fb); });
+         m_pendingToken = 0;
+         m_kmsQueuedToken = 0;
+         for (auto &frame : m_frames) {
+@@ -344,7 +404,7 @@
+         }
+         if (m_previousFront && m_previousFront != completed && !m_previousFront->pending)
+             m_previousFront->front = false;
+-        m_previousFront = completed;
++        m_previousFront = direct ? nullptr : completed;
+         ++m_externalPresentedFrames;
+         const uint64_t generation = completed->publicFrame.generation;
+         const std::weak_ptr<const char> lifetime(m_lifetime);
+@@ -804,6 +864,10 @@
+         retireOthers(deviceUsable && !m_deviceRevoked);
+         drainOwnership();
+         deviceUsable = deviceUsable && !m_deviceRevoked;
++        m_directModifier = DRM_FORMAT_MOD_INVALID;
++        m_direct.reset([this, deviceUsable](uint32_t fb) {
++            if (deviceUsable && m_scanoutFd >= 0) m_deviceOperations.removeFramebuffer(m_scanoutFd, fb);
++        });
+         destroyImportedImages();
+         const int scanoutFd = m_scanoutFd;
+         for (auto &frame : m_frames) {
+@@ -837,6 +901,8 @@
+     uint64_t m_sequences[64]{};
+     DrmOutput *m_localHead = nullptr;
+     std::vector<std::unique_ptr<VulkanOutputAllocator>> m_others;
++    DirectFrames m_direct;
++    uint64_t m_directModifier = DRM_FORMAT_MOD_INVALID;
+     uint64_t m_kmsQueuedToken = 0;
+     bool m_scanoutFrozen = false;
+     std::shared_ptr<const char> m_lifetime = std::make_shared<const char>(0);
+@@ -862,6 +928,9 @@
+       }}
+ {
+     m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, MacosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const MacosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { auto *a = f ? getAllocator(p)->owner(f->token) : nullptr; return a && a->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, MacosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
++    m_contract.present_direct = [](void *p, uint64_t token, uint64_t generation, const MacosDirectBuffer *b) {
++        return getAllocator(p)->presentDirect(token, generation, b);
++    };
+     m_contract.select_outputs = [](void *p, uint32_t count) {
+         return getAllocator(p)->selectOutputs(count);
+     };
+--- a/linux-desktop/compositor/output_damage.h
++++ b/linux-desktop/compositor/output_damage.h
+@@ -73,6 +73,9 @@
+ 
+ class Tracker final : public QSGAbstractRenderer {
+ public:
++    // Keep the frame counter monotonic across bypassed flips. A full
++    // repair on the next composite also covers every older retained image.
++    void invalidate() { m_unknown = true; }
+     ~Tracker() override { setRootNode(nullptr); }
+     void renderScene() override {} // Observer only. Qt Quick still draws the entire layer stack.
+ 
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.h
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.h
+@@ -12,6 +12,8 @@
+ #include "../rendering/output_target_cache.h"
+ 
+ #include <QObject>
++#include <QPointer>
++class QQuickItem;
+ #include <QImage>
+ #include <functional>
+ #include "../native-session/timing_telemetry.h"
+@@ -156,6 +158,11 @@
+     quint64 m_invalidKmsTimestamps = 0, m_unknownKmsClocks = 0;
+     quint64 m_targetCacheHits = 0, m_targetCacheMisses = 0;
+     quint64 m_fullRedraws = 0, m_partialRedraws = 0, m_partialMoves = 0, m_savedPixels = 0;
++    QPointer<QQuickItem> m_directItem;
++    bool m_directEnabled = false;
++    quint64 m_directQueued = 0, m_directPresented = 0, m_directBlocked = 0, m_directRejected = 0;
++    quint64 m_directToken = 0;
++    qint64 m_directRetryNs = 0;
+     bool m_occlusionEnabled = false, m_partialOcclusion = false;
+     quint64 m_trimmedSurfaces = 0, m_coveredRepairs = 0, m_fragmentedSurfaces = 0, m_partialSkippedPixels = 0;
+     quint64 m_occlusionTested = 0, m_occlusionCulled = 0, m_occlusionPixels = 0;
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -10,6 +10,8 @@
+ #include "output_color_pass.h"
+ #include "output_damage.h"
+ #include "output_occlusion.h"
++#include "direct_scanout.h"
++#include <QSignalBlocker>
+ #include "../rendering/readback_image.h"
+ #include "../src/transient_json_writer.h"
+ #include "../rendering/blocking_deadline.h"
+@@ -407,7 +409,7 @@
+     }
+     const auto outputs = qApp->property("planuxOutputs").toList();
+     const bool perHead = outputs.size() > 1;
+-    const bool extension = m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
++    const bool extension = m_outputContract->struct_size >= offsetof(MacosVulkanOutputV1, present_direct)
+         && m_outputContract->select_outputs && m_outputContract->acquire_output
+         && m_outputContract->bind_output_queue;
+     if ((perHead && !extension) || (extension && !m_outputContract->select_outputs(
+@@ -669,6 +671,7 @@
+     m_window->setGeometry(0, 0, m_size.width(), m_size.height());
+     m_window->setColor(Qt::transparent);
+     m_damageEnabled = m_nativeOutput && qEnvironmentVariable("PLANUX_VULKAN_DAMAGE") != QStringLiteral("0");
++    m_directEnabled = m_nativeOutput && qEnvironmentVariable("PLANUX_DIRECT_SCANOUT") != QStringLiteral("0");
+     m_occlusionEnabled = m_nativeOutput && qEnvironmentVariable("PLANUX_VULKAN_OCCLUSION") != QStringLiteral("0");
+     m_partialOcclusion = m_occlusionEnabled && qEnvironmentVariable("PLANUX_VULKAN_PARTIAL_OCCLUSION") != QStringLiteral("0");
+     if (m_damageEnabled) m_window->contentItem()->setClip(true);
+@@ -987,8 +990,12 @@
+     const bool allowOcclusion = !m_captureSecurityRevoked && !reply->portal && !reply->capture
+         && !reply->outputColorFailed;
+     const bool eligible = allowOcclusion && !reply->mapped;
+-    onRenderThread([this, reply, eligible, allowOcclusion] {
+-        m_renderControl->sync();
++    const bool tryDirect = m_directEnabled && m_gpuClients && m_nativeReady && eligible && syncStart >= m_directRetryNs
++        && reply->head < 0 && !m_captureCallback && captureAccessAllowed()
++        && reply->outputLut.isEmpty() && reply->views.isEmpty()
++        && m_outputContract && m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
++        && m_outputContract->present_direct;
++    auto prepareComposite = [&] {
+         if (reply->head >= 0) {
+             // Only the render-thread node moves. Shell geometry, input and
+             // Wayland window positions remain in desktop coordinates.
+@@ -1004,7 +1011,63 @@
+             reply->occlusion = Occlusion::apply(m_window, allowOcclusion,
+                 head ? reply->logical : reply->repair, m_partialOcclusion && direct);
+         }
++    };
++    DirectScanout::Probe probe;
++    probe.size = m_size;
++    // A static client needs its real texture back when an overlay appears,
++    // even without a fresh Wayland commit. This update belongs to THIS sync.
++    auto refresh = [this](QQuickItem *item) {
++        const QSignalBlocker block(m_renderControl);
++        item->update();
++    };
++    if (m_directItem) {
++        refresh(m_directItem);
++        m_directItem.clear();
++    }
++    onRenderThread([&] {
++        QScopedValueRollback<DirectScanout::Probe *> scope(DirectScanout::current, tryDirect ? &probe : nullptr);
++        m_renderControl->sync();
++        if (probe.marker) probe.top = DirectScanout::unobstructed(m_window, probe.marker);
++        else prepareComposite();
+     });
++    if (probe.item) {
++        const auto submit = monotonicNs();
++        if (probe.top && m_outputContract->present_direct(m_outputContract->platform,
++                m_acquiredFrame.token, m_acquiredFrame.generation, &probe.buffer)) {
++            probe.buffer.lease = nullptr;
++            m_directItem = probe.item;
++            m_directToken = m_pendingNativeToken = m_acquiredFrame.token;
++            m_pendingNativeGeneration = m_acquiredFrame.generation;
++            m_pendingNativeLatch = reply->latchedAt;
++            m_pendingSubmitNs = submit;
++            m_pendingInputNs = reply->inputNs;
++            m_nativeSubmit.add(monotonicNs() - submit);
++            ++m_directQueued;
++            ++m_nativePresentCount;
++            ++m_submittedFrames;
++            m_outputFrameAvailable = false;
++            m_haveAcquiredFrame = false;
++            onRenderThread([this] {
++                // No render(), texture sampling, or Vulkan present barrier.
++                // Invalidate every retained history before the next composite.
++                if (m_damageTracker) m_damageTracker->invalidate();
++                closeRenderFrame();
++                detachNativeTarget();
++            });
++            m_rendering = false;
++            if (m_output) m_output->updateStarted();
++            m_deadline.observeWork(monotonicNs() - reply->workStart);
++            return;
++        }
++        if (probe.top) {
++            ++m_directRejected;
++            // Avoid rebuilding and rejecting the same unsupported client
++            // framebuffer at the display refresh rate. No polling timer.
++            m_directRetryNs = monotonicNs() + 1'000'000'000;
++        } else ++m_directBlocked;
++        refresh(probe.item);
++        onRenderThread([&] { m_renderControl->sync(); prepareComposite(); });
++    }
+     m_polishSync.add(monotonicNs() - syncStart);
+     QMetaObject::invokeMethod(m_renderWorker, [this, reply] {
+         Rendering::BlockingDeadline deadline;
+@@ -1362,6 +1425,9 @@
+         {"status", m_colorProfile.status.isEmpty() ? QStringLiteral("unassigned") : m_colorProfile.status},
+         {"profile_sha256", m_colorProfile.sha256}, {"applied", m_outputColorApplied}
+     };
++    object["direct_scanout"] = QJsonObject{{"enabled", m_directEnabled},
++        {"queued", qint64(m_directQueued)}, {"presented", qint64(m_directPresented)},
++        {"scene_blocked", qint64(m_directBlocked)}, {"kms_rejected", qint64(m_directRejected)}};
+     object["occlusion"] = QJsonObject{{"enabled", m_occlusionEnabled},
+         {"tested_surfaces", qint64(m_occlusionTested)}, {"culled_surfaces", qint64(m_occlusionCulled)},
+         {"culled_logical_pixels", qint64(m_occlusionPixels)}, {"partial_enabled", m_partialOcclusion},
+@@ -1604,6 +1670,8 @@
+         self->m_deadline.reset();
+         self->m_lastKmsNs = 0;
+     }
++    if (self->m_directToken == token) ++self->m_directPresented;
++    self->m_directToken = 0;
+     self->m_pendingSubmitNs = 0;
+     self->m_pendingInputNs = 0;
+     self->m_pendingNativeToken = 0;
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -616,6 +616,8 @@
+     Window {
+         id: waylandPanel
+         objectName: "waylandShellPanel"
++        // Keep hover edges alive while the panel has no visible chrome.
++        property bool panelIdle: false
+         visible: root.waylandMode
+         color: "transparent"
+         flags: Qt.FramelessWindowHint | Qt.Tool
+@@ -853,6 +855,12 @@
+                     radius:Math.min(brightnessOsd.backdropRadius*brightnessOsd.scale,bounds.height/2),vertical:false,dark:ThemeTokens.isDark,
+                     opacity:brightnessOsd.opacity,reducedTransparency:brightnessOsd.reduceTransparency}
+         }
++        waylandPanel.panelIdle = topBar.currentSpaceFullscreen && !topBar.fullscreenBand
++            && !topBar.menuBarVisible && topBar.chromeOpacity === 0 && glassDock.hideProgress === 1
++            && !root.panelTakesFocus && !notificationCenter.visible && !brightnessOsd.visible
++            && !topBar.inputMenuOpen && !topBar.sessionMenuOpen && !root.rightStatusPanelOpen
++            && !backdrop.width && !brightnessBackdrop.width
++            && rects.every(function(rect) { return rect.hoverOnly === true })
+         shellController.setInputRegion(waylandPanel, rects, backdrop, brightnessBackdrop)
+         if (panelFocusEntered && waylandPanel.visible) {
+             Qt.callLater(function() {
+@@ -883,6 +891,10 @@
+         function onHeightChanged() { if (root.waylandMode) root.updateWaylandPanel() }
+         function onVisibleChanged() { if (root.waylandMode) root.updateWaylandPanel() }
+         function onAutoHideModeChanged() { if (root.waylandMode) root.updateWaylandPanel() }
++        function onChromeOpacityChanged() {
++            if (root.waylandMode && (waylandPanel.panelIdle || desktopSurface.topBarItem.chromeOpacity === 0))
++                root.scheduleAnimatedPanelUpdate()
++        }
+         function onInputRectsChanged() { if (root.waylandMode) root.updateWaylandPanel() }
+     }
+ 
+--- a/linux-desktop/src/applications/qt_compositor_backend.h
++++ b/linux-desktop/src/applications/qt_compositor_backend.h
+@@ -155,6 +155,7 @@
+         QVariantList inputRects;
+         QVariantMap dockBackdrop;
+         QVariantMap brightnessBackdrop;
++        bool panelIdle = false;
+         quint32 surfaceResourceId = 0;
+         qint64 clientPid = 0;
+         QString windowId;
+--- a/linux-desktop/src/applications/qt_compositor_backend.cpp
++++ b/linux-desktop/src/applications/qt_compositor_backend.cpp
+@@ -1012,6 +1012,7 @@
+                         {QStringLiteral("surfaceResourceId"), int(binding.surfaceResourceId)},
+                         {QStringLiteral("clientPid"), qint64(binding.clientPid)},
+                         {QStringLiteral("rects"), rects},
++                        {QStringLiteral("panelIdle"), binding.panelIdle},
+                         {QStringLiteral("dockBackdrop"), QJsonObject::fromVariantMap(binding.dockBackdrop)},
+                         {QStringLiteral("brightnessBackdrop"), QJsonObject::fromVariantMap(binding.brightnessBackdrop)}},
+                        QStringLiteral("compositor panel input region request failed"),
+@@ -1105,7 +1106,8 @@
+     if (it == m_surfaces.end()) return;
+     // The requested payload survives surface reassociation and reconnects.
+     // An identical update must not reset its ACK or retry bookkeeping.
+-    if (it->inputRects == rects && it->dockBackdrop == backdrop
++    const bool idle = window && window->property("panelIdle").toBool();
++    if (it->panelIdle == idle && it->inputRects == rects && it->dockBackdrop == backdrop
+         && it->brightnessBackdrop == brightnessBackdrop) return;
+     // A modal close can replace an in-flight full-output request before its ACK
+     // arrives. Retain only the newest region request so the empty click-through
+@@ -1117,6 +1119,7 @@
+         else
+             ++pending;
+     }
++    it->panelIdle = idle;
+     it->inputRects = rects;
+     it->dockBackdrop = backdrop;
+     it->brightnessBackdrop = brightnessBackdrop;
+--- a/linux-desktop/compositor/compositor_control.cpp
++++ b/linux-desktop/compositor/compositor_control.cpp
+@@ -698,7 +698,8 @@
+             ok = m_registry->setPanelInputRegion(window, resourceId, pid,
+                                              object.value(QStringLiteral("rects")).toArray().toVariantList(), &reason,
+                                              object.value(QStringLiteral("dockBackdrop")).toObject().toVariantMap(),
+-                                             object.value(QStringLiteral("brightnessBackdrop")).toObject().toVariantMap());
++                                             object.value(QStringLiteral("brightnessBackdrop")).toObject().toVariantMap(),
++                                             object.value(QStringLiteral("panelIdle")).toBool(false));
+     } else if (command == QStringLiteral("setDockTarget")) {
+         ok = m_registry->setDockTarget(window, object.value(QStringLiteral("rect")).toObject().toVariantMap(),
+                                        object.value(QStringLiteral("edge")).toString(),
+--- a/linux-desktop/compositor/compositor_registry.h
++++ b/linux-desktop/compositor/compositor_registry.h
+@@ -240,7 +240,7 @@
+                         const QString &role, QString *reason, bool ownedShellFrame = false,
+                         std::optional<QPoint> initialPosition = std::nullopt);
+     bool setPanelInputRegion(CompositorWindow *window, quint32 resourceId, qint64 pid,
+-                              const QVariantList &rects, QString *reason, const QVariantMap &backdrop = {}, const QVariantMap &brightnessBackdrop = {});
++                              const QVariantList &rects, QString *reason, const QVariantMap &backdrop = {}, const QVariantMap &brightnessBackdrop = {}, bool panelIdle = false);
+     bool setDockTarget(CompositorWindow *window, const QVariantMap &rect,
+                        const QString &edge, const QString &outputId, QString *reason);
+     bool setOutputGeometry(const QRect &geometry, QString *reason);
+--- a/linux-desktop/compositor/compositor_registry.cpp
++++ b/linux-desktop/compositor/compositor_registry.cpp
+@@ -2008,6 +2008,10 @@
+     if (fullscreenMenuTopInset < 0 || fullscreenMenuTopInset >= m_outputGeometry.height()) {
+         if (reason) *reason = QStringLiteral("invalid-fullscreen-menu-top-inset"); return false;
+     }
++    // The default reserved band is part of the desktop layout contract.
++    // True edge-to-edge presentation is an explicit session choice.
++    if (qEnvironmentVariableIntValue("PLANUX_FULLSCREEN_COVERS_MENU") == 1)
++        fullscreenMenuTopInset = 0;
+     if (m_workAreaGeometry == geometry && m_fullscreenMenuTopInset == fullscreenMenuTopInset) return true;
+     m_workAreaGeometry = geometry;
+     m_fullscreenMenuTopInset = fullscreenMenuTopInset;
+@@ -2414,7 +2418,7 @@
+ bool CompositorRegistry::setPanelInputRegion(CompositorWindow *window, quint32 resourceId,
+                                              qint64 pid, const QVariantList &rects,
+                                              QString *reason, const QVariantMap &backdrop,
+-                                             const QVariantMap &brightnessBackdrop)
++                                             const QVariantMap &brightnessBackdrop, bool panelIdle)
+ {
+     if (rejectOrdinaryAccess(reason)) return false;
+     if (!window || window->shellRole() != QStringLiteral("panel")) {
+@@ -2480,7 +2484,11 @@
+     if (!validateBackdrop(backdrop,&acceptedBackdrop,QStringLiteral("invalid-dock-backdrop"),false)
+         || !validateBackdrop(brightnessBackdrop,&acceptedBrightness,QStringLiteral("invalid-brightness-backdrop"),true))
+         return false;
+-    if (!window->setPanelState(rects, acceptedBackdrop, acceptedBrightness)) return true;
++    panelIdle = panelIdle && qEnvironmentVariableIntValue("PLANUX_FULLSCREEN_COVERS_MENU") == 1
++        && acceptedBackdrop.isEmpty() && acceptedBrightness.isEmpty();
++    for (const auto &entry : rects)
++        if (!entry.toMap().value(QStringLiteral("hoverOnly")).toBool()) panelIdle = false;
++    if (!window->setPanelState(rects, acceptedBackdrop, acceptedBrightness, panelIdle)) return true;
+     // Keep explicit snapshots current without advancing the window revision
+     // or broadcasting an application/window update for every animation pose.
+     for (qsizetype i = 0; i < m_windows.size(); ++i) {
+--- a/linux-desktop/compositor/compositor_window.h
++++ b/linux-desktop/compositor/compositor_window.h
+@@ -56,6 +56,7 @@
+     Q_PROPERTY(bool spaceTransitionVisible READ spaceTransitionVisible NOTIFY presentationChanged)
+     Q_PROPERTY(qreal spaceTransitionOffset READ spaceTransitionOffset NOTIFY presentationChanged)
+     Q_PROPERTY(QRect restoreGeometry READ restoreGeometry NOTIFY stateChanged)
++    Q_PROPERTY(bool panelIdle READ panelIdle NOTIFY panelInputMaskChanged)
+     Q_PROPERTY(QVariantList panelInputMask READ panelInputMask NOTIFY panelInputMaskChanged)
+     Q_PROPERTY(QVariantMap dockBackdrop READ dockBackdrop NOTIFY dockBackdropChanged)
+     Q_PROPERTY(QVariantMap brightnessBackdrop READ brightnessBackdrop NOTIFY brightnessBackdropChanged)
+@@ -156,6 +157,7 @@
+     bool desiredMaximized() const { return m_desiredMaximized; }
+     bool desiredFullscreen() const { return m_desiredFullscreen; }
+     QRect restoreGeometry() const { return m_windowedRestoreGeometry; }
++    bool panelIdle() const { return m_panelIdle; }
+     QVariantList panelInputMask() const { return m_panelInputMask; }
+     QVariantMap brightnessBackdrop() const { return m_brightnessBackdrop; }
+     QVariantMap dockBackdrop() const { return m_dockBackdrop; }
+@@ -205,7 +207,7 @@
+     void setOutputGeometry(const QRect &geometry);
+     void setAnimation(qreal progress, bool running);
+     bool setPanelState(const QVariantList &mask, const QVariantMap &dockBackdrop,
+-                       const QVariantMap &brightnessBackdrop);
++                       const QVariantMap &brightnessBackdrop, bool idle = false);
+     void writePanelState(QVariantMap &record) const;
+     void setDockTarget(const QRect &target, const QString &edge,
+                        const QString &outputId);
+@@ -309,6 +311,7 @@
+     bool m_visibleOnCurrentSpace = true;
+     bool m_spaceTransitionVisible = false;
+     qreal m_spaceTransitionOffset = 0.0;
++    bool m_panelIdle = false;
+     QVariantList m_panelInputMask;
+     QVariantMap m_dockBackdrop;
+     QVariantMap m_brightnessBackdrop;
+--- a/linux-desktop/compositor/compositor_window.cpp
++++ b/linux-desktop/compositor/compositor_window.cpp
+@@ -346,14 +346,15 @@
+ }
+ 
+ bool CompositorWindow::setPanelState(const QVariantList &mask, const QVariantMap &dockBackdrop,
+-                                     const QVariantMap &brightnessBackdrop)
+-{
+-    const bool maskChanged = m_panelInputMask != mask;
++                                     const QVariantMap &brightnessBackdrop, bool idle)
++{
++    const bool maskChanged = m_panelInputMask != mask || m_panelIdle != idle;
+     const bool dockChanged = m_dockBackdrop != dockBackdrop;
+     const bool hudChanged = m_brightnessBackdrop != brightnessBackdrop;
+     if (!maskChanged && !dockChanged && !hudChanged) return false;
+ 
+     // Publish only after all validated values have been committed.
++    m_panelIdle = idle;
+     m_panelInputMask = mask;
+     m_dockBackdrop = dockBackdrop;
+     m_brightnessBackdrop = brightnessBackdrop;
+--- a/linux-desktop/compositor/qml/CompositorWindowItem.qml
++++ b/linux-desktop/compositor/qml/CompositorWindowItem.qml
+@@ -339,6 +339,9 @@
+         autoCreatePopupItems: true
+         staysOnTop: windowObject && windowObject.shellRole === "panel"
+         panelSurface: windowObject && windowObject.shellRole === "panel"
++        // Zero opacity keeps edge hover input. Shell wakes the panel before
++        // menus, notifications, HUDs or Dock contents need composition.
++        opacity: panelSurface && windowObject.panelIdle && compositorRegistry.currentSpaceFullscreen ? 0 : 1
+         // Keep Qt's moveItem integration for ordinary interactive moves/resizes.
+         // CompositorSurfaceItem revokes its competing mode/ACK writers; the
+         // authoritative pass remains a fallback for other presentation writes.

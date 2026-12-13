@@ -1,0 +1,135 @@
+#!/bin/dash
+set -eu
+
+. /usr/libexec/planux-renderers
+umask 077
+runtime=${XDG_RUNTIME_DIR:?}
+run="$runtime/plaos"
+mkdir -p "$run"
+rm -f "$run/displays-preview.json"
+status="$runtime/renderer.status"
+IFS= read -r cmdline < /proc/cmdline || :
+renderer_preference
+case "$requested" in
+    auto|gpu|vulkan) modes=vulkan ;;
+    *) modes=software-raster ;;
+esac
+recovery=/usr/libexec/planux-run-sway
+# Only a new authenticated login can retry after a live renderer failure.
+# The next startup publication consumes this hint, even on an explicit override.
+if [ "$requested" = auto ] && [ -f "$status" ] && grep -qx reason=native-gpu-failed "$status"; then
+    echo "Planux: recovering from a Vulkan failure with native software rendering." >&2
+    modes=software-raster
+elif [ "$modes" = vulkan ] && [ ! -x "$recovery" ]; then
+    modes="vulkan software-raster"
+fi
+
+publish() {
+    printf 'desktop=plaos\nrequested=%s\ncompositor=%s\nshell=%s\nreason=%s\n' \
+        "$mode" "$1" "$2" "$3" > "$status"
+}
+
+# Keep the native QPA, Wayland environment and Vulkan settings in the child.
+# Each startup attempt inherits the original login environment.
+launch() {
+    unset DISPLAY WAYLAND_DISPLAY SWAYSOCK QT_IM_MODULE QT_IM_MODULES GTK_IM_MODULE
+    unset PLANUX_SHELL_READY PLANUX_RENDER_NODE MACOS_LOGIN_DRM_DEVICE
+    # A preferred GPU selects the renderer without excluding other KMS cards.
+    display=
+    if display_ready && [ -n "$display" ]; then
+        export MACOS_LOGIN_DRM_DEVICE="/dev/dri/$display"
+    fi
+    export PLANUX_OUTPUT_MODE=extend PLANUX_GPU_EXPLICIT=0
+    set -f
+    for option in $cmdline; do
+        case "$option" in
+            planux.fullscreen=exclusive) export PLANUX_FULLSCREEN_COVERS_MENU=1 ;;
+            planux.fullscreen=reserved) export PLANUX_FULLSCREEN_COVERS_MENU=0 ;;
+            planux.direct_scanout=0|planux.direct_scanout=1) export PLANUX_DIRECT_SCANOUT="${option#*=}" ;;
+            planux.outputs=mirror|planux.outputs=extend) export PLANUX_OUTPUT_MODE="${option#*=}" ;;
+            planux.gpu=card[0-9]*)
+                number=${option#planux.gpu=card}
+                case "$number" in *[!0-9]*) continue ;; esac
+                unset PLANUX_RENDER_NODE
+                export PLANUX_GPU_EXPLICIT=1
+                export MACOS_LOGIN_DRM_DEVICE="/dev/dri/card$number" ;;
+        esac
+    done
+    set +f
+    export PLANUX_DESKTOP=plaos QT_QPA_PLATFORM=macoslinux-drm
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=MacOSLinux
+    export MACOS_DESKTOP_SESSION_MODE=standalone MACOS_DESKTOP_RENDER_MODE="$mode"
+    export MACOS_LOGIN_PLATFORM_STATE_JSON="$run/platform.json"
+    if [ "$mode" = vulkan ]; then
+        unset QT_QUICK_BACKEND
+        export QSG_RHI_BACKEND=vulkan MACOS_DESKTOP_GPU_CLIENTS=1
+        export MACOS_DESKTOP_VULKAN_TELEMETRY_JSON="$run/vulkan.json"
+    else
+        unset QSG_RHI_BACKEND MACOS_DESKTOP_GPU_CLIENTS MACOS_DESKTOP_VULKAN_TELEMETRY_JSON
+        export QT_QUICK_BACKEND=software WEBKIT_DISABLE_DMABUF_RENDERER=1
+    fi
+    exec /usr/bin/macos-desktop-compositor --shell /usr/libexec/planux-plaos-shell \
+        --state-json "$run/state.json" --ime-rime \
+        --ime-helper /usr/bin/macos-desktop-ime-engine --ime-state-json "$run/ime-state.json"
+}
+
+ready() {
+    set -- "$run/platform.json" "$run/state.json" "$run/shell-render.json"
+    if [ "$mode" = vulkan ]; then set -- "$@" "$run/vulkan.json"; fi
+    for file do [ -s "$file" ] || return 1; done
+    jq -es --argjson pid "$pid" --arg mode "$mode" '
+        .[0] as $p | .[1] as $state | .[2] as $shell | .[3] as $gpu |
+        [$state.windows[]? | select(.clientPid == $shell.processPid and .mapped) | .shellRole] as $roles |
+        [$shell.windows[]? | select(.alive and .submittedFrames > 0)] as $frames |
+        $p.pid == $pid and $p.renderMode == $mode and $p.state != "failed" and
+        ($p.outputs | type == "array" and length > 0 and
+            (map(select(.primary)) | length == 1) and
+            all(.[]; .active == true and .presentedFrames > 0 and .width > 0 and .height > 0)) and
+        ($roles | index("desktop") != null and index("panel") != null) and $shell.error == "" and
+        ($frames | map(.objectName) | index("desktopSessionRoot") != null and index("waylandShellPanel") != null) and
+        (if $mode == "vulkan" then
+            $p.vulkanGpuConfigured and $p.vulkanExternalPresentedFrames > 0 and
+            $gpu.actual_backend == "Vulkan/QRhi" and $gpu.scanout_match and
+            $gpu.native_present_completions > 0 and $gpu.gpu_client_dmabuf_import and
+            $gpu.fatal == false and ($gpu.device_uuid | type == "string" and length == 32 and
+                all(explode[]; (. >= 48 and . <= 57) or (. >= 97 and . <= 102))) and
+            $shell.expectedDeviceUuid == $gpu.device_uuid and $shell.deviceUuid == $gpu.device_uuid and
+            all($frames[]; .actualBackend == "Vulkan/QRhi" and .deviceUuid == $gpu.device_uuid)
+         else
+            $p.presentedFrames > 0 and all($frames[]; .actualBackend == "1")
+         end)
+    ' "$@" >/dev/null 2>&1
+}
+
+for mode in $modes; do
+    rm -f "$run/platform.json" "$run/state.json" "$run/shell-render.json" "$run/vulkan.json"
+    publish "starting-$mode" pending native-startup
+    launch &
+    pid=$!
+    trap 'stop_renderer "$pid"; exit 1' HUP INT TERM
+    attempt=0
+    while kill -0 "$pid" 2>/dev/null && [ "$attempt" -lt 60 ]; do
+        if ready; then
+            publish "$mode" "${mode%-raster}" native-ready
+            # Only the login supervisor may recover an established session.
+            result=0
+            wait "$pid" || result=$?
+            if [ "$mode" = vulkan ] && [ "$result" -eq 70 ] &&
+               jq -e '.fatal == true and .native_present_completions > 0' "$run/vulkan.json" >/dev/null 2>&1; then
+                publish failed stopped native-gpu-failed
+            fi
+            exit "$result"
+        fi
+        attempt=$((attempt + 1))
+        sleep 0.5
+    done
+    stop_renderer "$pid"
+    trap - HUP INT TERM
+    echo "Planux: Plaos $mode failed before first presentation." >&2
+done
+if [ ! -x "$recovery" ]; then
+    publish failed stopped native-startup-failed
+    exit 1
+fi
+export PLANUX_DESKTOP=sway PLANUX_PLAOS_FALLBACK="$mode"
+exec "$recovery"
