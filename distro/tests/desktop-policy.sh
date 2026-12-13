@@ -96,8 +96,9 @@ cp "$src/configs/planux_desktop.fragment" "$output_dir/.config"
 # Kconfig resolves these implicit dependencies in the desktop profile.
 printf '%s\n' BR2_PACKAGE_WLROOTS=y BR2_PACKAGE_VULKAN_LOADER=y BR2_PACKAGE_LIBOPENSSL=y \
     BR2_PACKAGE_MESA3D_VULKAN_DRIVER=y BR2_PACKAGE_NCURSES=y \
-    BR2_PACKAGE_NCURSES_WCHAR=y BR2_PACKAGE_GDAL=y \
+    BR2_PACKAGE_NCURSES_WCHAR=y \
     BR2_PACKAGE_PYTHON3_CURSES=y BR2_PACKAGE_PYTHON3_ZLIB=y >> "$output_dir/.config"
+placv_ref=placv
 clash_ref=clash
 desktop_ref=plaos
 br=(record_clean)
@@ -118,7 +119,10 @@ echo BR2_PACKAGE_LIBVA=y >> "$output_dir/.config"
 check_clean ffmpeg-dirclean
 check_clean
 echo BR2_PACKAGE_SQLITE_ENABLE_RTREE=y >> "$output_dir/.config"
-check_clean sqlite-dirclean gdal-dirclean
+check_clean sqlite-dirclean
+check_clean
+placv_ref=updated
+check_clean planux-placv-dirclean planux-desktop-preview-dirclean
 check_clean
 echo changed >> "$source_dir/package/planux-codex/planux-codex.mk"
 check_clean planux-codex-dirclean

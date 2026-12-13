@@ -14,9 +14,9 @@ diff --git a/linux-desktop/CMakeLists.txt b/linux-desktop/CMakeLists.txt
  )
  
 -target_link_libraries(macos-desktop-shell PRIVATE macos-window-controlsplugin)
-+find_path(GDAL_INCLUDE_DIR gdal.h PATH_SUFFIXES gdal REQUIRED)
-+target_include_directories(macos-desktop-shell PRIVATE ${GDAL_INCLUDE_DIR})
-+target_link_libraries(macos-desktop-shell PRIVATE macos-window-controlsplugin archive z png exif webpdemux webp gdal)
++find_package(PlaCV CONFIG REQUIRED)
++target_compile_features(macos-desktop-shell PRIVATE cxx_std_20)
++target_link_libraries(macos-desktop-shell PRIVATE macos-window-controlsplugin archive z png exif webpdemux webp placv::placv)
  add_dependencies(macos-desktop-shell macos-desktop-diagnostics)
  
  set_source_files_properties(qml/MacosDesktop/BatteryHistory.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)

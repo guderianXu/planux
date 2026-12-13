@@ -60,7 +60,7 @@ cat > CMakeLists.txt <<'EOF'
 cmake_minimum_required(VERSION 3.21)
 project(planux_apps LANGUAGES CXX C)
 set(CMAKE_AUTOMOC ON)
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Quick Network Test DBus Concurrent)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-unix-2.0 x11 xtst)
@@ -83,13 +83,15 @@ else()
     pkg_check_modules(VTERM REQUIRED IMPORTED_TARGET vterm>=0.3)
     add_library(vterm ALIAS PkgConfig::VTERM)
 endif()
-find_path(GDAL_INCLUDE_DIR gdal.h PATH_SUFFIXES gdal REQUIRED)
-target_include_directories(apps-test PRIVATE ${src} linux-desktop/compositor ${ARCHIVE_INCLUDE} ${GDAL_INCLUDE_DIR})
-target_link_libraries(apps-test PRIVATE Qt6::Quick Qt6::Test Qt6::DBus Qt6::Network PkgConfig::GIO ${ARCHIVE_LIB} vterm Qt6::Concurrent png exif webpdemux webpmux webp gdal)
+set(PLACV_BUILD_TESTS OFF CACHE BOOL "")
+set(PLACV_BUILD_EXAMPLES OFF CACHE BOOL "")
+add_subdirectory("${PLACV_SOURCE}" placv)
+target_include_directories(apps-test PRIVATE ${src} linux-desktop/compositor ${ARCHIVE_INCLUDE})
+target_link_libraries(apps-test PRIVATE Qt6::Quick Qt6::Test Qt6::DBus Qt6::Network PkgConfig::GIO ${ARCHIVE_LIB} vterm Qt6::Concurrent png exif webpdemux webpmux webp placv::placv)
 EOF
 cp "$root/distro/tests/plaos-apps.cpp" .
-cmake -S . -B build -G Ninja
-cmake --build build -j 6
+cmake -S . -B build -G Ninja -DPLACV_SOURCE="$root/3rdparty/placv"
+cmake --build build --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 export HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$work/home/.local/share"
 export XDG_RUNTIME_DIR="$work" QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software
 mkdir -p "$HOME"
@@ -97,6 +99,37 @@ unset MACOS_FINDER_ROOT
 
 python3 - <<'FIXTURE'
 from zipfile import ZipFile
+import struct
+import zlib
+
+# Independent sparse GeoTIFF fixture. Only the tile containing the 2x2 ROI is present.
+width, height, edge = 320000, 240000, 256
+across = width // edge
+count = across * ((height + edge - 1) // edge)
+x, y = 301345, 220678
+tile = bytearray(edge * edge * 2)
+for dy, pair in enumerate(((0, 15000), (32000, 65535))):
+    struct.pack_into("<HH", tile, ((y % edge + dy) * edge + x % edge) * 2, *pair)
+pixels = zlib.compress(tile)
+block = (y // edge) * across + x // edge
+matrix = (0.5, 0.1, 0, 300000, 0.2, -0.5, 0, 4000000, 0, 0, 1, 0, 0, 0, 0, 1)
+tags = [(256, 4, 1, width), (257, 4, 1, height), (258, 3, 1, 16), (259, 3, 1, 8),
+        (262, 3, 1, 1), (277, 3, 1, 1), (322, 4, 1, edge), (323, 4, 1, edge),
+        (324, 16, count, 512), (325, 16, count, 512 + count * 8),
+        (34264, 12, 16, 320), (34735, 3, 8, 448), (42113, 2, 2, 48)]
+with open("sparse.tif", "wb") as f:
+    f.write(struct.pack("<2sHHHQQ", b"II", 43, 8, 0, 16, len(tags)))
+    for tag in tags:
+        f.write(struct.pack("<HHQQ", *tag))
+    f.write(bytes(8))
+    f.seek(320)
+    f.write(struct.pack("<16d8H", *matrix, 1, 1, 0, 1, 3072, 0, 1, 32650))
+    for table, value in enumerate((512 + 16 * count, len(pixels))):
+        f.seek(512 + 8 * (table * count + block))
+        f.write(struct.pack("<Q", value))
+    f.seek(512 + 16 * count)
+    f.write(pixels)
+
 with ZipFile("home/escape.zip", "w") as z:
     z.writestr("../outside", b"unsafe")
 FIXTURE

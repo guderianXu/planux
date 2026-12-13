@@ -3,8 +3,8 @@
 #include "image_session.h"
 #include <QPdfWriter>
 #include "gis_raster.h"
-#include <gdal.h>
-#include <ogr_srs_api.h>
+#include <placv/placv.h>
+#include <algorithm>
 #include <QPainter>
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -59,23 +59,8 @@ class AppsTest : public QObject {
 private slots:
     void bigTiff() {
         QTemporaryDir dir;
-        GDALAllRegister();
         const QString path = dir.filePath("航测 影像 #01.TIF");
-        const char *options[] = {"TILED=YES", "BIGTIFF=YES", "SPARSE_OK=YES", "COMPRESS=DEFLATE", nullptr};
-        auto dataset = GDALCreate(GDALGetDriverByName("GTiff"), path.toUtf8(), 320000, 240000, 1,
-                                  GDT_UInt16, const_cast<char **>(options));
-        QVERIFY(dataset);
-        double affine[] = {300000, 0.5, 0.1, 4000000, 0.2, -0.5};
-        QCOMPARE(GDALSetGeoTransform(dataset, affine), CE_None);
-        auto spatial = OSRNewSpatialReference(nullptr);
-        QCOMPARE(OSRImportFromEPSG(spatial, 32650), OGRERR_NONE);
-        QCOMPARE(GDALSetSpatialRef(dataset, spatial), CE_None);
-        OSRDestroySpatialReference(spatial);
-        auto band = GDALGetRasterBand(dataset, 1);
-        GDALSetRasterNoDataValue(band, 0);
-        quint16 pixels[] = {0, 15000, 32000, 65535};
-        QCOMPARE(GDALRasterIO(band, GF_Write, 301345, 220678, 2, 2, pixels, 2, 2, GDT_UInt16, 0, 0), CE_None);
-        GDALClose(dataset);
+        QVERIFY(QFile::copy("sparse.tif", path));
         const auto oldSize = QFileInfo(path).size();
         QVERIFY(oldSize < (32 << 20));
         const auto meter = std::make_shared<Picture::Meter>();
@@ -101,15 +86,15 @@ private slots:
     }
     void floatElevation() {
         QTemporaryDir dir;
-        GDALAllRegister();
         const auto path = dir.filePath("高程.tif");
-        auto ds = GDALCreate(GDALGetDriverByName("GTiff"), path.toUtf8(), 4, 1, 1, GDT_Float32, nullptr);
-        QVERIFY(ds);
-        auto band = GDALGetRasterBand(ds, 1);
-        GDALSetRasterNoDataValue(band, -9999);
-        float data[] = {-9999, -70, 15, 100};
-        QCOMPARE(GDALRasterIO(band, GF_Write, 0, 0, 4, 1, data, 4, 1, GDT_Float32, 0, 0), CE_None);
-        GDALClose(ds);
+        placv::Image elevation(4, 1, placv::PixelType::Float32);
+        const float data[] = {-9999, -70, 15, 100};
+        std::copy_n(data, 4, elevation.row<float>(0).begin());
+        placv::ImageMetadata metadata;
+        metadata.bands.resize(1);
+        metadata.bands[0].noData = -9999;
+        elevation.setMetadata(std::move(metadata));
+        placv::writeImage(path.toStdString(), elevation);
         auto meter = std::make_shared<Picture::Meter>();
         const auto preview = Picture::readRaster(path, 512, {}, meter);
         QCOMPARE(preview.image.pixelColor(0, 0).alpha(), 0);
@@ -120,18 +105,14 @@ private slots:
         QCOMPARE(single.image.pixelColor(0, 0).red(), 128);
     }
     void rasterPyramids() {
-        GDALAllRegister();
         QTemporaryDir dir;
         const QString path = dir.filePath("多光谱 #1.tiff");
-        const char *options[] = {"TILED=YES", "COMPRESS=DEFLATE", nullptr};
-        auto dataset = GDALCreate(GDALGetDriverByName("GTiff"), path.toUtf8(), 4096, 2048, 4, GDT_Byte,
-                                  const_cast<char **>(options));
-        QVERIFY(dataset);
-        for (int index = 1; index <= 4; ++index) {
-            auto band = GDALGetRasterBand(dataset, index);
-            QCOMPARE(GDALFillRaster(band, index * 32, 0), CE_None);
+        placv::Image image(4096, 2048, placv::PixelType::UInt8, 4);
+        for (size_t y = 0; y < image.height(); ++y) {
+            auto row = image.row<uint8_t>(y);
+            for (size_t i = 0; i < row.size(); ++i) row[i] = uint8_t((1 + i % 4) * 32);
         }
-        GDALClose(dataset);
+        placv::writeImage(path.toStdString(), image);
         const auto source = read(path);
         auto meter = std::make_shared<Picture::Meter>();
         const auto rgb = Picture::readRaster(path, 1024, {}, meter);
@@ -158,11 +139,13 @@ private slots:
         QVERIFY(Picture::removePyramid(path));
         QCOMPARE(read(path), source);
         QVERIFY(!QFileInfo::exists(path + ".ovr"));
-        dataset = GDALOpen(path.toUtf8(), GA_ReadOnly);
-        int levels[] = {2, 4, 8};
-        QCOMPARE(GDALBuildOverviews(dataset, "NEAREST", 3, levels, 0, nullptr, nullptr, nullptr), CE_None);
-        GDALClose(dataset);
+        placv::TiffPyramidOptions config;
+        config.maxLastEdge = 512;
+        QVERIFY(placv::buildTiffPyramid(path.toStdString(), (path + ".ovr").toStdString(), config));
         QVERIFY(QFileInfo::exists(path + ".ovr"));
+        const auto internal = Picture::readRaster(path + ".ovr", 512, {}, meter);
+        QCOMPARE(internal.info["源概览层数"].toString(), QString("2"));
+        QVERIFY(internal.info["读取层级"].toString().contains("512 × 256"));
         const auto existing = Picture::readRaster(path, 512, {}, meter);
         QCOMPARE(existing.info["源概览层数"].toString(), QString("3"));
         QVERIFY(existing.info["读取层级"].toString().contains("512 × 256"));
@@ -546,14 +529,7 @@ Window {
         engine.rootContext()->setContextProperty("imagePath", path);
         QTemporaryDir geoDir;
         const auto geoPath = geoDir.filePath("地图 #1.tif");
-        GDALAllRegister();
-        const char *geoOptions[] = {"TILED=YES", "BIGTIFF=YES", "SPARSE_OK=YES", nullptr};
-        auto geo = GDALCreate(GDALGetDriverByName("GTiff"), geoPath.toUtf8(), 320000, 240000, 1,
-                              GDT_UInt16, const_cast<char **>(geoOptions));
-        QVERIFY(geo);
-        double affine[] = {300000, .5, .1, 4000000, .2, -.5};
-        QCOMPARE(GDALSetGeoTransform(geo, affine), CE_None);
-        GDALClose(geo);
+        QVERIFY(QFile::copy("sparse.tif", geoPath));
         engine.rootContext()->setContextProperty("geoPath", geoPath);
         QQmlComponent component(&engine);
         component.setData(R"(

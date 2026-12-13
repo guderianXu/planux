@@ -10,3 +10,7 @@
 	path = 3rdparty/open-gpu-kernel-modules
 	url = https://github.com/NVIDIA/open-gpu-kernel-modules.git
 	shallow = true
+[submodule "3rdparty/placv"]
+	path = 3rdparty/placv
+	url = https://github.com/guderianXu/placv.git
+	shallow = true

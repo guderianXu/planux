@@ -18,7 +18,7 @@ PLANUX_DESKTOP_PREVIEW_DEPENDENCIES = libegl libgles sqlite qt6base qt6declarati
 	planux-librime planux-rime-data \
 	host-wayland qt6shadertools wayland libdrm libgbm libinput libxkbcommon \
 	udev seatd lcms2 libxcb xcb-util-wm libarchive zlib python3 planux-portal \
-	libpng libexif webp poppler tesseract-ocr gdal
+	libpng libexif webp poppler tesseract-ocr planux-placv
 ifeq ($(BR2_PACKAGE_FFMPEG),y)
 PLANUX_DESKTOP_PREVIEW_DEPENDENCIES += ffmpeg
 endif

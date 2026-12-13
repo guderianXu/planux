@@ -49,10 +49,9 @@ refresh_desktop() {
     features=$(grep "^BR2_PACKAGE_${symbol//-/_}" "$output_dir/.config")
     refresh_package "$package" "$features"
   done
-  # GDAL caches its SQLite RTree probe, even after an unsuccessful configure.
-  if grep -qx 'BR2_PACKAGE_GDAL=y' "$output_dir/.config"; then
-    refresh_package gdal "$(grep -E '^BR2_PACKAGE_(GDAL|SQLITE)' "$output_dir/.config")"
-  fi
+  local placv_inputs
+  placv_inputs=$(input_digest "$source_dir/package/planux-placv")
+  refresh_package planux-placv "$placv_inputs" "$placv_ref"
   for package in "${packages[@]}"; do
     recipe=$(input_digest "$source_dir/package/$package")
     case "$package" in
@@ -61,7 +60,7 @@ refresh_desktop() {
     esac
     case "$package" in
       planux-clash-verge) refresh_package "$package" "$recipe" "$clash_ref" "$style" ;;
-      planux-desktop-preview) refresh_package "$package" "$recipe" "$desktop_ref" "$style" "$qt" \
+      planux-desktop-preview) refresh_package "$package" "$recipe" "$desktop_ref" "$style" "$qt" "$placv_ref" "$placv_inputs" \
         "$(input_digest "$source_dir/qt-common")" "$(input_digest "$source_dir/package/planux-portal/macoslinux-portals.conf")" ;;
       planux-codex-desktop) refresh_package "$package" "$recipe" "$desktop_ref" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-player) refresh_package "$package" "$recipe" "$qt" "$(input_digest "$source_dir/qt-common")" ;;

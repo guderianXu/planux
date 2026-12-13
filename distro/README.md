@@ -67,12 +67,16 @@ Initialize the pinned sources and build the desktop filesystem before
 creating a bootable UEFI disk image.
 
 ```powershell
-git submodule update --init -- 3rdparty/plaos 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
+git submodule update --init -- 3rdparty/plaos 3rdparty/placv 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
 wsl.exe --exec bash /mnt/e/code/planux/distro/build-desktop.sh
 ```
 
 The desktop profile builds Qt 6.12.0 and the C++/QML shell from the
-[pinned Plaos source](https://github.com/guderianXu/plaos). One desktop
+[pinned Plaos source](https://github.com/guderianXu/plaos). The image viewer uses
+[PlaCV](https://github.com/guderianXu/placv) for TIFF windows and pyramid caches.
+The desktop includes the CPU shared library, headers and CMake package for
+`find_package(PlaCV CONFIG REQUIRED)` and `placv::placv`. The checkout needs
+read access to the private PlaCV submodule. One desktop
 filesystem includes Plaos, Sway and Weston. The default build publishes to
 `release/desktop-nvidia-0.2`. Planux starts the native Plaos session by
 default, with Sway available for startup recovery. The UEFI builder accepts

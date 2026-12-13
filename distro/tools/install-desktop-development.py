@@ -44,6 +44,7 @@ def install(target, staging, host):
         subprocess.run(["rsync", "-a", f"{source / directory}/", f"{destination}/"], check=True)
     for package in (source / "lib/cmake").glob("Qt6*"):
         shutil.copytree(package, usr / "lib/cmake" / package.name, dirs_exist_ok=True)
+    shutil.copytree(source / "lib/cmake/PlaCV", usr / "lib/cmake/PlaCV", dirs_exist_ok=True)
     # Qt's imported targets validate static helper archives even for shared apps.
     for archive in (source / "lib").glob("libQt6*.a"):
         shutil.copy2(archive, usr / "lib")

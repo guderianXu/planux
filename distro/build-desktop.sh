@@ -33,6 +33,14 @@ if ! desktop_ref=$(git -C "${repo_dir}" rev-parse --verify ":${desktop_submodule
   printf 'Initialize the pinned desktop source: git submodule update --init -- %s\n' "${desktop_submodule}" >&2
   exit 1
 fi
+placv_submodule=3rdparty/placv
+placv_checkout="${repo_dir}/${placv_submodule}"
+if ! placv_ref=$(git -C "${repo_dir}" rev-parse --verify ":${placv_submodule}" 2>/dev/null) ||
+    [[ ! -e ${placv_checkout}/.git ]] ||
+    ! git -C "${placv_checkout}" cat-file -e "${placv_ref}:src/io/tiff_pyramid.cpp" 2>/dev/null; then
+  printf 'Initialize the pinned PlaCV source: git submodule update --init -- %s\n' "${placv_submodule}" >&2
+  exit 1
+fi
 clash_submodule=3rdparty/clash-verge-rev
 clash_checkout="${repo_dir}/${clash_submodule}"
 if ! clash_ref=$(git -C "${repo_dir}" rev-parse --verify ":${clash_submodule}" 2>/dev/null) ||
@@ -62,6 +70,14 @@ if [[ ! -f ${PLANUX_DESKTOP_SOURCE_DIR}/linux-desktop/CMakeLists.txt ]]; then
   git -C "${desktop_checkout}" archive "${desktop_ref}" linux-desktop | tar -xf - -C "${snapshot}"
   mv -T -- "${snapshot}" "${PLANUX_DESKTOP_SOURCE_DIR}"
 fi
+export PLANUX_PLACV_SOURCE_REF="${placv_ref}"
+export PLANUX_PLACV_SOURCE_DIR="${output_dir}/placv-source-${placv_ref}"
+if [[ ! -f ${PLANUX_PLACV_SOURCE_DIR}/CMakeLists.txt ]]; then
+  snapshot=$(mktemp -d "${output_dir}/placv-source.XXXXXX")
+  trap 'rm -rf -- "${snapshot}"' EXIT
+  git -C "${placv_checkout}" archive "${placv_ref}" CMakeLists.txt cmake include src | tar -xf - -C "${snapshot}"
+  mv -T -- "${snapshot}" "${PLANUX_PLACV_SOURCE_DIR}"
+fi
 export PLANUX_CLASH_VERGE_SOURCE_DIR="${output_dir}/clash-source-${clash_ref}"
 if [[ ! -f ${PLANUX_CLASH_VERGE_SOURCE_DIR}/src-tauri/Cargo.toml ]]; then
   snapshot=$(mktemp -d "${output_dir}/clash-source.XXXXXX")
@@ -72,11 +88,17 @@ fi
 
 desktop_defconfig="${output_dir}/planux-desktop.defconfig"
 bash "${source_dir}/tools/desktop-config.sh" "$iris" > "${desktop_defconfig}"
+if [[ -n ${PLANUX_DESKTOP_JOBS:-} ]]; then
+  [[ $PLANUX_DESKTOP_JOBS =~ ^[1-9][0-9]*$ ]] || { echo 'PLANUX_DESKTOP_JOBS must be positive.' >&2; exit 2; }
+  # Buildroot calculates its own per-package concurrency independently of make -j.
+  printf 'BR2_JLEVEL=%s\n' "$PLANUX_DESKTOP_JOBS" >> "${desktop_defconfig}"
+  export CMAKE_BUILD_PARALLEL_LEVEL="$PLANUX_DESKTOP_JOBS"
+fi
 
 br=(make -C "${buildroot_dir}" O="${output_dir}" BR2_EXTERNAL="${source_dir}"
     QT6_VERSION_MAJOR="${qt_version%.*}" QT6_VERSION="${qt_version}")
 "${br[@]}" BR2_DEFCONFIG="${desktop_defconfig}" defconfig
-required=(BR2_TOOLCHAIN_USES_GLIBC BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAGE_QT6BASE_WIDGETS BR2_PACKAGE_QT6WAYLAND
+required=(BR2_TOOLCHAIN_USES_GLIBC BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAGE_PLANUX_PLACV BR2_PACKAGE_QT6BASE_WIDGETS BR2_PACKAGE_QT6WAYLAND
     BR2_GCC_VERSION_15_X BR2_TOOLCHAIN_BUILDROOT_CXX BR2_PACKAGE_MPC
     BR2_PACKAGE_CMAKE_CTEST BR2_PACKAGE_PLANUX_NINJA BR2_PACKAGE_MAKE BR2_PACKAGE_PATCH BR2_PACKAGE_PKGCONF
     BR2_PACKAGE_QT6BASE_TEST

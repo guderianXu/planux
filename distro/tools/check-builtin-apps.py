@@ -49,6 +49,9 @@ def main():
             required[f"/usr/lib/cmake/Qt6{module}/Qt6{module}Config.cmake"] = False
         required["/usr/lib/cmake/Qt6CoreTools/Qt6CoreToolsConfig.cmake"] = False
         required["/usr/lib/pkgconfig/Qt6Core.pc"] = False
+        required["/usr/include/placv/placv.h"] = False
+        required["/usr/lib/libplacv.so"] = False
+        required["/usr/lib/cmake/PlaCV/PlaCVConfig.cmake"] = False
         required["/opt/planux-dev/share/cmake-4.4/Modules/CMake.cmake"] = False
         required.update({
             "/usr/bin/desktop-preview": True,

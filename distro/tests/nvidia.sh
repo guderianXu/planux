@@ -34,6 +34,10 @@ for variant in archive cli standard iris standalone; do
         continue
     fi
     grep -qx BR2_PACKAGE_PLANUX_CODEX_DESKTOP=y "$tmp/$variant/.config"
+    if grep -qx 'BR2_PACKAGE_GDAL=y' "$tmp/$variant/.config"; then
+        echo "Unexpected external GIS dependency in $variant" >&2
+        exit 1
+    fi
     drivers=amd
     if [[ $variant == iris ]]; then drivers=amd,intel; fi
     [[ " $vars " == *" -Dvulkan-drivers=$drivers "* ]]
@@ -58,7 +62,7 @@ for variant in archive cli standard iris standalone; do
     [[ $vars == *"PLANUX_CLASH_VERGE_TRIPLE=x86_64-unknown-linux-gnu"* ]]
     grep -qx BR2_SYSTEM_BIN_SH_DASH=y "$tmp/$variant/.config"
     for package in PLANUX_FIREFOX PLANUX_CLASH_VERGE PLANUX_NVIDIA PLANUX_CUDA \
-                   PLANUX_SESSION PLANUX_GREETER PLANUX_DESKTOP_MENU PLANUX_DESKTOP_PREVIEW \
+                   PLANUX_SESSION PLANUX_GREETER PLANUX_DESKTOP_MENU PLANUX_DESKTOP_PREVIEW PLANUX_PLACV \
                    LINUX_PAM SHADOW SEATD_DAEMON XKEYBOARD_CONFIG DBUS \
                    CLANG BINUTILS_TARGET MPC MPFR GMP LIBGLVND_DISPATCH_EGL LIBGLVND_DISPATCH_GL LIBGLVND_DISPATCH_GLES MESA3D_GBM \
                    PYTHON_NVITOP PYTHON_NVIDIA_ML_PY PYTHON_PSUTIL PYTHON3_CURSES PYTHON3_ZLIB NCURSES_WCHAR; do
