@@ -44,11 +44,15 @@ refresh_desktop() {
   if grep -qx 'BR2_PACKAGE_PLANUX_SWAY=y' "$output_dir/.config"; then
     packages+=(planux-sway)
   fi
-  for package in ncurses python3 util-linux libopenssl; do
+  for package in ncurses python3 util-linux libopenssl sqlite; do
     symbol=${package^^}
     features=$(grep "^BR2_PACKAGE_${symbol//-/_}" "$output_dir/.config")
     refresh_package "$package" "$features"
   done
+  # GDAL caches its SQLite RTree probe, even after an unsuccessful configure.
+  if grep -qx 'BR2_PACKAGE_GDAL=y' "$output_dir/.config"; then
+    refresh_package gdal "$(grep -E '^BR2_PACKAGE_(GDAL|SQLITE)' "$output_dir/.config")"
+  fi
   for package in "${packages[@]}"; do
     recipe=$(input_digest "$source_dir/package/$package")
     case "$package" in
