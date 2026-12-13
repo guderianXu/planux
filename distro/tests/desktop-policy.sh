@@ -99,6 +99,7 @@ printf '%s\n' BR2_PACKAGE_WLROOTS=y BR2_PACKAGE_VULKAN_LOADER=y BR2_PACKAGE_LIBO
     BR2_PACKAGE_NCURSES_WCHAR=y \
     BR2_PACKAGE_PYTHON3_CURSES=y BR2_PACKAGE_PYTHON3_ZLIB=y >> "$output_dir/.config"
 placv_ref=placv
+placode_ref=placode
 clash_ref=clash
 desktop_ref=plaos
 br=(record_clean)
@@ -131,6 +132,8 @@ echo changed >> "$source_dir/package/planux-codex/planux-codex.mk"
 check_clean planux-codex-dirclean
 echo changed >> "$source_dir/package/planux-codex-desktop/Main.qml"
 check_clean planux-codex-desktop-dirclean
+placode_ref=updated
+check_clean planux-placode-dirclean
 echo changed >> "$source_dir/package/planux-placode/placode.desktop"
 check_clean planux-placode-dirclean
 echo changed >> "$source_dir/window-style/generate.py"

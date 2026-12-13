@@ -70,6 +70,7 @@ refresh_desktop() {
       planux-player) refresh_package "$package" "$recipe" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-greeter) refresh_package "$package" "$recipe" "$style" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-Intro.svg")" ;;
+      planux-placode) refresh_package "$package" "$recipe" "$placode_ref" ;;
       planux-firefox) refresh_package "$package" "$recipe" "$style" ;;
       *) refresh_package "$package" "$recipe" ;;
     esac

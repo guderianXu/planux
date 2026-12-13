@@ -41,6 +41,14 @@ if ! placv_ref=$(git -C "${repo_dir}" rev-parse --verify ":${placv_submodule}" 2
   printf 'Initialize the pinned PlaCV source: git submodule update --init -- %s\n' "${placv_submodule}" >&2
   exit 1
 fi
+placode_submodule=3rdparty/placode
+placode_checkout="${repo_dir}/${placode_submodule}"
+if ! placode_ref=$(git -C "${repo_dir}" rev-parse --verify ":${placode_submodule}" 2>/dev/null) ||
+    [[ ! -e ${placode_checkout}/.git ]] ||
+    ! git -C "${placode_checkout}" cat-file -e "${placode_ref}:src/mainImpl.ts" 2>/dev/null; then
+  printf 'Initialize the pinned Placode source: git submodule update --init -- %s\n' "${placode_submodule}" >&2
+  exit 1
+fi
 clash_submodule=3rdparty/clash-verge-rev
 clash_checkout="${repo_dir}/${clash_submodule}"
 if ! clash_ref=$(git -C "${repo_dir}" rev-parse --verify ":${clash_submodule}" 2>/dev/null) ||
@@ -70,6 +78,7 @@ if [[ ! -f ${PLANUX_DESKTOP_SOURCE_DIR}/linux-desktop/CMakeLists.txt ]]; then
   git -C "${desktop_checkout}" archive "${desktop_ref}" linux-desktop | tar -xf - -C "${snapshot}"
   mv -T -- "${snapshot}" "${PLANUX_DESKTOP_SOURCE_DIR}"
 fi
+export PLANUX_PLACODE_SOURCE_REF="${placode_ref}"
 export PLANUX_PLACV_SOURCE_REF="${placv_ref}"
 export PLANUX_PLACV_SOURCE_DIR="${output_dir}/placv-source-${placv_ref}"
 if [[ ! -f ${PLANUX_PLACV_SOURCE_DIR}/CMakeLists.txt ]]; then
