@@ -1,4 +1,4 @@
-"""Install enough of Buildroot's native Clang and glibc SDK to link CUDA code."""
+"""Keep a private Clang toolchain available for explicit CUDA overrides."""
 
 import shutil
 import sys
@@ -52,13 +52,6 @@ def install(staging, build_host, target, triple, libgcc):
     )
     (compiler_bin / "clang.cfg").write_text(config)
     (compiler_bin / "clang++.cfg").write_text(config)
-
-    # The normal C and C++ entry points also support CMake and CUDA samples.
-    for name, executable in (("cc", "clang"), ("c++", "clang++")):
-        path = target / "usr/bin" / name
-        if not path.exists():
-            path.write_text(f'#!/bin/dash\nexec /usr/local/cuda/host/bin/{executable} "$@"\n')
-            path.chmod(0o755)
 
 
 if __name__ == "__main__":

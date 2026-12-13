@@ -8,7 +8,7 @@ AbstractButton {
     property bool selected: false
     property bool outline: false
     property string help: ""
-    property color ink: accent ? "white" : selected ? "#214caf" : "#353941"
+    property color ink: accent ? look.accentText : selected ? look.accent : look.fg
     property bool alignLeft: false
     property int iconSize: 17
     implicitWidth: row.implicitWidth + (text.length ? 22 : 14)
@@ -21,11 +21,11 @@ AbstractButton {
     ToolTip.delay: 600
     background: Rectangle {
         radius: 8
-        color: button.accent ? (button.down ? "#15339a" : button.hovered ? "#385bd2" : "#2b50c6")
-             : button.down ? "#19102240" : button.selected ? "#e1e8fa"
-             : button.hovered ? "#0e102240" : button.outline ? "#fbfcfe" : "transparent"
+        color: button.accent ? (button.down ? Qt.darker(look.accent,1.12) : button.hovered ? Qt.lighter(look.accent,1.08) : look.accent)
+             : button.down ? look.hover : button.selected ? look.tint
+             : button.hovered ? look.hover : button.outline ? look.field : "transparent"
         border.width: button.visualFocus || button.outline ? 1 : 0
-        border.color: button.visualFocus ? "#4778ee" : "#e1e4eb"
+        border.color: button.visualFocus ? look.accent : look.line
     }
     contentItem: Item {
         Row {
@@ -41,10 +41,11 @@ AbstractButton {
                 anchors.verticalCenter: parent.verticalCenter
             }
             Text {
+                font.family: look.family
                 visible: button.text !== ""
                 text: button.text
                 textFormat: Text.PlainText
-                font.pixelSize: 13
+                font.pixelSize: look.uiSize
                 font.weight: Font.Medium
                 color: button.ink
                 anchors.verticalCenter: parent.verticalCenter

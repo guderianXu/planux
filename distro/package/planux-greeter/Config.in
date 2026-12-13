@@ -4,5 +4,5 @@ config BR2_PACKAGE_PLANUX_GREETER
 	select BR2_PACKAGE_QT6SVG
 	select BR2_PACKAGE_WESTON_SHELL_KIOSK
 	help
-	  Start a private Wayland greeter for first-use password setup and
+	  Start a private Wayland greeter for first-use account setup and
 	  authenticated desktop startup.

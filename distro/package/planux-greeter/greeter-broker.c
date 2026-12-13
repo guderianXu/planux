@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "greeter-policy.h"
+#include "desktop-account.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -18,7 +19,8 @@
 #include <time.h>
 #include <unistd.h>
 
-static const char account[] = "planux";
+static char account[GREETER_NAME_MAX + 1];
+static uid_t desktop_uid;
 static const char greeter_user[] = "planux-greeter";
 static const char marker[] = "/etc/planux-lock-enabled";
 static const char runtime[] = "/run/planux-greeter-ui";
@@ -62,10 +64,43 @@ fail:
 
 static enum greeter_mode current_mode(void)
 {
+    const struct passwd *user = desktop_account();
+    if (!user || (desktop_uid && desktop_uid != user->pw_uid) ||
+        !greeter_name_valid(user->pw_name, strlen(user->pw_name)))
+        return GREETER_DISABLED;
+    desktop_uid = user->pw_uid;
+    strcpy(account, user->pw_name);
     struct stat info;
     int setup_blocked = lstat(marker, &info) == 0 || errno != ENOENT;
     const struct spwd *entry = getspnam(account);
     return greeter_mode(entry ? entry->sp_pwdp : NULL, setup_blocked);
+}
+
+/* Rename only the inactive desktop account. Keep the UID, primary group,
+ * home and supplementary memberships. A restart after the rename can still
+ * find this account and resume setup while the password is unset. */
+static enum greeter_result choose_name(const char *name)
+{
+    if (!strcmp(name, account))
+        return GREETER_ACCEPTED;
+    if (getpwnam(name))
+        return GREETER_NAME_TAKEN;
+    pid_t child = fork();
+    if (child < 0)
+        return GREETER_RENAME_FAILED;
+    if (child == 0) {
+        execl("/usr/sbin/usermod", "usermod", "-l", name, "--", account, (char *)NULL);
+        _exit(127);
+    }
+    int status;
+    pid_t result;
+    do {
+        result = waitpid(child, &status, 0);
+    } while (result < 0 && errno == EINTR);
+    if (result != child || !WIFEXITED(status) || WEXITSTATUS(status) ||
+        current_mode() != GREETER_SETUP || strcmp(name, account))
+        return GREETER_RENAME_FAILED;
+    return GREETER_ACCEPTED;
 }
 
 static int pam_check(char *password, enum greeter_mode mode)
@@ -95,37 +130,56 @@ static int enable_lock(void)
     return close(fd);
 }
 
+static enum greeter_result attempt(char *packet, size_t size, enum greeter_mode mode)
+{
+    // Setup sends name, NUL, password. Normal login accepts only a password.
+    char *password = packet;
+    if (mode == GREETER_SETUP) {
+        char *separator = memchr(packet, 0, size);
+        if (!separator || !greeter_name_valid(packet, separator - packet))
+            return GREETER_REJECTED;
+        password = separator + 1;
+    }
+    if (!greeter_secret_valid(password, size - (password - packet), mode) ||
+        current_mode() != mode)
+        return GREETER_REJECTED;
+    if (mode == GREETER_SETUP) {
+        enum greeter_result result = choose_name(packet);
+        if (result != GREETER_ACCEPTED)
+            return result;
+        if (!pam_check(password, GREETER_SETUP) || current_mode() != GREETER_LOGIN)
+            return GREETER_REJECTED;
+    }
+    return pam_check(password, GREETER_LOGIN) ? GREETER_ACCEPTED : GREETER_REJECTED;
+}
+
 static int serve(int fd, enum greeter_mode mode)
 {
     for (;;) {
-        char password[GREETER_SECRET_MAX + 1];
-        ssize_t size = recv(fd, password, GREETER_SECRET_MAX, MSG_TRUNC);
-        if (size <= 0) {
-            explicit_bzero(password, sizeof(password));
+        char packet[GREETER_NAME_MAX + 1 + GREETER_SECRET_MAX + 1];
+        ssize_t size = recv(fd, packet, sizeof(packet) - 1, MSG_TRUNC);
+        if (size <= 0 || (size_t)size >= sizeof(packet)) {
+            explicit_bzero(packet, sizeof(packet));
             return 1;
         }
 
-        int accepted = greeter_secret_valid(password, (size_t)size, mode) &&
-                       current_mode() == mode;
-        if (accepted) {
-            password[size] = '\0';
-            accepted = pam_check(password, mode) &&
-                       (mode != GREETER_SETUP || pam_check(password, GREETER_LOGIN));
-        }
-        explicit_bzero(password, sizeof(password));
-        if (accepted) {
+        packet[size] = '\0';
+        char response = attempt(packet, (size_t)size, mode);
+        explicit_bzero(packet, sizeof(packet));
+        if (response == GREETER_ACCEPTED) {
             if (enable_lock() < 0) {
                 perror("Planux: enable session lock");
                 return 1;
             }
-            char response = 1;
             // A closed authentication channel must not trigger the session.
             return send(fd, &response, sizeof(response), MSG_NOSIGNAL) == sizeof(response) ? 0 : 1;
         }
 
+        // A committed password must never be overwritten by a setup retry.
+        if (current_mode() != mode)
+            return 1;
         struct timespec delay = {.tv_sec = 1};
         nanosleep(&delay, NULL);
-        char response = 0;
         if (send(fd, &response, sizeof(response), MSG_NOSIGNAL) != sizeof(response))
             return 1;
     }
@@ -181,11 +235,10 @@ static void run_ui(int auth, int wayland, uid_t uid, gid_t gid, enum greeter_mod
     if (chdir(runtime) < 0 || setenv("XDG_RUNTIME_DIR", runtime, 1) < 0 ||
         setenv("HOME", runtime, 1) < 0 || setenv("WAYLAND_SOCKET", socket_number, 1) < 0 ||
         setenv("QT_QPA_PLATFORM", "wayland", 1) < 0 ||
-        setenv("QT_QUICK_BACKEND", "software", 1) < 0 ||
         unsetenv("QT_WAYLAND_SHELL_INTEGRATION") < 0)
         _exit(1);
-    execl("/usr/libexec/planux-greeter-ui", "planux-greeter-ui",
-          mode == GREETER_SETUP ? "--setup" : "--login", (char *)NULL);
+    execl("/usr/libexec/planux-qt-run", "planux-qt-run", "/usr/libexec/planux-greeter-ui",
+          mode == GREETER_SETUP ? "--setup" : "--login", account, (char *)NULL);
     _exit(1);
 }
 

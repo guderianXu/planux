@@ -11,6 +11,7 @@ PLANUX_GREETER_DEPENDENCIES = qt6base qt6declarative qt6wayland qt6svg linux-pam
 PLANUX_GREETER_CONF_OPTS = -DQT_HOST_PATH=$(HOST_DIR)
 
 define PLANUX_GREETER_TYPOGRAPHY
+	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/src/desktop-account.h $(@D)/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/window-style/planux_typography.h $(@D)/
 	$(PLANUX_WINDOW_STYLE) cpp > $(@D)/planuxwindowstyle.h
 endef

@@ -1,0 +1,130 @@
+Subject: [PATCH] Refresh Dock process state on exit after the last window closes
+
+--- a/linux-desktop/src/applications/application_model.h
++++ b/linux-desktop/src/applications/application_model.h
+@@ -25,6 +25,7 @@
+ #include "dock_icon_cache.h"
+ #include "../finder/async_path_metadata.h"
+ 
++class QSocketNotifier;
+ class WindowModel;
+ 
+ class ApplicationModel final : public QAbstractListModel {
+@@ -275,7 +276,8 @@
+     bool dispatchFileOpen(const QString &desktopId, const QList<QUrl> &urls, bool strictChooser = false, const QString &requestToken = {});
+     void refreshApplicationLifecycles();
+     void applyApplicationLifecycles();
+-    void requestProcessSample();
++    void requestProcessSample(bool force = false);
++    void syncExitWatches(const QSet<qint64> &pids);
+     void associateObservedWindowProcesses();
+     std::optional<bool> sampledProcessMatches(qint64 pid, qulonglong ticks, const QString &executable) const;
+     void noteQuitRequest(const QString &id);
+@@ -346,6 +348,8 @@
+     ProcessSamples m_processSamples;
+     QSet<qint64> m_processRequestedPids;
+     QElapsedTimer m_processSampleClock;
++    bool m_processRefreshPending = false;
++    QHash<qint64, QSocketNotifier *> m_exitWatches;
+     QVector<ProcessIdentity> applicationProcesses(const QString &id) const;
+     bool canTerminateProcess(const QString &id, const ProcessIdentity &identity) const;
+     QHash<QString, QVector<ProcessIdentity>> m_observedProcesses;
+--- a/linux-desktop/src/applications/application_model.cpp
++++ b/linux-desktop/src/applications/application_model.cpp
+@@ -12,6 +12,7 @@
+ #include <QDesktopServices>
+ #include <QFile>
+ #include <QSettings>
++#include <QSocketNotifier>
+ #include <QStandardPaths>
+ #include <QFileInfo>
+ #include <QProcess>
+@@ -1194,8 +1195,44 @@
+     return !executable.isEmpty() && observation->executable == executable;
+ }
+ 
+-void ApplicationModel::requestProcessSample()
++// Only windowless applications need an exit wakeup. A pidfd is a hint to
++// refresh the existing asynchronous identity check, never proof of identity.
++void ApplicationModel::syncExitWatches(const QSet<qint64> &pids)
++{
++    for (auto it = m_exitWatches.begin(); it != m_exitWatches.end();) {
++        if (pids.contains(it.key())) { ++it; continue; }
++        delete it.value();
++        it = m_exitWatches.erase(it);
++    }
++    bool resample = false;
++    for (const auto pid : pids) {
++        if (m_exitWatches.contains(pid)) continue;
++        // Remember failed opens until the PID leaves the set, so an unavailable
++        // pidfd cannot cause an endless sample/retry cycle.
++        m_exitWatches.insert(pid, nullptr);
++#ifdef SYS_pidfd_open
++        const int fd = int(syscall(SYS_pidfd_open, pid, 0));
++        if (fd >= 0) {
++            auto *watch = new QSocketNotifier(fd, QSocketNotifier::Read, this);
++            m_exitWatches[pid] = watch;
++            connect(watch, &QObject::destroyed, [fd] { ::close(fd); });
++            connect(watch, &QSocketNotifier::activated, this, [this, watch] {
++                watch->setEnabled(false);
++                requestProcessSample(true);
++            });
++            continue;
++        }
++#endif
++        // The task may already be gone by the time its last window disappears.
++        resample = true;
++    }
++    if (resample) requestProcessSample(true);
++}
++
++void ApplicationModel::requestProcessSample(bool force)
+ {
++    // Keep one wakeup if the worker was already reading an older snapshot.
++    m_processRefreshPending |= force;
+     // Snapshot only PID interest, never widgets/model references. A slow scan
+     // still publishes: window geometry/focus updates must not supersede it.
+     if (m_processTask.busy()) return;
+@@ -1212,9 +1249,15 @@
+     for (const auto &entry : m_entries) add(entry.launchPid);
+     for (const auto &known : m_observedProcesses)
+         for (const auto &process : known) add(process.pid);
+-    if (pids.isEmpty()) { m_processSamples.clear(); m_processRequestedPids.clear(); return; }
+-    if (pids == m_processRequestedPids && m_processSampleClock.isValid()
++    if (pids.isEmpty()) {
++        m_processSamples.clear();
++        m_processRequestedPids.clear();
++        m_processRefreshPending = false;
++        return;
++    }
++    if (!m_processRefreshPending && pids == m_processRequestedPids && m_processSampleClock.isValid()
+             && m_processSampleClock.elapsed() < 250) return;
++    m_processRefreshPending = false;
+     m_processRequestedPids = pids;
+     m_processTask.request([pids, reader = m_processReader] {
+         if (reader) return reader(pids);
+@@ -1286,6 +1329,7 @@
+         if (changedRows.isEmpty() || changedRows.last() != row) changedRows.append(row);
+         notifyApplicationStateChanged();
+     };
++    QSet<qint64> windowlessPids;
+     bool needsPolling = false;
+     const auto now = QDateTime::currentDateTime();
+     for (int i = 0; i < m_entries.size(); ++i) {
+@@ -1303,6 +1347,8 @@
+         auto &known = m_observedProcesses[entry.desktopId];
+         for (const auto &identity : processes) {
+             const auto matches = sampledProcessMatches(identity.pid, identity.startTicks, identity.executable);
++            if (windows.isEmpty() && matches.value_or(true) && windowlessPids.size() < 128)
++                windowlessPids.insert(identity.pid);
+             alive = alive || matches.value_or(false);
+             unknown = unknown || !matches.has_value();
+         }
+@@ -1355,6 +1401,7 @@
+             setState(i, QStringLiteral("available"));
+         }
+     }
++    syncExitWatches(windowlessPids);
+     if (needsPolling) {
+         if (!m_lifecycleTimer.isActive()) m_lifecycleTimer.start();
+     } else m_lifecycleTimer.stop();

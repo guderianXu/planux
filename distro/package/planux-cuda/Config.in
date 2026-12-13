@@ -5,4 +5,5 @@ config BR2_PACKAGE_PLANUX_CUDA
 	depends on BR2_PACKAGE_CLANG && BR2_PACKAGE_BINUTILS_TARGET
 	help
 	  Install the NVIDIA CUDA runtime, development tools and cuBLAS,
-	  with a native C++ compiler for nvcc.
+	  using the desktop's default G++ for nvcc. Clang remains available
+	  for projects that select it explicitly.

@@ -3,6 +3,8 @@
 
 #include <QPainter>
 #include <cstring>
+#include <pwd.h>
+#include <unistd.h>
 
 // Paint into a QPA-owned dumb buffer. The desktop scene, shell and GPU
 // clients cannot supply either the lock image or the presentation receipt.
@@ -77,7 +79,10 @@ bool DrmOutput::paintLocalLock(int dots, const QString &message, bool verify)
         title.setPixelSize(28);
         title.setBold(true);
         painter.setFont(title);
-        painter.drawText(QRect(-180, -86, 360, 52), Qt::AlignCenter, QStringLiteral("planux"));
+        const auto *account = getpwuid(getuid());
+        const auto name = account ? QString::fromLocal8Bit(account->pw_name) : QString();
+        painter.drawText(QRect(-width / 2, -86, width, 52), Qt::AlignCenter,
+                         painter.fontMetrics().elidedText(name, Qt::ElideRight, width));
     }
     painter.fillRect(QRect(-width / 2 - 2, -16, width + 4, 115), background);
     painter.setPen(QColor(111, 131, 163));

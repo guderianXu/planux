@@ -4,9 +4,10 @@ import QtQuick.Controls
 Item {
     id: map
     property var rows: []
-    property bool byType: true
+    property int focusId: -2
+    property var tint
     signal enter(var entry)
-    signal reveal(string path)
+    signal context(var entry)
     readonly property var colors: ["#365ebc","#7160cb","#118781","#bf6041","#9e508e","#4974cf","#437492"]
     // Split sorted weights along the long axis, preserving proportional area.
     function layout() {
@@ -42,11 +43,11 @@ Item {
             width:Math.max(0,modelData.w-3); height:Math.max(0,modelData.h-3)
             radius:Math.min(9,width/5,height/5)
             clip:true
-            color:map.colors[map.byType && !entry.dir ? Math.max(0,["文档","应用","媒体","系统","其他"].indexOf(entry.type)) : index%7]
-            border.width:hover.hovered?2:0; border.color:"#c9deff"
+            color:map.tint(entry,index)
+            border.width:hover.hovered || map.focusId===entry.id?2:0; border.color:"#c9deff"
             HoverHandler { id:hover; cursorShape:Qt.PointingHandCursor }
             ToolTip.visible:hover.hovered
-            ToolTip.text:entry.path+" · "+entry.size+" · 本页 "+modelData.pct+"%"
+            ToolTip.text:entry.path+" · "+entry.size+" · 目录 "+modelData.pct+"%"
             Column {
                 anchors.centerIn:parent
                 width:Math.max(0,parent.width-14)
@@ -55,7 +56,7 @@ Item {
                 Text { width:parent.width; text:entry.size; color:"#e8edff"; horizontalAlignment:Text.AlignHCenter; font.pixelSize:12 }
             }
             TapHandler { acceptedButtons:Qt.LeftButton; onTapped:map.enter(entry) }
-            TapHandler { acceptedButtons:Qt.RightButton; onTapped:map.reveal(entry.path) }
+            TapHandler { acceptedButtons:Qt.RightButton; onTapped:map.context(entry) }
         }
     }
 }

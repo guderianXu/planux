@@ -1,19 +1,20 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Dialogs
 
 FocusScope {
     id: prefs
     required property var session
     property string page: "account"
     property string authStep: ""
+    property string pasteError: ""
     readonly property int rail: width < 820 ? 174 : 216
     readonly property bool canLogin: session.online && !session.busy && !session.loginPending
     readonly property var sections: [
         {id:"account", label:"账户与登录", icon:"person", detail:"管理本机 Codex 登录。桌面端与命令行共用此账户。"},
         {id:"providers", label:"模型服务", icon:"layers", detail:"将官方、第三方和本地模型添加到对话中的模型选择器。"},
         {id:"web", label:"网页访问", icon:"globe", detail:"在浏览器里独立使用 Codex。关闭桌面窗口后，网页仍可继续工作。"},
-        {id:"desktop", label:"桌面控制", icon:"monitor", detail:"让 Codex 在独立的 Plaos 工作区中操作临时 Firefox 和便笺。"}
+        {id:"desktop", label:"桌面控制", icon:"monitor", detail:"让 Codex 在独立的 Plaos 工作区中操作临时 Firefox 和便笺。"},
+        {id:"appearance", label:"外观", icon:"appearance", detail:"选择应用的颜色和字体。更改会立即生效并自动保存。"}
     ]
     readonly property var section: sections.find(s => s.id === page)
     visible: false
@@ -36,29 +37,35 @@ FocusScope {
         clearAuth()
         dismissed()
     }
-    function clearAuth() { authStep = ""; keyInput.clear() }
+    function clearAuth() {
+        if (authStep === "paste") bridge.discardAuth()
+        authStep = pasteError = ""
+        keyInput.clear()
+    }
+    function pasteLogin() {
+        if (authStep === "paste" && canLogin) pasteError = bridge.pasteAuth()
+    }
     onPageChanged: {
         clearAuth()
         if (page !== "providers") providers.reset()
     }
     Shortcut { sequence: "Escape"; enabled: prefs.visible && !prefs.session.approvals.length; onActivated: prefs.goBack() }
-    FileDialog {
-        id: authPicker
-        title: "选择自己的 Codex 登录文件"
-        nameFilters: ["Codex 登录文件 (*.json)"]
-        onAccepted: { prefs.authStep = "import"; prefs.scrollToTop() }
+    Shortcut {
+        sequence: "Ctrl+V"
+        enabled: prefs.visible && prefs.authStep === "paste" && prefs.canLogin
+        onActivated: prefs.pasteLogin()
     }
     Rectangle {
         width: prefs.rail; height: parent.height
-        radius: parent.parent.radius; color: "#f4f6fa"
+        radius: parent.parent.radius; color: look.sidebar
         Rectangle { width: 16; height: parent.height; anchors.right: parent.right; color: parent.color }
-        Rectangle { width: 1; height: parent.height; anchors.right: parent.right; color: "#e4e8ef" }
+        Rectangle { width: 1; height: parent.height; anchors.right: parent.right; color: look.line }
         Tool {
             x: 12; y: 54; glyph: "back"; text: "返回对话"; help: "Esc"
             onClicked: { providers.reset(); prefs.clearAuth(); prefs.goBack() }
         }
-        Text { anchors.right: parent.right; anchors.rightMargin: 22; y: 62; text: "Esc"; color: "#7c879a"; font.pixelSize: 12 }
-        Text { x: 23; y: 112; text: "设置"; color: "#1e2739"; font.pixelSize: 21; font.weight: Font.DemiBold }
+        Text { font.family: look.family; anchors.right: parent.right; anchors.rightMargin: 22; y: 62; text: "Esc"; color: look.muted; font.pixelSize: 12 }
+        Text { font.family: look.family; x: 23; y: 112; text: "设置"; color: look.fg; font.pixelSize: 21; font.weight: Font.DemiBold }
         Column {
             x: 12; y: 157; width: parent.width-24; spacing: 5
             Repeater {
@@ -83,9 +90,9 @@ FocusScope {
             Image { width: 34; height: width; source: "planux-codex.svg"; sourceSize.width: 96; sourceSize.height: 96 }
             Column {
                 spacing: 2
-                Text { text: "Planux Codex"; font.pixelSize: 13; font.weight: Font.DemiBold; color: "#293347" }
-                Text { text: prefs.session.online ? "CLI 已连接" : prefs.session.connecting ? "连接中…" : "CLI 未连接"
-                       font.pixelSize: 12; color: "#68748a" }
+                Text { font.family: look.family; text: "Planux Codex"; font.pixelSize: 13; font.weight: Font.DemiBold; color: look.fg }
+                Text { font.family: look.family; text: prefs.session.online ? "CLI 已连接" : prefs.session.connecting ? "连接中…" : "CLI 未连接"
+                       font.pixelSize: 12; color: look.muted }
             }
         }
     }
@@ -102,7 +109,7 @@ FocusScope {
             x: (view.availableWidth-width)/2; y: prefs.height < 580 ? 4 : 19; spacing: 22
             Column {
                 width: parent.width; spacing: 7
-                Text { text: prefs.section.label; font.pixelSize: 25; font.weight: Font.DemiBold; color: "#182034" }
+                Text { font.family: look.family; text: prefs.section.label; font.pixelSize: 25; font.weight: Font.DemiBold; color: look.fg }
                 Hint { text: prefs.section.detail }
             }
             Hint {
@@ -112,13 +119,13 @@ FocusScope {
             Column {
                 width: parent.width; spacing: 22; visible: prefs.page === "account"
                 SettingGroup {
-                    color: "#f4f7ff"; border.color: "#dce6ff"
+                    color: look.subtle; border.color: look.line
                     SettingRow {
                         glyph: "person"; interactive: false; height: 83
                         text: prefs.session.needsLogin ? "尚未登录" : prefs.session.account || "Codex"
                         detail: prefs.session.needsLogin ? "选择下方的一种方式登录" : "当前账户"
                         value: !prefs.session.online ? "未连接" : prefs.session.needsLogin ? "待登录" : "当前使用"
-                        badge: true; valueColor: prefs.session.online && !prefs.session.needsLogin ? "#137451" : "#69738b"
+                        badge: true; valueColor: prefs.session.online && !prefs.session.needsLogin ? look.success : look.muted
                     }
                 }
                 Column {
@@ -127,13 +134,17 @@ FocusScope {
                     Hint { heading: true; text: "登录方式" }
                     SettingGroup {
                         enabled: prefs.canLogin
-                        SettingRow { glyph: "chat"; tint: "#128364"; text: "ChatGPT"
+                        SettingRow { glyph: "chat"; tint: look.success; text: "ChatGPT"
                             detail: "在浏览器中输入设备码，完成授权"
                             onClicked: prefs.session.login() }
-                        SettingRow { glyph: "file"; text: "导入 auth.json"; divider: true
-                            detail: "选择这台设备上的 Codex 登录文件"
-                            onClicked: authPicker.open() }
-                        SettingRow { glyph: "key"; tint: "#8553c9"; text: "OpenAI API Key"; divider: true
+                        SettingRow { glyph: "copy"; text: "粘贴 auth.json"; divider: true
+                            detail: "使用完整的 JSON 文本登录"
+                            onClicked: {
+                                prefs.authStep = "paste"
+                                prefs.scrollToTop()
+                                pasteBox.forceActiveFocus()
+                            } }
+                        SettingRow { glyph: "key"; tint: look.violet; text: "OpenAI API Key"; divider: true
                             detail: prefs.session.needsLogin ? "使用个人 API 密钥登录" : "保留当前登录，单独添加 OpenAI 服务"
                             onClicked: {
                                 if (prefs.session.needsLogin) {
@@ -156,18 +167,51 @@ FocusScope {
                         id: keyInput; visible: prefs.authStep === "key"; limit: 4096
                         label: "OpenAI API Key"; secretMode: TextInput.Password; placeholder: "输入你的 API Key"
                     }
-                    Hint {
-                        visible: prefs.authStep === "import"
-                        text: "将用所选文件替换本机 Codex 的登录信息，并重新连接服务。请确认文件属于你本人。\n" + bridge.localPath(authPicker.selectedFile)
+                    Column {
+                        width: parent.width; spacing: 10
+                        visible: prefs.authStep === "paste"
+                        Hint { heading: true; text: "粘贴 auth.json" }
+                        AbstractButton {
+                            id: pasteBox
+                            width: parent.width; height: 66
+                            enabled: prefs.canLogin; hoverEnabled: true
+                            Accessible.name: bridge.authReady ? "重新粘贴 auth.json" : "粘贴 auth.json 内容"
+                            onClicked: prefs.pasteLogin()
+                            background: Rectangle {
+                                radius: 10
+                                color: pasteBox.hovered ? look.tint : look.field
+                                border.color: pasteBox.activeFocus ? look.accent : look.line
+                            }
+                            contentItem: Row {
+                                leftPadding: 12; spacing: 10
+                                Icon {
+                                    name: bridge.authReady ? "check" : "copy"
+                                    ink: bridge.authReady ? look.success : look.accent
+                                    anchors.verticalCenter: parent.verticalCenter
+                                }
+                                Text {
+                                    font.family: look.family
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: bridge.authReady ? "内容已隐藏，点击可重新粘贴" : "点击此处或按 Ctrl+V 粘贴完整的 JSON 文本"
+                                    font.pixelSize: 13; color: look.fg
+                                }
+                            }
+                        }
+                        Hint { visible: !!prefs.pasteError; warning: true; text: prefs.pasteError }
+                        Hint { text: "请只使用自己的登录信息。确认后会替换本机 Codex 的登录信息，桌面端和命令行共用此账户。" }
                     }
                     Row {
                         spacing: 8
-                        Tool { accent: true; text: prefs.authStep === "key" ? "登录" : "确认导入"
-                               enabled: prefs.canLogin && (prefs.authStep === "import" || !!keyInput.text.trim())
+                        Tool { accent: true; text: prefs.authStep === "key" ? "登录" : "确认登录"
+                               enabled: prefs.canLogin && (prefs.authStep === "paste" ? bridge.authReady : !!keyInput.text.trim())
                                onClicked: {
-                                   if (prefs.authStep === "import") prefs.session.importFile(authPicker.selectedFile)
-                                   else prefs.session.loginKey(keyInput.text)
-                                   prefs.clearAuth()
+                                   if (prefs.authStep === "paste") {
+                                       prefs.session.loginWithPaste()
+                                       prefs.authStep = ""
+                                   } else {
+                                       prefs.session.loginKey(keyInput.text)
+                                       prefs.clearAuth()
+                                   }
                                } }
                         Tool { text: "取消"; onClicked: prefs.clearAuth() }
                     }
@@ -175,12 +219,39 @@ FocusScope {
                 SettingGroup {
                     visible: prefs.session.loginPending
                     inset: 18; spacing: 12
-                    Hint { text: prefs.session.deviceCode ? "在浏览器打开 " + prefs.session.verificationUrl + "，输入以下设备码。" : "正在连接 Codex…" }
+                    TextEdit {
+                        font.family: look.family
+                        width: parent.width
+                        readOnly: true
+                        selectByMouse: true
+                        activeFocusOnTab: true
+                        textFormat: TextEdit.PlainText
+                        wrapMode: TextEdit.Wrap
+                        font.pixelSize: 13
+                        color: look.muted
+                        selectionColor: look.tint
+                        selectedTextColor: look.fg
+                        text: prefs.session.deviceCode
+                              ? "在浏览器打开 " + prefs.session.verificationUrl + "，输入以下设备码。"
+                              : "正在连接 Codex…"
+                    }
                     Tool { visible: !!prefs.session.deviceCode; glyph: "copy"; outline: true
                            text: prefs.session.deviceCode; onClicked: bridge.copy(text); help: "复制设备码" }
                     Row {
                         spacing: 8; visible: !!prefs.session.loginId
                         Tool { text: "打开浏览器"; accent: true; onClicked: bridge.loginPage(prefs.session.verificationUrl) }
+                        Tool {
+                            visible: !!prefs.session.verificationUrl
+                            glyph: copied.running ? "check" : "copy"
+                            text: copied.running ? "已复制" : "复制网址"
+                            width: 104
+                            onClicked: {
+                                bridge.copy(prefs.session.verificationUrl)
+                                copied.restart()
+                            }
+                            onVisibleChanged: if (!visible) copied.stop()
+                            Timer { id: copied; interval: 1600 }
+                        }
                         Tool { text: "取消登录"; onClicked: prefs.session.cancelLogin() }
                     }
                 }
@@ -190,6 +261,12 @@ FocusScope {
                 id: providers; width: parent.width; visible: prefs.page === "providers"
                 session: prefs.session; onPageReset: prefs.scrollToTop()
             }
+            Loader {
+                width: parent.width
+                active: prefs.page === "appearance"
+                visible: active
+                sourceComponent: AppearancePanel {}
+            }
             WebPanel { visible: prefs.page === "web"; width: parent.width }
             Column {
                 visible: prefs.page === "desktop"; width: parent.width; spacing: 17
@@ -198,10 +275,10 @@ FocusScope {
                         glyph: "monitor"; text: "Plaos 桌面控制"; interactive: false
                         detail: !bridge.hasDesktop ? "未检测到 Wayland 或本地服务" : prefs.session.desktop ? "允许操作独立工作区" : "已禁止访问工作区"
                         value: prefs.session.desktopStatus; badge: true
-                        valueColor: prefs.session.desktopStatus === "已连接" ? "#15805b" : "#69738b"
+                        valueColor: prefs.session.desktopStatus === "已连接" ? look.success : look.muted
                     }
                     SettingRow {
-                        visible: prefs.session.desktop; divider: true; interactive: false; glyph: "layers"; tint: "#8352c8"
+                        visible: prefs.session.desktop; divider: true; interactive: false; glyph: "layers"; tint: look.violet
                         text: "桌面操作技能"; detail: "$" + prefs.session.skillName
                         value: prefs.session.skillStatus
                     }
@@ -228,8 +305,8 @@ FocusScope {
                         model: prefs.session.tools
                         delegate: Rectangle {
                             required property string modelData
-                            width: toolName.width + 20; height: 28; radius: 7; color: "#f0f3f9"
-                            Text { id: toolName; text: modelData; anchors.centerIn: parent; font.pixelSize: 12; color: "#41516e" }
+                            width: toolName.width + 20; height: 28; radius: 7; color: look.sidebar
+                            Text { font.family: look.family; id: toolName; text: modelData; anchors.centerIn: parent; font.pixelSize: 12; color: look.fg }
                         }
                     }
                 }

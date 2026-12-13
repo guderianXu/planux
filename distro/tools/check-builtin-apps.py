@@ -35,9 +35,26 @@ def main():
     }
     excluded = []
     if not args.codex_only:
+        for name in ("cmake", "ctest", "cpack"):
+            expected_links[f"/usr/bin/{name}"] = f"/opt/planux-dev/bin/{name}"
+            required[f"/opt/planux-dev/bin/{name}"] = True
+        for name in ("moc", "rcc", "uic", "qmlcachegen", "qmlimportscanner", "qmltyperegistrar", "qtwaylandscanner"):
+            expected_links[f"/usr/bin/{name}"] = f"/usr/lib/qt6/libexec/{name}"
+            required[f"/usr/lib/qt6/libexec/{name}"] = True
+        expected_links["/usr/bin/pkg-config"] = "pkgconf"
+        for name in ("ninja", "make", "patch", "pkgconf", "qsb", "qt-cmake"):
+            required[f"/usr/bin/{name}"] = True
+        for module in ("Core", "Widgets", "Test", "Quick", "WaylandCompositor", "ShaderTools"):
+            required[f"/usr/include/Qt{module}/Qt{module}"] = False
+            required[f"/usr/lib/cmake/Qt6{module}/Qt6{module}Config.cmake"] = False
+        required["/usr/lib/cmake/Qt6CoreTools/Qt6CoreToolsConfig.cmake"] = False
+        required["/usr/lib/pkgconfig/Qt6Core.pc"] = False
+        required["/opt/planux-dev/share/cmake-4.4/Modules/CMake.cmake"] = False
         required.update({
             "/usr/bin/desktop-preview": True,
             "/usr/bin/planux-codex": True,
+            "/usr/libexec/planux-codex": True,
+            "/usr/libexec/planux-qt-run": True,
             "/usr/share/applications/planux-codex.desktop": False,
             "/usr/share/icons/hicolor/scalable/apps/planux-codex.svg": False,
             "/etc/fonts/conf.d/56-planux-ui.conf": False,
@@ -72,6 +89,7 @@ def main():
             "/usr/libexec/planux-greeter": True,
             "/usr/libexec/planux-greeter-broker": True,
             "/usr/libexec/planux-greeter-ui": True,
+            "/usr/sbin/usermod": True,
             "/usr/libexec/planux-start-session": True,
             "/usr/bin/macos-desktop-ime-engine": True,
             "/usr/lib/qt6/plugins/platforminputcontexts/libmacoslinux-wayland.so": False,
@@ -118,9 +136,20 @@ def main():
             "/usr/share/egl/egl_external_platform.d/15_nvidia_gbm.json": False,
             "/usr/share/egl/egl_external_platform.d/10_nvidia_wayland.json": False,
             "/usr/share/vulkan/icd.d/nvidia_icd.json": False,
-            "/usr/bin/cc": True,
-            "/usr/bin/c++": True,
+            "/usr/bin/gcc": True,
+            "/usr/bin/g++": True,
+            "/usr/bin/cpp": True,
+            "/usr/bin/as": True,
             "/usr/bin/ld": True,
+            "/opt/planux-gcc/bin/gcc": True,
+            "/opt/planux-gcc/bin/g++": True,
+            "/opt/planux-gcc/libexec/gcc/x86_64-buildroot-linux-gnu/15.3.0/cc1": True,
+            "/opt/planux-gcc/libexec/gcc/x86_64-buildroot-linux-gnu/15.3.0/cc1plus": True,
+            "/opt/planux-gcc/lib/gcc/x86_64-buildroot-linux-gnu/15.3.0/libgcc.a": False,
+            "/opt/planux-gcc/x86_64-buildroot-linux-gnu/include/c++/15.3.0/vector": False,
+            "/usr/lib/crt1.o": False,
+            "/usr/lib/libc_nonshared.a": False,
+            "/usr/lib/libc.so": False,
             "/etc/profile.d/cuda.sh": False,
             "/usr/local/cuda/bin/nvcc": True,
             "/usr/local/cuda/bin/nvcc.bin": True,
@@ -130,6 +159,8 @@ def main():
             "/usr/local/cuda/host/bin/clang++.cfg": False,
             "/usr/local/cuda/include/cuda_runtime.h": False,
         })
+        expected_links["/usr/bin/cc"] = "gcc"
+        expected_links["/usr/bin/c++"] = "g++"
         expected_links["/usr/bin/nvcc"] = "../local/cuda/bin/nvcc"
         expected_links["/bin/sh"] = "dash"
         expected_links["/usr/lib/libnvidia-ml.so.1"] = f"libnvidia-ml.so.{version}"
@@ -173,7 +204,8 @@ def main():
         elf_paths.extend(path for path, executable in required.items()
                          if executable and path.startswith("/usr/lib/planux-codex/"))
         if not args.codex_only:
-            elf_paths.extend(["/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/bin/planux-codex"])
+            elf_paths.extend(["/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/libexec/planux-codex"])
+            elf_paths.extend(["/opt/planux-gcc/bin/gcc", "/opt/planux-gcc/bin/g++"])
             elf_paths.extend(["/usr/lib/firefox/firefox", "/usr/bin/clash-verge", "/usr/bin/jq"])
         for path in elf_paths:
             binary = Path(directory) / Path(path).name

@@ -55,7 +55,7 @@ def install(payload, target, version):
     nvcc.rename(nvcc.with_name("nvcc.bin"))
     nvcc.write_text(
         "#!/bin/dash\n"
-        'export NVCC_CCBIN="${NVCC_CCBIN:-/usr/local/cuda/host/bin/clang++}"\n'
+        'export NVCC_CCBIN="${NVCC_CCBIN:-/usr/bin/g++}"\n'
         'exec /usr/local/cuda/bin/nvcc.bin "$@"\n'
     )
     nvcc.chmod(0o755)

@@ -15,3 +15,12 @@ ln -sfnT ../run "${target_dir}/var/run"
 sed -i '/^root:/s|:/root:|:/data:|' "${target_dir}/etc/passwd"
 test ! -e "${target_dir}/bin/busybox"
 test ! -e "${target_dir}/bin/bash"
+
+# Buildroot removes headers and CMake packages during target-finalize.
+if [ -n "${BR2_CONFIG:-}" ] && grep -qx 'BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW=y' "$BR2_CONFIG"; then
+    /usr/bin/python3 "$(dirname "$0")/../../tools/install-desktop-development.py" \
+        "$target_dir" "$STAGING_DIR" "$HOST_DIR"
+    /usr/bin/python3 "$(dirname "$0")/../../tools/install-gcc.py" \
+        "$target_dir" "$STAGING_DIR" "$HOST_DIR"
+    /bin/sh "$(dirname "$0")/../../tests/command-tools.sh" --check-root "$target_dir"
+fi

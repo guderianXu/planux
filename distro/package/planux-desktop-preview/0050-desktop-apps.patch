@@ -5,16 +5,18 @@ diff --git a/linux-desktop/CMakeLists.txt b/linux-desktop/CMakeLists.txt
      src/applications/kwin_wayland_backend.cpp
      src/applications/kwin_wayland_backend.h
      src/finder/finder_tabs.cpp src/finder/finder_tabs.h
-+    src/planux_apps.cpp src/planux_apps.h src/file_job.cpp src/file_tasks.h
++    src/planux_apps.cpp src/planux_apps.h src/file_job.cpp src/file_tasks.h src/image_session.cpp src/image_session.h src/image_decode.cpp src/image_decode.h src/gis_raster.cpp src/gis_raster.h
      src/finder/desktop_workspace.cpp
      src/finder/finder_model.cpp
      src/finder/finder_model.h
-@@ -277,7 +278,7 @@ set_source_files_properties(qml/MacosDesktop/SettingsLayout.qml
+@@ -277,7 +278,9 @@ set_source_files_properties(qml/MacosDesktop/SettingsLayout.qml
      PROPERTIES QT_QML_SINGLETON_TYPE TRUE
  )
  
 -target_link_libraries(macos-desktop-shell PRIVATE macos-window-controlsplugin)
-+target_link_libraries(macos-desktop-shell PRIVATE macos-window-controlsplugin archive z)
++find_path(GDAL_INCLUDE_DIR gdal.h PATH_SUFFIXES gdal REQUIRED)
++target_include_directories(macos-desktop-shell PRIVATE ${GDAL_INCLUDE_DIR})
++target_link_libraries(macos-desktop-shell PRIVATE macos-window-controlsplugin archive z png exif webpdemux webp gdal)
  add_dependencies(macos-desktop-shell macos-desktop-diagnostics)
  
  set_source_files_properties(qml/MacosDesktop/BatteryHistory.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
@@ -466,7 +468,7 @@ index 396b820..4c13946 100644
          onBuiltinCloseRequested: function(application) {
              if (application === "访达") finder.requestClose()
 -            else if (application === "文本编辑") primaryFinder.requestCloseEditors()
-+            else if (application === "图片查看器") viewer.closeFixture()
++            else if (application === "图片查看器") viewer.requestClose()
 +            else if (application === "文本编辑") documents.requestCloseEditors()
              else if (application === "终端") root.quitTerminalWindows()
              else if (application === "活动监视器") activityMonitor.closeMonitor()
@@ -650,7 +652,7 @@ diff --git a/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml b/linux-desk
 index 537efbe..3c4e2d9 100644
 --- a/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml
 +++ b/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml
-@@ -35,20 +35,33 @@ QtObject {
+@@ -35,20 +35,37 @@ QtObject {
  
      function actions(title, finder, owner, editor) {
          const textDocument = !!owner && owner.fixtureKind === "text-editor"
@@ -666,12 +668,16 @@ index 537efbe..3c4e2d9 100644
 +        if (viewer && title === "app") return [
 +            item("about", "关于图片查看器"), item("hide", "隐藏图片查看器", open), item("close", "退出图片查看器", open)]
 +        if (viewer && title === "文件") return [
-+            item("openImage", "打开…", open, "Ctrl+O"), item("prevImage", "上一张", owner.siblings.length > 1, "←"),
-+            item("nextImage", "下一张", owner.siblings.length > 1, "→"), item("close", "关闭", open, "Ctrl+W")]
++            item("openImage", "打开…", open, "Ctrl+O"), item("prevImage", "上一张", owner.siblings.length > 1 || owner.page > 1, "←"),
++            item("nextImage", "下一张", owner.siblings.length > 1 || owner.page < owner.session.pages, "→"),
++            item("savePicture", "保存修改…", owner.dirty, "Ctrl+S"), item("exportPicture", "另存为…", owner.ready, "Ctrl+Alt+S"),
++            item("copyPicture", "复制图片", owner.ready, "Ctrl+C"), item("pastePicture", "从剪贴板打开", open, "Ctrl+V"),
++            item("readText", "识别文字…", owner.ready), item("close", "关闭", open, "Ctrl+W")]
 +        if (viewer && title === "显示") return [
++            item("pictureInfo", "文件信息", owner.ready, "Ctrl+I"), item("play", "播放或暂停", owner.ready, "Space"),
 +            item("larger", "放大", owner.ready), item("smaller", "缩小", owner.ready),
-+            item("actual", "原始大小", owner.ready), item("fit", "适应窗口", owner.ready, "Ctrl+0"),
-+            item("rotate", "向右旋转", owner.ready, "R"), item("fullscreen", "进入或退出全屏幕", open)]
++            item("actual", "原始大小", owner.ready, "Ctrl+1"), item("fit", "适应窗口", owner.ready, "Ctrl+0"),
++            item("rotate", "向右旋转", owner.ready && !owner.raster && !owner.session.animated, "R"), item("fullscreen", "进入或退出全屏幕", open)]
          if (textDocument && title === "app") return [
              item("about", "关于文本编辑"), item("editorSettings", "设置…", open, "Ctrl+,"), divider(), item("hide", "隐藏文本编辑", open),
              divider(), item("close", "退出文本编辑", open)]
@@ -686,7 +692,7 @@ index 537efbe..3c4e2d9 100644
          if (textDocument && title === "显示") return [
              item("toggleLineNumbers", "显示行号", open, "", textEditorPreferences.showLineNumbers),
              item("toggleWordWrap", "自动换行", open, "", textEditorPreferences.wordWrap),
-@@ -119,7 +132,8 @@ QtObject {
+@@ -119,7 +136,8 @@ QtObject {
              item("quickLook", "快速查看", selected && (model.informationForPath(model.selectedPath).text || model.informationForPath(model.selectedPath).image)), divider(), item("trash", "移到废纸篓", selected && !model.canRestore(model.selectedPath)),
              item("restoreTrash", "放回原处", selected && model.selectionCount === 1
                  && !model.operationBusy && model.canRestore(model.selectedPath)),
@@ -696,7 +702,7 @@ index 537efbe..3c4e2d9 100644
          ]
          if (title === "编辑") return [
              item("undoTrash", "撤销移到废纸篓", !!model && model.canUndoTrash === true),
-@@ -144,6 +158,7 @@ QtObject {
+@@ -144,6 +162,7 @@ QtObject {
              divider(), item("fullscreen", "进入或退出全屏幕", open)
          ]
          if (title === "前往") return [
@@ -704,7 +710,7 @@ index 537efbe..3c4e2d9 100644
              item("back", "返回", open && !!model && model.canGoBack),
              item("forward", "前进", open && !!model && model.canGoForward),
              item("up", "上层文件夹", open && !!model && model.canGoUp),
-@@ -152,7 +168,7 @@ QtObject {
+@@ -152,7 +172,7 @@ QtObject {
              item("desktop", "桌面", !!model && model.desktopPath !== ""),
              item("downloads", "下载", !!model && model.downloadsPath !== ""),
              item("home", "个人", !!model), item("computer", "电脑", !!model),
@@ -713,12 +719,13 @@ index 537efbe..3c4e2d9 100644
              item("applications", "应用程序", !!model),
              item("openTrash", "废纸篓", !!model),
              divider(), item("goTo", "前往文件夹…", !!model), unsupported("连接服务器…")
-@@ -166,6 +182,12 @@ QtObject {
+@@ -166,6 +186,13 @@ QtObject {
          case "hide":
          case "minimize": owner.minimizeFixture(); break
          case "close": if (typeof owner.requestClose === "function") owner.requestClose(); else owner.closeFixture(); break
 +        case "volumes": case "zip": case "extract": owner.showTools(id); break
 +        case "openImage": case "prevImage": case "nextImage": case "larger": case "smaller":
++        case "savePicture": case "exportPicture": case "copyPicture": case "pastePicture": case "readText": case "pictureInfo": case "play":
 +        case "fit": case "actual": case "rotate": owner.command(id); break
 +        case "newDocument": owner.documentRequested(""); break
 +        case "openDocument": case "saveAs": owner.chooseFile(id === "saveAs"); break
@@ -1766,7 +1773,7 @@ index e45787e..e499739 100644
              {"isDefault", isDefault}, {"canSetDefault", true}, {"mime", mime.name()}});
      };
      if (defaultApp) append(defaultApp);
-+    if (QImageReader::supportedMimeTypes().contains(mime.name().toLatin1())) {
++    if (mime.name() == "application/pdf" || mime.name() == "image/webp" || mime.name() == "image/tiff" || mime.name() == "image/geotiff" || QImageReader::supportedMimeTypes().contains(mime.name().toLatin1())) {
 +        result.append(QVariantMap{{"id", "builtin:image-viewer"},
 +            {"name", defaultApp ? QStringLiteral("图片查看器") : QStringLiteral("图片查看器（默认）")},
 +            {"isDefault", !defaultApp}, {"canSetDefault", false}, {"mime", mime.name()}});
@@ -1808,7 +1815,7 @@ index e45787e..e499739 100644
              GAppInfo *app = nullptr;
              if (desktopId.isEmpty()) {
                  app = defaultFileHandler(mime);
-+                if (textFallback && !app && QImageReader::supportedMimeTypes().contains(mime.name().toLatin1())) {
++                if (textFallback && !app && (mime.name() == "application/pdf" || mime.name() == "image/webp" || mime.name() == "image/tiff" || mime.name() == "image/geotiff" || QImageReader::supportedMimeTypes().contains(mime.name().toLatin1()))) {
 +                    *image = true; result.ok = true; return result;
 +                }
                  if (textFallback && useBuiltinTextEditor(mime, app)) {

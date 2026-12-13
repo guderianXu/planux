@@ -8,7 +8,7 @@ PLANUX_DESKTOP_MENU_SITE_METHOD = local
 PLANUX_DESKTOP_MENU_LICENSE = MIT
 
 define PLANUX_DESKTOP_MENU_BUILD_CMDS
-	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) \
+	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -I$(BR2_EXTERNAL_PLANUX_PATH)/src \
 		$(@D)/desktop-control.c $(@D)/power-profile.c -o $(@D)/planux-desktopctl
 endef
 

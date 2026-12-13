@@ -88,4 +88,13 @@ done
 if [[ -z ${SWAYSOCK:-} || -z ${WAYLAND_DISPLAY:-} ]]; then cat sway.log; exit 1; fi
 export PLANUX_DESKTOP_MENU=1 QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
 export HOME="$work" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data"
-build/dock-test
+# Exercise real launcher discovery and exit tracking with an isolated client.
+mkdir -p "$XDG_DATA_HOME/applications" "$work/bin"
+cat > "$work/bin/firefox" <<'EOF'
+#!/bin/sh
+exec foot -a firefox-default -T Browser /bin/sleep 60
+EOF
+chmod +x "$work/bin/firefox"
+sed "s|/usr/bin/firefox|$work/bin/firefox|g" "$root/distro/package/planux-firefox/firefox.desktop" \
+    > "$XDG_DATA_HOME/applications/firefox.desktop"
+XDG_DATA_DIRS="$work/data" build/dock-test

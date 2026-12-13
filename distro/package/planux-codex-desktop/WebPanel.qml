@@ -13,6 +13,8 @@ Column {
     FileDialog {
         id: files
         title: panel.pickingKey ? "选择 TLS 私钥" : "选择 TLS 证书链"
+        nameFilters: panel.pickingKey ? ["私钥 (*.pem *.key *.PEM *.KEY)", "所有文件 (*)"]
+                                      : ["证书链 (*.pem *.crt *.cer *.PEM *.CRT *.CER)", "所有文件 (*)"]
         onAccepted: {
             if (panel.pickingKey) panel.pem = bridge.localPath(selectedFile)
             else panel.cert = bridge.localPath(selectedFile)
@@ -24,7 +26,7 @@ Column {
             text: web.ready ? (panel.secure ? "网络访问" : "本机访问") : "网页服务"
             detail: web.ready ? web.address : web.active ? "正在连接本机服务" : "启用后可在浏览器中访问本机项目和会话"
             value: web.ready ? "运行中" : web.active ? "启动中" : "已关闭"; badge: true
-            valueColor: web.ready ? "#14805c" : "#647389"
+            valueColor: web.ready ? look.success : look.muted
         }
     }
     Column {
@@ -36,7 +38,7 @@ Column {
                 chosen: !panel.network; onClicked: panel.network = false
             }
             SettingRow {
-                glyph: "lock"; tint: "#137f66"; text: "网络访问 · HTTPS"; detail: "监听所有 IPv4 网卡，需配置证书和私钥"
+                glyph: "lock"; tint: look.success; text: "网络访问 · HTTPS"; detail: "监听所有 IPv4 网卡，需配置证书和私钥"
                 divider: !chosen; chosen: panel.network; onClicked: panel.network = true
             }
         }
@@ -75,7 +77,7 @@ Column {
             Tool { visible: !panel.secure; text: copiedUrl.running ? "已复制地址" : "复制地址"; outline: true
                    onClicked: { bridge.copy(web.address); copiedUrl.restart() }
                    Timer { id: copiedUrl; interval: 1800 } }
-            Tool { text: "停止服务"; ink: "#b33c32"; onClicked: web.stop() }
+            Tool { text: "停止服务"; ink: look.warning; onClicked: web.stop() }
         }
     }
     Hint { visible: !!web.error; text: web.error; warning: true }

@@ -1,4 +1,5 @@
 CC ?= cc
+PKG_CONFIG ?= pkg-config
 CFLAGS ?= -O2
 LDFLAGS ?=
 CFLAGS += -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror
@@ -14,6 +15,9 @@ planux-bench: bench.o power.o
 
 planux-cmd: $(OBJECTS)
 	$(CC) $(LDFLAGS) -o $@ $(OBJECTS)
+
+planux-xdg: xdg.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< $$($(PKG_CONFIG) --cflags --libs gio-unix-2.0)
 
 sh: sh.o
 	$(CC) $(LDFLAGS) -o $@ sh.o
@@ -31,6 +35,7 @@ planux-dhcp-hook: dhcp-hook.o
 	$(CC) $(LDFLAGS) -o $@ dhcp-hook.o
 
 init.o misc.o powerd.o power.o doctor.o bench.o: power.h
+powerd.o: desktop-account.h
 commands.o doctor.o: common.h
 init.o proxy.o: proxy.h
 proxy.o: power.h
@@ -53,4 +58,4 @@ install: all
 	done
 
 clean:
-	rm -f *.o planux-cmd planux-bench sh init planux-powerd wifi planux-dhcp-hook
+	rm -f *.o planux-cmd planux-xdg planux-bench sh init planux-powerd wifi planux-dhcp-hook

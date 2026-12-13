@@ -1,0 +1,361 @@
+--- a/linux-desktop/compositor/client_pointer.h
++++ b/linux-desktop/compositor/client_pointer.h
+@@ -46,7 +46,12 @@
+      * delivered clipboard bytes. No I/O, result or business exceptions. */
+     void disableScreenshotClipboard();
+ 
++    // Called by the WSLg bridge on the compositor thread.
++    void publishHostClipboard(const ClipboardFormats &formats);
++    QByteArray requestClientClipboard(int fd);
++
+ signals:
++    void clientSelectionChanged();
+     void retainedClipboardChanged(const ClipboardFormats &formats);
+ 
+ protected:
+@@ -54,14 +59,14 @@
+     void retainedSelectionReceived(QMimeData *mimeData) override;
+ 
+ private:
+-    void offerScreenshotClipboard();
++    void offerCompositorClipboard();
+     struct wl_global *m_pointerSeat = nullptr;
+     struct wl_protocol_logger *m_selectionObserver = nullptr;
+     QMetaObject::Connection m_screenshotFocus;
+-    QByteArray m_pendingScreenshot;
++    ClipboardFormats m_pendingClipboard;
+     bool m_screenshotClipboardEnabled = false;
+-    bool m_screenshotClipboardCurrent = false;
+-    bool m_installingScreenshot = false;
++    bool m_compositorOwnsClipboard = false;
++    bool m_installingClipboard = false;
+ };
+ 
+ void forwardClientWheel(QWaylandQuickItem *item, QWheelEvent *event);
+--- a/linux-desktop/compositor/client_pointer.cpp
++++ b/linux-desktop/compositor/client_pointer.cpp
+@@ -286,7 +286,7 @@
+ 
+ void ClientCompositor::retainedSelectionReceived(QMimeData *mimeData)
+ {
+-    if (m_installingScreenshot) return; // The same PNG is already offered to the X11 bridge.
++    if (m_installingClipboard) return; // Do not echo compositor-owned data to its source.
+     revokeScreenshotOffer();
+     emit retainedClipboardChanged(RetainedClipboard::snapshot(mimeData));
+ }
+@@ -305,6 +305,7 @@
+                 // Revoke pending screenshots before Qt starts reading the
+                 // new owner's MIME data.
+                 compositor->revokeScreenshotOffer();
++                emit compositor->clientSelectionChanged();
+             }
+         }, this);
+     return m_selectionObserver != nullptr;
+@@ -316,7 +317,7 @@
+     auto *seat = defaultSeat();
+     if (!seat || !observeClientSelection()) return false;
+     m_screenshotFocus = connect(seat, &QWaylandSeat::keyboardFocusChanged, this,
+-                                [this] { offerScreenshotClipboard(); });
++                                [this] { offerCompositorClipboard(); });
+     m_screenshotClipboardEnabled = true;
+     return true;
+ }
+@@ -325,17 +326,41 @@
+ {
+     if (!m_screenshotClipboardEnabled || !defaultSeat() || png.isEmpty()
+         || png.size() > RetainedClipboard::formatLimit) return false;
+-    m_pendingScreenshot = png;
+-    m_screenshotClipboardCurrent = true;
+-    offerScreenshotClipboard();
+-    // X11 can take the image immediately even when Wayland focus has no data device.
++    publishHostClipboard({{QStringLiteral("image/png"), png}});
+     emit retainedClipboardChanged({{QStringLiteral("image/png"), png}});
+     return true;
+ }
+ 
+-void ClientCompositor::offerScreenshotClipboard()
+-{
+-    if (!m_screenshotClipboardEnabled || !m_screenshotClipboardCurrent) return;
++QByteArray ClientCompositor::requestClientClipboard(int fd)
++{
++    auto *seat = defaultSeat();
++    auto *focus = seat ? seat->keyboardFocus() : nullptr;
++    auto *device = seat ? QWaylandSeatPrivate::get(seat)->dataDevice() : nullptr;
++    if (!device || !focus || focus->isDestroyed()) return {};
++    auto *source = device->*qtClipboardMember(QtSelectionSource{});
++    if (!source || !source->resource() || source->resource()->client() != focus->waylandClient())
++        return {};
++    const auto &types = source->*qtClipboardMember(QtSelectionFormats{});
++    for (const char *type : {"text/plain;charset=utf-8", "text/plain", "image/png", "image/bmp", "image/jpeg"}) {
++        if (types.contains(QLatin1String(type))) {
++            wl_data_source_send_send(source->resource()->handle, type, fd);
++            return type;
++        }
++    }
++    return {};
++}
++
++void ClientCompositor::publishHostClipboard(const ClipboardFormats &formats)
++{
++    if (!m_screenshotClipboardEnabled || formats.isEmpty()) return;
++    m_pendingClipboard = formats;
++    m_compositorOwnsClipboard = true;
++    offerCompositorClipboard();
++}
++
++void ClientCompositor::offerCompositorClipboard()
++{
++    if (!m_screenshotClipboardEnabled || !m_compositorOwnsClipboard) return;
+     auto *seat = defaultSeat();
+     if (!seat) return;
+     auto *focus = seat->keyboardFocus();
+@@ -345,22 +370,23 @@
+         // or updating the selection. Some clients never bind a data device.
+         if (focus->isDestroyed() || !device || !device->resourceMap().value(focus->waylandClient())) return;
+     }
+-    if (m_pendingScreenshot.isEmpty()) {
++    if (m_pendingClipboard.isEmpty()) {
+         if (focus) focus->updateSelection();
+         return;
+     }
+     QMimeData mime;
+-    mime.setData(QStringLiteral("image/png"), m_pendingScreenshot);
+-    m_pendingScreenshot.clear();
+-    m_installingScreenshot = true;
++    for (auto it = m_pendingClipboard.cbegin(); it != m_pendingClipboard.cend(); ++it)
++        mime.setData(it.key(), it.value());
++    m_pendingClipboard.clear();
++    m_installingClipboard = true;
+     overrideSelection(&mime);
+-    m_installingScreenshot = false;
++    m_installingClipboard = false;
+ }
+ 
+ void ClientCompositor::revokeScreenshotOffer()
+ {
+-    m_screenshotClipboardCurrent = false;
+-    m_pendingScreenshot.clear();
++    m_compositorOwnsClipboard = false;
++    m_pendingClipboard.clear();
+ }
+ 
+ void ClientCompositor::disableScreenshotClipboard()
+--- a/linux-desktop/compositor/compositor_application.cpp
++++ b/linux-desktop/compositor/compositor_application.cpp
+@@ -32,6 +32,7 @@
+ #include "core_shortcut_filter.h"
+ #include "screenshot_shortcut_filter.h"
+ #include "screenshot_selection_overlay.h"
++#include "wsl_clipboard.h"
+ #include "security_input_filter.h"
+ #include "../src/input/touchpad_gesture_controller.h"
+ #include "../src/input/touchpad_gesture_settings.h"
+@@ -808,8 +809,17 @@
+         [control=QPointer<CompositorControl>(control)](std::function<void(QImage)> done) {
+             return control && control->requestFrameCapture(std::move(done));
+         });
+-    if (standaloneSession && registry->ordinaryAccessAllowed()) {
+-        compositor.enableScreenshotClipboard();
++    const bool wslSession = !standaloneRequested && ownedShellExpected
++        && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")
++        && QGuiApplication::platformName() == QStringLiteral("wayland");
++    std::unique_ptr<WslClipboard> wslClipboard;
++    if ((standaloneSession || wslSession) && registry->ordinaryAccessAllowed()
++        && compositor.enableScreenshotClipboard()) {
++        if (wslSession && !qEnvironmentVariableIntValue("PLANUX_WSL_NO_CLIPBOARD")) {
++            wslClipboard = std::make_unique<WslClipboard>(compositor, scene->window());
++            QObject::connect(registry, &CompositorRegistry::securityIsolationChanged,
++                             wslClipboard.get(), &WslClipboard::stop);
++        }
+         QObject::connect(registry, &CompositorRegistry::securityIsolationChanged,
+                          &compositor, &ClientCompositor::disableScreenshotClipboard);
+         scene->screenshotOverlay()->setClipboardPublisher(
+--- /dev/null
++++ b/linux-desktop/compositor/wsl_clipboard.h
+@@ -0,0 +1,186 @@
++#pragma once
++
++#include "client_pointer.h"
++#include "retained_clipboard.h"
++
++#include <QClipboard>
++#include <QGuiApplication>
++#include <QMimeData>
++#include <QPointer>
++#include <QSocketNotifier>
++#include <QTimer>
++#include <QWindow>
++#include <QBuffer>
++#include <QImageReader>
++#include <QFutureWatcher>
++#include <QtConcurrent/QtConcurrentRun>
++#include <cerrno>
++#include <fcntl.h>
++#include <unistd.h>
++#include <utility>
++
++// The outer Qt window talks to WSLg. The inner compositor owns a different
++// Wayland selection. Only bridge the normal clipboard of this desktop.
++class WslClipboard final : public QObject
++{
++public:
++    WslClipboard(ClientCompositor &compositor, QWindow *host)
++        : m_compositor(compositor), m_host(host), m_clipboard(QGuiApplication::clipboard())
++    {
++        m_timeout.setSingleShot(true);
++        connect(&m_timeout, &QTimer::timeout, this, [this] { cancel(); });
++        connect(m_clipboard, &QClipboard::dataChanged, this, [this] {
++            if (!m_clipboard->ownsClipboard()) queueHost();
++        });
++        connect(host, &QWindow::activeChanged, this, [this] {
++            if (active()) queueHost();
++        });
++        connect(&compositor, &ClientCompositor::clientSelectionChanged, this, [this] {
++            cancel();
++            // The observer runs before Qt applies wl_data_device.set_selection.
++            // Inspect the resulting owner only after the request has completed.
++            QTimer::singleShot(0, this, [this, id = m_generation] {
++                if (id == m_generation && active()) readClient();
++            });
++        });
++        connect(&compositor, &ClientCompositor::retainedClipboardChanged, this,
++                [this](const ClipboardFormats &formats) {
++            // Desktop screenshots are published by the compositor itself.
++            const auto png = formats.value(QStringLiteral("image/png"));
++            if (active() && !png.isEmpty()) {
++                cancel();
++                convertImage(png, "png", false);
++            }
++        });
++        queueHost();
++    }
++
++    ~WslClipboard() override { cancel(); }
++
++    void stop() {
++        m_stopped = true;
++        cancel();
++    }
++
++private:
++    bool active() const { return !m_stopped && m_host && m_host->isActive(); }
++
++    void cancel() {
++        ++m_generation;
++        m_timeout.stop();
++        if (m_reader) {
++            m_reader->setEnabled(false);
++            ::close(int(m_reader->socket()));
++            m_reader->deleteLater();
++            m_reader = nullptr;
++        }
++        m_bytes.clear();
++    }
++
++    void queueHost() {
++        if (m_stopped || m_clipboard->ownsClipboard()) return;
++        cancel();
++        // Keyboard enter, selection and cancellation may arrive in one batch.
++        QTimer::singleShot(55, this, [this, id = m_generation] {
++            if (id != m_generation || !active() || m_clipboard->ownsClipboard()) return;
++            const auto *offer = m_clipboard->mimeData();
++            if (!offer || offer->formats().isEmpty()) return;
++            if (offer->hasText()) {
++                QByteArray bytes = offer->data(QStringLiteral("text/plain"));
++                if (bytes.size() > RetainedClipboard::formatLimit) return;
++                bytes.replace("\r\n", "\n");
++                if (bytes.endsWith('\0')) bytes.chop(1);
++                m_compositor.publishHostClipboard({
++                    {QStringLiteral("text/plain"), bytes},
++                    {QStringLiteral("text/plain;charset=utf-8"), bytes}});
++                return;
++            }
++            for (const auto &type : {"image/png", "image/bmp", "image/jpeg"}) {
++                if (!offer->hasFormat(QLatin1String(type))) continue;
++                const auto bytes = offer->data(QLatin1String(type));
++                if (!bytes.isEmpty() && bytes.size() <= RetainedClipboard::formatLimit)
++                    convertImage(bytes, QByteArray(type + 6), true);
++                break;
++            }
++        });
++    }
++
++    void readClient() {
++        int fds[2];
++        if (::pipe2(fds, O_CLOEXEC) < 0) return;
++        if (::fcntl(fds[0], F_SETFL, O_NONBLOCK) == 0)
++            m_type = m_compositor.requestClientClipboard(fds[1]);
++        else
++            m_type.clear();
++        ::close(fds[1]);
++        if (m_type.isEmpty()) { ::close(fds[0]); return; }
++        m_reader = new QSocketNotifier(fds[0], QSocketNotifier::Read, this);
++        connect(m_reader, &QSocketNotifier::activated, this, [this, id = m_generation] {
++            if (id == m_generation) drain();
++        });
++        m_timeout.start(5000);
++    }
++
++    void drain() {
++        // Limit work per event-loop turn. Do not retain every MIME flavour
++        // (Qt may advertise a dozen encodings for a single screenshot).
++        char buf[65536];
++        for (int i = 0; i < 8; ++i) {
++            const auto n = ::read(int(m_reader->socket()), buf, sizeof(buf));
++            if (n < 0 && (errno == EINTR || errno == EAGAIN)) return;
++            if (n < 0 || m_bytes.size() + n > RetainedClipboard::formatLimit) {
++                cancel();
++                return;
++            }
++            if (n > 0) { m_bytes.append(buf, n); continue; }
++            const auto bytes = std::move(m_bytes);
++            cancel();
++            if (!active() || bytes.isEmpty()) return;
++            if (m_type.startsWith("text/"))
++                m_clipboard->setText(QString::fromUtf8(bytes));
++            else
++                convertImage(bytes, m_type.mid(6), false);
++            return;
++        }
++    }
++
++    void convertImage(QByteArray bytes, QByteArray format, bool fromHost) {
++        // WSLg offers Windows bitmaps as BMP. Nested Qt/GTK apps accept PNG.
++        // Decode off the render thread and drop completions from old owners.
++        using Result = std::pair<QImage, QByteArray>;
++        auto *job = new QFutureWatcher<Result>(this);
++        connect(job, &QFutureWatcher<Result>::finished, this, [this, job, fromHost, id = m_generation] {
++            job->deleteLater();
++            if (id != m_generation || !active()) return;
++            const auto result = job->result();
++            if (fromHost && !result.second.isEmpty())
++                m_compositor.publishHostClipboard({{QStringLiteral("image/png"), result.second}});
++            else if (!fromHost && !result.first.isNull())
++                m_clipboard->setImage(result.first);
++        });
++        job->setFuture(QtConcurrent::run([bytes = std::move(bytes), format, fromHost]() mutable -> Result {
++            QBuffer source(&bytes);
++            source.open(QIODevice::ReadOnly);
++            QImageReader reader(&source, format);
++            const auto size = reader.size();
++            if (size.isEmpty() || qint64(size.width()) * size.height() > RetainedClipboard::totalLimit / 4)
++                return {};
++            if (fromHost && format == "png") return {{}, bytes};
++            const auto image = reader.read();
++            if (!fromHost) return {image, {}};
++            RetainedClipboard::PngSink sink(RetainedClipboard::formatLimit);
++            if (!image.isNull() && image.save(&sink, "PNG")) return {{}, sink.bytes};
++            return {};
++        }));
++    }
++
++    ClientCompositor &m_compositor;
++    QPointer<QWindow> m_host;
++    QClipboard *m_clipboard;
++    QSocketNotifier *m_reader = nullptr;
++    QTimer m_timeout;
++    QByteArray m_type, m_bytes;
++    quint64 m_generation = 0;
++    bool m_stopped = false;
++};
++

@@ -1,6 +1,7 @@
 #include "planux_apps.h"
 #include "file_tasks.h"
 #include <QDirIterator>
+#include <QCollator>
 #include <QFile>
 #include <QFutureWatcher>
 #include <QImageReader>
@@ -129,8 +130,10 @@ QVariantMap FileJob::run(const QString &task, const QStringList &paths, const QS
         if (!images) filters |= QDir::Dirs;
         QDirIterator it(root, filters, images ? QDirIterator::NoIteratorFlags : QDirIterator::Subdirectories);
         QStringList found;
-        const auto formats = QImageReader::supportedImageFormats();
-        const int maximum = images ? 10000 : 500;
+        auto formats = QImageReader::supportedImageFormats();
+        formats.append("webp");
+        formats.append({"tif", "tiff", "btf"});
+        const int maximum = images ? 50000 : 500;
         while (it.hasNext()) {
             if (*stop) return error(cancelled);
             const auto info = it.nextFileInfo();
@@ -138,7 +141,16 @@ QVariantMap FileJob::run(const QString &task, const QStringList &paths, const QS
                        : info.fileName().contains(name, Qt::CaseInsensitive)) found.append(info.filePath());
             if (found.size() == maximum) break;
         }
-        found.sort(Qt::CaseInsensitive);
+        if (images) {
+            if (!found.contains(first.absoluteFilePath())) found.append(first.absoluteFilePath());
+            QCollator order(QLocale(QLocale::English));
+            order.setNumericMode(true);
+            order.setCaseSensitivity(Qt::CaseInsensitive);
+            std::sort(found.begin(), found.end(), [&order](const QString &left, const QString &right) {
+                const int compared = order.compare(left, right);
+                return compared ? compared < 0 : left < right;
+            });
+        } else found.sort(Qt::CaseInsensitive);
         return {{"paths", found}, {"limited", found.size() == maximum}};
     }
     const bool zip = task == "zip";

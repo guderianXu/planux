@@ -53,12 +53,14 @@ for variant in archive cli standard iris standalone; do
     done
     grep -qx BR2_PACKAGE_VULKAN_TOOLS=y "$tmp/$variant/.config"
     grep -qx BR2_PACKAGE_QT6BASE_WIDGETS=y "$tmp/$variant/.config"
+    grep -qx 'BR2_GCC_VERSION="15.3.0"' "$tmp/$variant/.config"
+    grep -qx BR2_TOOLCHAIN_BUILDROOT_CXX=y "$tmp/$variant/.config"
     [[ $vars == *"PLANUX_CLASH_VERGE_TRIPLE=x86_64-unknown-linux-gnu"* ]]
     grep -qx BR2_SYSTEM_BIN_SH_DASH=y "$tmp/$variant/.config"
     for package in PLANUX_FIREFOX PLANUX_CLASH_VERGE PLANUX_NVIDIA PLANUX_CUDA \
                    PLANUX_SESSION PLANUX_GREETER PLANUX_DESKTOP_MENU PLANUX_DESKTOP_PREVIEW \
                    LINUX_PAM SHADOW SEATD_DAEMON XKEYBOARD_CONFIG DBUS \
-                   CLANG BINUTILS_TARGET LIBGLVND_DISPATCH_EGL LIBGLVND_DISPATCH_GL LIBGLVND_DISPATCH_GLES MESA3D_GBM \
+                   CLANG BINUTILS_TARGET MPC MPFR GMP LIBGLVND_DISPATCH_EGL LIBGLVND_DISPATCH_GL LIBGLVND_DISPATCH_GLES MESA3D_GBM \
                    PYTHON_NVITOP PYTHON_NVIDIA_ML_PY PYTHON_PSUTIL PYTHON3_CURSES PYTHON3_ZLIB NCURSES_WCHAR; do
         grep -qx "BR2_PACKAGE_$package=y" "$tmp/$variant/.config" || { echo "missing $package"; exit 1; }
     done

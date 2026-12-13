@@ -1,0 +1,9 @@
+# Keep the target binary on the same source release as host-ninja.
+PLANUX_NINJA_VERSION = $(NINJA_VERSION)
+PLANUX_NINJA_SITE = $(NINJA_SITE)
+PLANUX_NINJA_SOURCE = ninja-$(PLANUX_NINJA_VERSION).tar.gz
+PLANUX_NINJA_LICENSE = Apache-2.0
+PLANUX_NINJA_LICENSE_FILES = COPYING
+PLANUX_NINJA_CONF_OPTS = -DBUILD_TESTING=OFF
+
+$(eval $(cmake-package))

@@ -5,9 +5,10 @@ if [ ! -w /etc ] || [ ! -r /etc/shadow ]; then
     echo 'Run lock-setup from the Planux administrator console.' >&2
     exit 1
 fi
-passwd planux
+account=$(/usr/libexec/planux-start-session --account)
+passwd "$account"
 while IFS=: read -r user hash rest; do
-    if [ "$user" = planux ]; then
+    if [ "$user" = "$account" ]; then
         case "$hash" in
             \$*)
                 umask 022

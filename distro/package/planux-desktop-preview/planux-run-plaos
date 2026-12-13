@@ -17,7 +17,13 @@ esac
 recovery=/usr/libexec/planux-run-sway
 # Only a new authenticated login can retry after a live renderer failure.
 # The next startup publication consumes this hint, even on an explicit override.
-if [ "$requested" = auto ] && [ -f "$status" ] && grep -qx reason=native-gpu-failed "$status"; then
+previous_gpu_failure() {
+    while IFS= read -r record || [ -n "$record" ]; do
+        if [ "$record" = reason=native-gpu-failed ]; then return 0; fi
+    done < "$status"
+    return 1
+}
+if [ "$requested" = auto ] && [ -f "$status" ] && previous_gpu_failure; then
     echo "Planux: recovering from a Vulkan failure with native software rendering." >&2
     modes=software-raster
 elif [ "$modes" = vulkan ] && [ ! -x "$recovery" ]; then

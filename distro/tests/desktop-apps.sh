@@ -15,6 +15,25 @@ expect_output() {
 
 expect_output 'codex-cli 0.177.3' codex --version
 test -x /usr/bin/planux-codex
+test -x /usr/libexec/planux-codex
+test -x /usr/libexec/planux-qt-run
+test -r /usr/lib/qt6/plugins/platformthemes/libqxdgdesktopportal.so
+test -r /usr/share/dbus-1/services/org.freedesktop.portal.Desktop.service
+test -r /usr/share/xdg-desktop-portal/portals/macoslinux-filechooser.portal
+python3 - <<'PY'
+import configparser
+config = configparser.ConfigParser()
+config.read("/usr/share/xdg-desktop-portal/macoslinux-portals.conf")
+assert config["preferred"]["org.freedesktop.impl.portal.FileChooser"] == "macoslinux-filechooser"
+PY
+if [ "${XDG_CURRENT_DESKTOP:-}" = MacOSLinux ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    # Directory selection requires at least version 3 of the public FileChooser.
+    version=$(gdbus call --session --dest org.freedesktop.portal.Desktop \
+        --object-path /org/freedesktop/portal/desktop --method org.freedesktop.DBus.Properties.Get \
+        org.freedesktop.portal.FileChooser version)
+    version=${version#*uint32 }
+    test "${version%%>*}" -ge 3
+fi
 test -r /usr/share/applications/planux-codex.desktop
 test -r /usr/share/icons/hicolor/scalable/apps/planux-codex.svg
 test -x /usr/libexec/plaos-computer-view

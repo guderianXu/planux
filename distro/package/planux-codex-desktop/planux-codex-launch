@@ -1,0 +1,6 @@
+#!/bin/dash
+# The independent web service has no window and needs no Wayland or GPU probe.
+if [ "${1:-}" = --web ]; then
+    exec /usr/libexec/planux-codex "$@"
+fi
+exec /usr/libexec/planux-qt-run /usr/libexec/planux-codex "$@"

@@ -33,13 +33,16 @@ class PlanuxApps final : public QObject {
     Q_PROPERTY(QString homeSpace READ homeSpace NOTIFY volumesChanged)
     Q_PROPERTY(QVariantList volumes READ volumes NOTIFY volumesChanged)
 public:
-    using QObject::QObject;
+    Q_CLASSINFO("D-Bus Interface", "org.planux.ImageViewer1")
+    explicit PlanuxApps(QObject *parent=nullptr);
+    Q_SCRIPTABLE Q_INVOKABLE bool OpenImage(const QString &path);
     QString homeSpace() const { return homeSpace_; }
     QVariantList volumes() const { return volumes_; }
     Q_INVOKABLE void refreshVolumes();
     // Empty input opens the overview. Explicit paths start a scoped analysis.
     Q_INVOKABLE void openCleaner(const QString &path);
     Q_INVOKABLE QObject *createBrowser(QObject *owner);
+    Q_INVOKABLE QObject *createViewer(QObject *owner);
     Q_INVOKABLE QObject *createJob(QObject *owner) { return new FileJob(owner); }
     Q_INVOKABLE QUrl fileUrl(const QString &path) const { return QUrl::fromLocalFile(path); }
     Q_INVOKABLE QString localPath(const QUrl &url) const {

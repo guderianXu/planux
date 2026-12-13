@@ -1,0 +1,22 @@
+[
+ ["cache","Edge 缓存",".cache/microsoft-edge/*/Cache/Cache_Data","重访网页需要重新下载资源"],
+ ["cache","VS Code 缓存",".config/Code/Cache","关闭编辑器后处理，下次启动会重建"],
+ ["cache","VS Code 编译缓存",".config/Code/CachedData","将重新编译扩展代码"],
+ ["cache","JetBrains 索引",".cache/JetBrains/*/caches","索引重建可能较慢"],
+ ["cache","Telegram 缓存",".local/share/TelegramDesktop/tdata/user_data/cache","请关闭客户端，部分媒体需要重新下载"],
+ ["cache","QQ 缓存",".config/QQ/Cache","仅检查缓存，保留聊天记录"],
+ ["cache","微信缓存",".local/share/WeChat/Cache","请核实离线媒体是否已备份"],
+ ["cache","微信网页缓存",".config/wechat/Cache","请核实离线媒体是否已备份"],
+ ["dev","pnpm 仓库",".pnpm-store","可能需要重新下载依赖"],
+ ["dev","Yarn 缓存",".yarn/cache","离线项目可能依赖这些包"],
+ ["dev","Rust 编译缓存",".cache/sccache","首次构建需要重新编译"],
+ ["dev","Gradle 分发包",".gradle/wrapper/dists","首次构建将重新下载"],
+ ["dev","uv 缓存",".cache/uv","可能需要重新下载依赖"],
+ ["dev","Conda 下载缓存","miniconda3/pkgs","检查软链接与离线依赖"],
+ ["dev","软件包缓存",".cache/yay","请检查本地构建和软件包"],
+ ["junk","APT 下载缓存","/var/cache/apt/archives","系统管理，仅供查看"],
+ ["junk","DNF 更新缓存","/var/cache/dnf","系统管理，仅供查看"],
+ ["junk","Pacman 下载缓存","/var/cache/pacman/pkg","系统管理，仅供查看"],
+ ["junk","系统更新缓存","/var/cache/PackageKit","系统管理，仅供查看"],
+ ["junk","旧更新包","/var/cache/zypp/packages","系统管理，仅供查看"]
+]

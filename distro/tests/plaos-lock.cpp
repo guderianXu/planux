@@ -32,7 +32,7 @@ extern "C" int pam_authenticate(pam_handle_t *, int flags)
     assert(conversation.conv(1, &item, &reply, conversation.appdata_ptr) == PAM_CONV_ERR);
     prompt.msg_style = PAM_PROMPT_ECHO_OFF;
     assert(conversation.conv(1, &item, &reply, conversation.appdata_ptr) == PAM_SUCCESS);
-    const bool accepted = !strcmp(reply->resp, "example");
+    const bool accepted = !strcmp(reply->resp, "example") || !strcmp(reply->resp, "x");
     free(reply->resp);
     free(reply);
     return accepted ? PAM_SUCCESS : PAM_AUTH_ERR;
@@ -145,7 +145,7 @@ public:
         assert(menu.waitForStarted());
         wait([&] { return menu.state() == QProcess::NotRunning; });
         assert(menu.exitCode() == 0 && lock.locked() && lock.m_lease == -1);
-        enter("example");
+        enter("x");
         finish();
         assert(!lock.locked());
         assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, ends));

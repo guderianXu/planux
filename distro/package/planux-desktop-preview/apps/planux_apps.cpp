@@ -1,5 +1,9 @@
 #include "planux_apps.h"
+#include "image_session.h"
+#include "gis_raster.h"
 #include "finder/desktop_workspace.h"
+#include <QDBusConnection>
+#include <QImageReader>
 #include <QFutureWatcher>
 #include <QLocale>
 #include <QStorageInfo>
@@ -17,6 +21,11 @@ void PlanuxApps::openCleaner(const QString &path)
     });
     process->setProcessChannelMode(QProcess::ForwardedChannels);
     process->start(QStringLiteral("/usr/bin/planux-cleaner"), path.isEmpty() ? QStringList{} : QStringList{path});
+}
+
+QObject *PlanuxApps::createViewer(QObject *owner)
+{
+    return new ImageSession(owner);
 }
 
 QObject *PlanuxApps::createBrowser(QObject *owner)
@@ -56,4 +65,22 @@ void PlanuxApps::refreshVolumes()
         }
         return rows;
     }));
+}
+
+PlanuxApps::PlanuxApps(QObject *parent) : QObject(parent)
+{
+    auto bus = QDBusConnection::sessionBus();
+    if (bus.registerService("org.planux.ImageViewer1"))
+        bus.registerObject("/org/planux/ImageViewer", this,
+                           QDBusConnection::ExportScriptableInvokables);
+}
+
+bool PlanuxApps::OpenImage(const QString &path)
+{
+    if (!path.startsWith('/') || path.contains(QChar::Null)) return false;
+    const QFileInfo info(path);
+    if (!info.isFile() || info.isSymLink() || !info.isReadable()) return false;
+    if (!Picture::isRaster(path) && !QImageReader::supportedImageFormats().contains(info.suffix().toLower().toLatin1())) return false;
+    emit imageRequested(path);
+    return true;
 }

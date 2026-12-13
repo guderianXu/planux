@@ -1,14 +1,17 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Shapes
 
 Item {
     id: screen
     objectName: "planuxLogin"
 
+    property Item problem: null
     property date displayedTime: new Date()
+    readonly property bool compact: height < 570
 
     function submit() {
-        if (login.submit(password.text, confirmation.text)) {
+        if (login.submit(username.text, password.text, confirmation.text)) {
             password.clear()
             confirmation.clear()
         }
@@ -17,45 +20,35 @@ Item {
     Timer {
         interval: 1000
         repeat: true
-        running: screen.visible
+        running: screen.visible && !login.setup
         onTriggered: screen.displayedTime = new Date()
     }
 
     Rectangle {
         anchors.fill: parent
-        gradient: Gradient {
-            GradientStop { position: 0; color: "#468475" }
-            GradientStop { position: 0.48; color: "#244f52" }
-            GradientStop { position: 1; color: "#101d28" }
-        }
+        color: "#0b1c38"
+        visible: wallpaper.status !== Image.Ready
+    }
+    Image {
+        id: wallpaper
+        objectName: "loginWallpaper"
+        anchors.fill: parent
+        source: "moonlake.png"
+        fillMode: Image.PreserveAspectCrop
+        clip: true
         Rectangle {
-            x: -parent.width * 0.26
-            y: parent.height * 0.44
-            width: parent.width * 1.55
-            height: parent.height
-            radius: width * 0.4
-            rotation: -14
+            anchors.fill: parent
             gradient: Gradient {
-                GradientStop { position: 0; color: "#367f70" }
-                GradientStop { position: 0.78; color: "#183542" }
-            }
-        }
-        Rectangle {
-            x: -parent.width * 0.23
-            y: parent.height * 0.59
-            width: parent.width * 1.48
-            height: parent.height * 0.92
-            radius: width * 0.45
-            rotation: 13
-            gradient: Gradient {
-                GradientStop { position: 0; color: "#25544f" }
-                GradientStop { position: 0.73; color: "#0e222b" }
+                GradientStop { position: 0; color: login.setup ? "#10041533" : "#40041533" }
+                GradientStop { position: 0.5; color: "#10041533" }
+                GradientStop { position: 1; color: login.setup ? "#38041533" : "#a0041533" }
             }
         }
     }
 
     Column {
         anchors.horizontalCenter: parent.horizontalCenter
+        visible: !login.setup && screen.height > 380
         y: Math.round(parent.height * 0.1)
         spacing: 3
         Text {
@@ -74,107 +67,298 @@ Item {
         }
     }
 
-    component PasswordField: TextField {
-        echoMode: TextInput.Password
-        inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-        maximumLength: 255
-        color: "#f4fff9"
-        placeholderTextColor: "#cbded9"
-        font.pixelSize: 15
-        implicitHeight: 38
-        leftPadding: 12
-        rightPadding: 12
-        background: Rectangle {
-            radius: 9
-            color: "#132e30"
-            border.color: parent.activeFocus ? "#bfede0" : "#547e79"
+    component Symbol: Shape {
+        id: symbol
+        required property string outline
+        property color ink: "#cedfff"
+        property real extent: 19
+        width: 24
+        height: 24
+        scale: extent / 24
+        ShapePath {
+            fillColor: "transparent"
+            strokeColor: symbol.ink
+            strokeWidth: 1.8
+            capStyle: ShapePath.RoundCap
+            joinStyle: ShapePath.RoundJoin
+            PathSvg { path: symbol.outline }
         }
     }
 
-    Column {
-        id: form
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: Math.round(Math.max(15, screen.height * 0.09))
-        width: Math.min(264, screen.width - 40)
-        spacing: 8
-        enabled: !login.busy
+    component Field: TextField {
+        id: field
+        required property string label
+        required property string iconPath
+        property bool secret: false
+        readonly property bool invalid: screen.problem === field
+        readonly property bool narrow: width < 300
 
-        Text {
-            anchors.horizontalCenter: parent.horizontalCenter
-            text: "planux"
-            color: "#f4fff9"
-            font.pixelSize: 20
-            font.weight: Font.DemiBold
+        width: parent.width
+        implicitHeight: screen.compact ? 46 : 54
+        color: "#f8fbff"
+        selectionColor: "#536f9c"
+        selectedTextColor: "#ffffff"
+        placeholderTextColor: "#aebfdd"
+        font.pixelSize: narrow ? 14 : 15
+        leftPadding: login.setup ? (narrow ? 84 : 120) : 46
+        rightPadding: secret ? 44 : 14
+        verticalAlignment: TextInput.AlignVCenter
+        Accessible.name: label
+        echoMode: secret && !reveal.pressed ? TextInput.Password : TextInput.Normal
+        inputMethodHints: secret ? Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                                 : Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText | Qt.ImhLatinOnly
+        onTextEdited: {
+            if (screen.problem === field || (field === password && screen.problem === confirmation))
+                screen.problem = null
+        }
+        onActiveFocusChanged: if (activeFocus) viewport.showField(field)
+
+        background: Rectangle {
+            radius: 13
+            color: field.activeFocus ? "#8c0a1c3b" : field.hovered ? "#750e2145" : "#65091a37"
+            border.width: field.activeFocus ? 2 : 1
+            border.color: field.invalid ? "#ffb8a7" : field.activeFocus ? "#a4d7ff" : "#36d0e1ff"
+        }
+        Symbol {
+            anchors.left: parent.left
+            anchors.leftMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            visible: !field.narrow || !login.setup
+            ink: field.invalid ? "#ffb8a7" : field.activeFocus ? "#bce4ff" : "#c0d5f5"
+            outline: field.iconPath
         }
         Text {
-            width: parent.width
-            horizontalAlignment: Text.AlignHCenter
-            text: login.setup ? "首次使用，请设置桌面密码" : "输入密码进入桌面"
-            color: "#cbded9"
-            font.pixelSize: 14
-        }
-        PasswordField {
-            id: password
-            objectName: "loginPassword"
-            width: parent.width
-            placeholderText: login.setup ? "新密码" : "密码"
-            Accessible.name: placeholderText
-            focus: true
-            onAccepted: {
-                if (login.setup)
-                    confirmation.forceActiveFocus()
-                else
-                    screen.submit()
-            }
-        }
-        PasswordField {
-            id: confirmation
-            objectName: "loginConfirmation"
-            width: parent.width
             visible: login.setup
-            placeholderText: "确认密码"
-            Accessible.name: placeholderText
-            onAccepted: screen.submit()
+            anchors.left: parent.left
+            anchors.leftMargin: field.narrow ? 14 : 44
+            anchors.verticalCenter: parent.verticalCenter
+            text: field.label
+            font.pixelSize: 14
+            font.weight: Font.Medium
+            color: "#f3f7ff"
+            Accessible.ignored: true
         }
         Button {
-            objectName: "loginSubmit"
-            width: parent.width
+            id: reveal
+            objectName: field.objectName + "Reveal"
+            visible: field.secret
+            enabled: field.length > 0
+            focusPolicy: Qt.TabFocus
+            width: 38
             height: 38
-            text: login.setup ? "设置密码并进入桌面" : "登录"
-            onClicked: screen.submit()
-            contentItem: Text {
-                text: parent.text
-                font.pixelSize: 14
-                font.weight: Font.DemiBold
-                color: "#ecfbf6"
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-            }
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.right: parent.right
+            anchors.rightMargin: 5
+            Accessible.name: "按住查看" + field.label
+            ToolTip.visible: hovered && enabled && !pressed
+            ToolTip.delay: 600
+            ToolTip.text: Accessible.name
             background: Rectangle {
                 radius: 9
-                color: parent.down ? "#295250" : "#366663"
-                border.color: parent.activeFocus ? "#bfede0" : "#547e79"
+                color: reveal.pressed || reveal.hovered ? "#20ffffff" : "transparent"
+                border.color: reveal.visualFocus ? "#bce4ff" : "transparent"
+            }
+            contentItem: Item {
+                Symbol {
+                    anchors.centerIn: parent
+                    ink: reveal.enabled ? "#e1efff" : "#91a8cc"
+                    outline: "M2 12Q6 5 12 5Q18 5 22 12Q18 19 12 19Q6 19 2 12Z "
+                           + "M15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12"
+                           + (reveal.pressed ? " M4 3L20 21" : "")
+                }
             }
         }
-        Text {
-            objectName: "loginFeedback"
-            width: parent.width
-            height: Math.max(20, implicitHeight)
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.Wrap
-            text: login.busy ? "正在验证…" : login.error
-            color: login.busy ? "#cbded9" : "#ffd0c6"
-            font.pixelSize: 13
-            Accessible.role: Accessible.AlertMessage
+    }
+
+    Flickable {
+        id: viewport
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: Math.max(height, panel.height + 24)
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+
+        function showField(field) {
+            if (contentHeight <= height)
+                return
+            const y = field.mapToItem(contentItem, 0, 0).y
+            const bottom = y + field.height + 12
+            if (y < contentY)
+                contentY = Math.max(0, y - 12)
+            else if (bottom > contentY + height)
+                contentY = Math.min(contentHeight - height, bottom - height)
         }
 
-        Connections {
-            target: login
-            function onStateChanged() {
-                if (!login.busy && login.error !== "" && password.length === 0)
-                    password.forceActiveFocus()
+        Item {
+            id: panel
+            objectName: "loginPanel"
+            readonly property int inset: login.setup ? (width < 380 ? 18 : 32) : 0
+            readonly property int topPadding: login.setup ? (screen.compact ? 20 : 32) : 0
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: Math.round(login.setup ? (parent.height - height) / 2
+                                      : Math.max(12, parent.height * 0.91 - height))
+            width: Math.min(login.setup ? 444 : 300, screen.width - 28)
+            height: form.height + 2 * topPadding
+
+            Rectangle {
+                visible: login.setup
+                anchors.fill: parent
+                radius: screen.compact ? 23 : 30
+                border.color: "#60d5e6ff"
+                gradient: Gradient {
+                    GradientStop { position: 0; color: "#ee314e7e" }
+                    GradientStop { position: 0.45; color: "#ef203960" }
+                    GradientStop { position: 1; color: "#ed102343" }
+                }
             }
+
+            Column {
+                id: form
+                y: panel.topPadding
+                width: panel.width - 2 * panel.inset
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 0
+                enabled: !login.busy
+
+                Column {
+                    width: parent.width
+                    spacing: screen.compact ? 3 : 6
+                    bottomPadding: screen.compact ? 16 : 26
+
+                    Image {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        visible: login.setup && screen.height >= 425
+                        source: "boot-mark.svg"
+                        width: screen.compact ? 76 : 96
+                        height: Math.round(width * 0.6)
+                        sourceSize.width: Math.round(width * Screen.devicePixelRatio)
+                        fillMode: Image.PreserveAspectFit
+                    }
+                    Text {
+                        width: parent.width
+                        topPadding: login.setup && !screen.compact ? 7 : 0
+                        horizontalAlignment: Text.AlignHCenter
+                        text: login.setup ? "欢迎使用 Planux" : login.account
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: "#f8fbff"
+                        font.pixelSize: login.setup ? (screen.compact ? 24 : 29) : 22
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
+                        text: login.setup ? "创建本机账户，用于登录和解锁桌面" : "输入密码进入桌面"
+                        color: "#d1dff5"
+                        font.pixelSize: 14
+                        wrapMode: Text.Wrap
+                    }
+                }
+
+                Column {
+                    width: parent.width
+                    spacing: screen.compact ? 9 : 12
+                    Field {
+                        id: username
+                        objectName: "loginUsername"
+                        visible: login.setup
+                        label: "用户名"
+                        iconPath: "M16 7.5A4 4 0 1 1 8 7.5A4 4 0 1 1 16 7.5M4 21Q4 15 12 15Q20 15 20 21"
+                        text: login.setup && login.account !== "planux" ? login.account : ""
+                        placeholderText: width < 350 ? "例如 planux" : "以小写字母开头，例如 planux"
+                        focus: login.setup
+                        onAccepted: password.forceActiveFocus()
+                    }
+                    Field {
+                        id: password
+                        objectName: "loginPassword"
+                        label: "密码"
+                        iconPath: "M7 10V7A5 5 0 0 1 17 7V10M6 10H18Q20 10 20 12V19Q20 21 18 21H6Q4 21 4 19V12Q4 10 6 10ZM12 14V17"
+                        secret: true
+                        placeholderText: login.setup ? "输入密码" : "密码"
+                        focus: !login.setup
+                        onAccepted: {
+                            if (login.setup)
+                                confirmation.forceActiveFocus()
+                            else
+                                screen.submit()
+                        }
+                    }
+                    Field {
+                        id: confirmation
+                        objectName: "loginConfirmation"
+                        visible: login.setup
+                        label: "确认密码"
+                        iconPath: "M12 2L20 5V11Q20 18 12 22Q4 18 4 11V5ZM8.5 12L11 14.5L16 9.5"
+                        secret: true
+                        placeholderText: "再次输入密码"
+                        onAccepted: screen.submit()
+                    }
+                }
+
+                Text {
+                    objectName: "loginFeedback"
+                    width: parent.width
+                    height: Math.max(screen.compact ? 30 : 36, implicitHeight + 8)
+                    verticalAlignment: Text.AlignVCenter
+                    wrapMode: Text.Wrap
+                    text: screen.problem ? login.error : ""
+                    color: "#ffd0c6"
+                    font.pixelSize: 13
+                    Accessible.role: Accessible.AlertMessage
+                }
+
+                Button {
+                    id: submitButton
+                    objectName: "loginSubmit"
+                    width: parent.width
+                    height: screen.compact ? 44 : 50
+                    text: login.busy ? (login.setup ? "正在创建账户…" : "正在登录…")
+                                     : (login.setup ? "创建账户并进入桌面" : "登录")
+                    onClicked: screen.submit()
+                    contentItem: Item {
+                        Row {
+                            anchors.centerIn: parent
+                            spacing: 8
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: submitButton.text
+                                font.pixelSize: 16
+                                font.weight: Font.DemiBold
+                                color: "#102d50"
+                            }
+                            Symbol {
+                                visible: !login.busy
+                                anchors.verticalCenter: parent.verticalCenter
+                                ink: "#102d50"
+                                outline: "M4 12H20M13 5L20 12L13 19"
+                            }
+                        }
+                    }
+                    background: Rectangle {
+                        radius: 13
+                        antialiasing: true
+                        color: submitButton.down ? "#91bef1" : submitButton.hovered ? "#d9efff" : "#bddfff"
+                        border.color: submitButton.visualFocus ? "#ffffff" : "transparent"
+                        border.width: 2
+                    }
+                    onActiveFocusChanged: if (activeFocus) viewport.showField(submitButton)
+                }
+            }
+        }
+    }
+
+    Connections {
+        target: login
+        function onStateChanged() {
+            if (login.busy || login.error === "") {
+                screen.problem = null
+                return
+            }
+            screen.problem = login.nameError ? username
+                : (login.setup && password.text !== confirmation.text ? confirmation : password)
+            screen.problem.forceActiveFocus()
+            screen.problem.selectAll()
         }
     }
 }

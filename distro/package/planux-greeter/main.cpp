@@ -13,12 +13,14 @@ class Login final : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(bool setup READ setup CONSTANT)
+    Q_PROPERTY(QString account READ account CONSTANT)
+    Q_PROPERTY(bool nameError READ nameError NOTIFY stateChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY stateChanged)
     Q_PROPERTY(QString error READ error NOTIFY stateChanged)
 
 public:
-    explicit Login(bool setup)
-        : m_setup(setup), m_notifier(GREETER_AUTH_FD, QSocketNotifier::Read, this)
+    Login(bool setup, const QString &account)
+        : m_setup(setup), m_account(account), m_notifier(GREETER_AUTH_FD, QSocketNotifier::Read, this)
     {
         connect(&m_notifier, &QSocketNotifier::activated, this, [this] {
             char result = 0;
@@ -27,25 +29,44 @@ public:
                 QCoreApplication::exit(1);
                 return;
             }
-            if (result == 1) {
+            if (result == GREETER_ACCEPTED) {
                 QCoreApplication::quit();
                 return;
             }
             m_busy = false;
+            if (result == GREETER_NAME_TAKEN || result == GREETER_RENAME_FAILED) {
+                setError(result == GREETER_NAME_TAKEN ? QStringLiteral("此用户名已被占用，请换一个。")
+                                                      : QStringLiteral("无法设置用户名，请重试。"), true);
+                return;
+            }
             setError(m_setup ? QStringLiteral("无法设置密码，请重试。")
                              : QStringLiteral("密码不正确，请重试。"));
         });
     }
 
     bool setup() const { return m_setup; }
+    QString account() const { return m_account; }
+    bool nameError() const { return m_nameError; }
     bool busy() const { return m_busy; }
     QString error() const { return m_error; }
 
     // Returns true once the authenticated broker owns this attempt.
-    Q_INVOKABLE bool submit(const QString &password, const QString &confirmation)
+    Q_INVOKABLE bool submit(const QString &username, const QString &password, const QString &confirmation)
     {
         if (m_busy)
             return false;
+        QByteArray name = username.toUtf8();
+        if (m_setup && !greeter_name_valid(name.constData(), size_t(name.size()))) {
+            if (name.isEmpty())
+                setError(QStringLiteral("请输入用户名。"), true);
+            else if (name.front() < 'a' || name.front() > 'z')
+                setError(QStringLiteral("用户名需以小写字母开头。"), true);
+            else if (name.size() > GREETER_NAME_MAX)
+                setError(QStringLiteral("用户名最多 %1 个字符。").arg(GREETER_NAME_MAX), true);
+            else
+                setError(QStringLiteral("仅可使用小写字母、数字、下划线和短横线。"), true);
+            return false;
+        }
         if (m_setup && password != confirmation) {
             setError(QStringLiteral("两次输入的密码不一致。"));
             return false;
@@ -56,15 +77,23 @@ public:
                                                  m_setup ? GREETER_SETUP : GREETER_LOGIN);
         if (!valid) {
             explicit_bzero(secret.data(), size_t(secret.size()));
-            setError(m_setup ? QStringLiteral("密码至少需要 8 个字符，且长度不能超过 255 字节。")
-                             : QStringLiteral("请输入密码。"));
+            if (secret.isEmpty())
+                setError(QStringLiteral("请输入密码。"));
+            else if (secret.size() > GREETER_SECRET_MAX)
+                setError(QStringLiteral("密码不能超过 %1 个 UTF-8 字节。").arg(GREETER_SECRET_MAX));
+            else
+                setError(QStringLiteral("密码不能包含控制字符。"));
             return false;
         }
 
-        const qint64 written = send(GREETER_AUTH_FD, secret.constData(), size_t(secret.size()),
-                                    MSG_NOSIGNAL);
+        iovec parts[] = {{name.data(), size_t(name.size()) + 1},
+                         {secret.data(), size_t(secret.size())}};
+        msghdr message{};
+        message.msg_iov = m_setup ? parts : parts + 1;
+        message.msg_iovlen = m_setup ? 2 : 1;
+        const qint64 written = sendmsg(GREETER_AUTH_FD, &message, MSG_NOSIGNAL);
         explicit_bzero(secret.data(), size_t(secret.size()));
-        if (written != secret.size()) {
+        if (written != secret.size() + (m_setup ? name.size() + 1 : 0)) {
             QCoreApplication::exit(1);
             return false;
         }
@@ -77,13 +106,16 @@ signals:
     void stateChanged();
 
 private:
-    void setError(const QString &error)
+    void setError(const QString &error, bool nameError = false)
     {
         m_error = error;
+        m_nameError = nameError;
         emit stateChanged();
     }
 
     bool m_setup;
+    QString m_account;
+    bool m_nameError = false;
     bool m_busy = false;
     QString m_error;
     QSocketNotifier m_notifier;
@@ -96,7 +128,10 @@ int main(int argc, char **argv)
     if (app.platformName() != QStringLiteral("wayland"))
         return 1;
     QGuiApplication::setApplicationName(QStringLiteral("Planux Login"));
-    Login login(app.arguments().contains(QStringLiteral("--setup")));
+    const auto arguments = app.arguments();
+    if (arguments.size() != 3)
+        return 1;
+    Login login(arguments.at(1) == QStringLiteral("--setup"), arguments.at(2));
     QQuickView view;
     view.setFlags(Qt::Window | Qt::FramelessWindowHint);
     view.setResizeMode(QQuickView::SizeRootObjectToView);

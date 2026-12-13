@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "desktop-account.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -34,7 +35,7 @@ static const char *desktop_runner(const char *desktop)
 
 int main(int argc, char **argv)
 {
-    const struct passwd *account = getpwnam("planux");
+    const struct passwd *account = desktop_account();
     if (!account || account->pw_uid == 0 || account->pw_gid == 0) {
         fprintf(stderr, "Planux: missing unprivileged desktop account\n");
         return 1;
@@ -42,22 +43,29 @@ int main(int argc, char **argv)
 
     uid_t uid = account->pw_uid;
     gid_t gid = account->pw_gid;
-    if (argc == 2 && strcmp(argv[1], "--prepare") == 0) {
-        if (prepare_runtime(uid, gid) == 0)
-            return 0;
-        perror("Planux: initialize desktop runtime directory");
-        return 1;
+    if (argc == 2 && !strcmp(argv[1], "--prepare")) {
+        if (prepare_runtime(uid, gid) < 0) {
+            perror("Planux: initialize desktop runtime directory");
+            return 1;
+        }
+        return puts(account->pw_name) < 0;
     }
+    if (argc == 2 && !strcmp(argv[1], "--account"))
+        return puts(account->pw_name) < 0;
     if (argc != 1)
         return 1;
-    if (initgroups("planux", gid) < 0 || setresgid(gid, gid, gid) < 0 ||
+    if (setenv("HOME", account->pw_dir, 1) < 0 ||
+        setenv("USER", account->pw_name, 1) < 0 || setenv("LOGNAME", account->pw_name, 1) < 0) {
+        perror("Planux: set desktop environment");
+        return 1;
+    }
+    if (initgroups(getenv("USER"), gid) < 0 || setresgid(gid, gid, gid) < 0 ||
         setresuid(uid, uid, uid) < 0) {
         perror("Planux: drop desktop privileges");
         return 1;
     }
-    if (chdir("/home/planux") < 0 || setenv("HOME", "/home/planux", 1) < 0 ||
-        setenv("USER", "planux", 1) < 0 || setenv("LOGNAME", "planux", 1) < 0) {
-        perror("Planux: set desktop environment");
+    if (chdir(getenv("HOME")) < 0) {
+        perror("Planux: enter desktop home");
         return 1;
     }
     const char *runner = desktop_runner(getenv("PLANUX_DESKTOP"));

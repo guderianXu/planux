@@ -12,12 +12,13 @@ PLANUX_DESKTOP_PREVIEW_SITE_METHOD = local
 PLANUX_DESKTOP_PREVIEW_SUBDIR = linux-desktop
 PLANUX_DESKTOP_PREVIEW_SUPPORTS_IN_SOURCE_BUILD = NO
 PLANUX_DESKTOP_PREVIEW_CMAKE_BACKEND = ninja
-PLANUX_DESKTOP_PREVIEW_DEPENDENCIES = sqlite qt6base qt6declarative qt6svg qt6wayland \
+PLANUX_DESKTOP_PREVIEW_DEPENDENCIES = libegl libgles sqlite qt6base qt6declarative qt6svg qt6wayland \
 	libglib2 xlib_libX11 xlib_libXext vulkan-headers vulkan-loader planux-vterm \
 	planux-cjk-font planux-inter fontconfig linux-pam wayland-protocols gsettings-desktop-schemas \
 	planux-librime planux-rime-data \
 	host-wayland qt6shadertools wayland libdrm libgbm libinput libxkbcommon \
-	udev seatd lcms2 libxcb xcb-util-wm libarchive zlib python3
+	udev seatd lcms2 libxcb xcb-util-wm libarchive zlib python3 planux-portal \
+	libpng libexif webp poppler tesseract-ocr gdal
 ifeq ($(BR2_PACKAGE_FFMPEG),y)
 PLANUX_DESKTOP_PREVIEW_DEPENDENCIES += ffmpeg
 endif
@@ -54,7 +55,16 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 		0084-vulkan-occlusion.patch 0085-output-workers.patch 0086-direct-scanout.patch \
 		0087-output-scenes.patch 0088-multi-direct-scanout.patch 0089-video-overlay.patch \
 		0091-output-bindings.patch 0092-yuv-overlay.patch 0093-computer.patch \
-		0094-video-modifiers.patch 0095-cleaner.patch 0096-dock-minimize.patch
+		0094-video-modifiers.patch 0095-cleaner.patch 0096-dock-minimize.patch \
+		0097-wsl-vulkan.patch 0098-wsl-vulkan-frame.patch 0099-dock-recents.patch \
+		0100-wsl-clipboard.patch 0101-dock-exit.patch 0102-terminal-ui.patch
+	$(INSTALL) -d $(@D)/linux-desktop/qt-common
+	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/qt-common/* $(@D)/linux-desktop/qt-common/
+	$(INSTALL) -d $(@D)/linux-desktop/qt-render
+	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/qt-render/* $(@D)/linux-desktop/qt-render/
+	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/tools/plaos-wsl-*-probe.c $(@D)/linux-desktop/qt-render/
+	$(INSTALL) -d $(@D)/linux-desktop/authorization
+	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/authorization/* $(@D)/linux-desktop/authorization/
 	$(INSTALL) -d $(@D)/linux-desktop/cleaner
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/cleaner/* $(@D)/linux-desktop/cleaner/
 	$(INSTALL) -d $(@D)/linux-desktop/computer
@@ -80,7 +90,8 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/apps/*.svg \
 		$(@D)/linux-desktop/data/assets/
 	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/apps/,\
-		planux_apps.cpp planux_apps.h file_job.cpp file_tasks.h) $(@D)/linux-desktop/src/
+		planux_apps.cpp planux_apps.h file_job.cpp file_tasks.h image_session.cpp image_session.h \
+		image_decode.cpp image_decode.h gis_raster.cpp gis_raster.h) $(@D)/linux-desktop/src/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/window-style/planux_typography.h \
 		$(@D)/linux-desktop/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/seat_session.cpp \
@@ -113,6 +124,10 @@ endef
 PLANUX_DESKTOP_PREVIEW_POST_INSTALL_TARGET_HOOKS += PLANUX_DESKTOP_PREVIEW_INSTALL_COMPUTER_SKILL
 
 define PLANUX_DESKTOP_PREVIEW_INSTALL_LOCK_LAUNCHER
+	$(INSTALL) -D -m 0644 $(@D)/linux-desktop/share/xdg-desktop-portal/portals/macoslinux-filechooser.portal \
+		$(TARGET_DIR)/usr/share/xdg-desktop-portal/portals/macoslinux-filechooser.portal
+	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-portal/macoslinux-portals.conf \
+		$(TARGET_DIR)/usr/share/xdg-desktop-portal/macoslinux-portals.conf
 	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/56-planux-ui.conf \
 		$(TARGET_DIR)/etc/fonts/conf.d/56-planux-ui.conf
 	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/planux-run-plaos \

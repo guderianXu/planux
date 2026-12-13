@@ -28,9 +28,14 @@ int main(void)
         const char *renderer = (const char *)glGetString(GL_RENDERER);
         if (renderer) {
             puts(renderer);
+#ifdef PLANUX_NATIVE_EGL
+            if (!strstr(renderer, "llvmpipe") && !strstr(renderer, "softpipe") && !strstr(renderer, "Software Rasterizer"))
+                status = 0;
+#else
             if (!strncmp(renderer, "D3D12 (", 7) && !strstr(renderer, "Basic Render")
                 && !strstr(renderer, "WARP") && !strstr(renderer, "Unknown"))
                 status = 0;
+#endif
         }
         eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     }

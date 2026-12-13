@@ -9,12 +9,34 @@ Planux 0.2 is a source-built x86_64 Linux system with a command-line image and a
 | Image builder | Buildroot 2026.08.1, pinned by SHA-256 in `build.sh` |
 | Kernel | Linux 6.18.63 long-term branch, pinned by kernel.org SHA-256 |
 | C library | glibc for all x86_64 profiles |
-| Init and commands | Planux C source in `src/`, MIT licensed |
+| Init and commands | Planux C source in `src/` plus source-built GNU and Linux tools |
 | Filesystems | Persistent ext4 root with `/data`, plus an EFI System Partition on UEFI images |
 
 Planux 0.2 provides `sh`, `ls`, `cp`, `cat`, `mkdir`, `rm`, `pwd`, `echo`, `printf`, `touch`, `uname`, `sleep`, `true`, `false`, `suspend`, `hibernate`, `poweroff`, and `reboot`. `sh` supports basic quoting, `$NAME` expansion, pipelines, `<`, `>`, `>>`, `;`, script files, and the `cd`, `export`, `unset`, `exit`, and `help` builtins. It is an initial shell, not yet a complete POSIX `sh`: globbing, functions, loops, job control, and command substitution are still to be implemented. See `docs/planux-c-design.md`.
 
-For colored output, use `echo -e '\033[31mred\033[0m'` or `printf '\033[32m%s\033[0m\n' green`. `ls` colors file types on an interactive terminal; use `ls --color=always` to retain colors when redirecting output, or `ls --color=never` to suppress them. `printf` currently supports `%s`, `%d`, `%c`, `%b`, `%%`, and common backslash escapes.
+For colored output, use `echo -e '\033[31mred\033[0m'` or `printf '\033[32m%s\033[0m\n' green`. `ls` colors file types on an interactive terminal; use `ls --color=always` to retain colors when redirecting output, or `ls --color=never` to suppress them.
+
+## Command compatibility
+
+Both profiles build GNU coreutils, grep, sed, gawk and findutils from the
+release sources pinned by Buildroot. The original Planux entry points remain
+in `/bin`. Extended options for ls, cp, rm, cat, touch, sleep and printf use
+the target's single-binary `/usr/bin/coreutils` with the original argument
+vector. Shell builtins still take precedence; use `/bin/printf` to test the
+external command. The host-only C tests do not need GNU dispatch enabled.
+
+The desktop adds archive tools (including `7z` via p7zip's full `7za`),
+editors, pagers, filesystem and network utilities. BIND supplies client
+tools only, not a DNS service. Planux builds `xdg-open` and `xdg-mime` from
+`src/xdg.c` against GIO. They open files and URIs, query file types and
+default handlers, and set per-user defaults; they do not install MIME
+definitions. The target Qt build provides native qmake and qtpaths, not
+SDK wrappers referring to the builder's home directory.
+
+Run `/bin/dash distro/tests/command-tools.sh` on a new desktop installation.
+The build also checks the staged command paths before packaging. For an
+isolated check of a staged directory, use
+`sh distro/tests/command-tools.sh --check-root /path/to/target`.
 
 ## Build in WSL
 
@@ -58,6 +80,28 @@ default, with Sway available for startup recovery. The UEFI builder accepts
 and `--weston` for the development preview. The kernel
 option `planux.desktop=weston|sway|plaos` takes precedence over the older
 `planux.sway=1` flag. The last recognized explicit choice wins.
+
+The desktop configuration defaults to GCC and G++ 15.3.0 for `cc` and
+`c++`. It uses the matching Linux x86-64 Buildroot SDK drivers with the
+installed system headers, libraries and binutils. It also ships CMake,
+CTest, Ninja, Make, patch, pkg-config and Qt 6.12 development files.
+Buildroot builds the target Qt tools alongside the host tools. After its
+normal cleanup, the desktop profile restores the matching headers and
+CMake packages from staging. The command-line profile stays unchanged.
+To check a new desktop installation from the repository root, run
+
+```sh
+cmake -S distro/tests/qt-development -B "$HOME/planux-qt-check" -G Ninja
+cmake --build "$HOME/planux-qt-check"
+ctest --test-dir "$HOME/planux-qt-check" --output-on-failure
+```
+
+This checks native C++ compilation, moc, uic, rcc and Qt Widgets offscreen.
+Run `python3 distro/tests/native-gcc.py` inside Planux to verify the C,
+C++ and NVCC defaults without requiring GPU access. For CMake projects
+previously configured with Clang, use a fresh build directory when switching.
+It leaves the running desktop and system images untouched. The full system
+builder still needs the separate Linux host prerequisites listed above.
 
 Set `PLANUX_DESKTOP_SWAY=0` for both desktop and UEFI builds to omit Sway
 and wlroots. This profile has separate output and release paths containing
@@ -134,7 +178,7 @@ To check the animation without building an image, run
 with Qt 6 SVG. An optional output directory receives six seconds of preview frames.
 
 The default boot starts the graphical greeter, then runs Plaos as the
-`planux` user. Weston hosts the greeter and exits before the desktop starts.
+local desktop user. Weston hosts the greeter and exits before the desktop starts.
 Ending an established session returns to the greeter. The USB root filesystem
 persists `/data` and `/home/planux`. The explicit Weston development preview
 runs as root and provides a local root console.
@@ -177,11 +221,21 @@ a gallery, local images and the photo picker remain available.
 
 ### Plaos and Sway laptop sessions
 
-Use the shared desktop filesystem. On first boot the
-graphical greeter asks for a password for `planux`. Use the same password
-to log in on subsequent boots and unlock the desktop. The menu bar
+Use the shared desktop filesystem. On first boot choose a local username,
+enter a nonempty password and confirm it. Passwords can use up to 511 UTF-8
+bytes, matching the native lock screen. The username
+starts with a lowercase ASCII letter and may contain lowercase ASCII letters,
+digits, underscores and hyphens, up to 32 characters. You can keep `planux`.
+The login name changes while the UID, primary group and `/home/planux` stay
+the same. Existing accounts with a password go directly to the login screen.
+Use that password for later logins and to unlock the desktop. The menu bar
 shows kernel battery status and exposes Wi-Fi, power profiles, and session
 actions when the corresponding device or service is available.
+
+Run `bash distro/tests/greeter.sh` on a Linux Qt host for the form and
+login protocol tests. `bash distro/tests/greeter-account.sh` exercises
+user renaming and PAM in private Linux namespaces with disposable accounts.
+It requires unprivileged user namespaces, shadow-utils and Linux-PAM.
 
 To select Sway directly for a recovery disk, use the following command.
 
@@ -248,8 +302,10 @@ EGL and GLX between Mesa and NVIDIA. The package also installs the NVIDIA GBM an
 Vulkan ICD, NVML, `nvidia-smi` and CUDA driver libraries.
 
 The desktop includes CUDA Toolkit 13.5.1 with the runtime, NVRTC,
-NVJitLink, cuBLAS, CUPTI, NVIDIA development tools and a native Clang host
-compiler. The toolkit is under `/usr/local/cuda`. `nvcc` is on the default
+NVJitLink, cuBLAS, CUPTI and NVIDIA development tools. NVCC uses
+`/usr/bin/g++` by default. Set `NVCC_CCBIN=/usr/local/cuda/host/bin/clang++`
+to select the bundled Clang toolchain, or pass `-ccbin` per invocation.
+The toolkit is under `/usr/local/cuda`. `nvcc` is on the default
 PATH and applications can load the CUDA libraries from the system library
 path. The desktop uses Dash for `/bin/sh` so the POSIX shell commands
 launched by `nvcc` work. The desktop session and login shells set
@@ -349,20 +405,40 @@ another device.
 Launch **Planux Codex** from the application launcher or run `planux-codex`.
 For a WSLg session, launch it from PowerShell with
 `wsl.exe -d planux_os -u planux --cd ~ --exec /usr/bin/planux-codex`.
+The desktop entry and command both launch through `planux-qt-run`. On Wayland,
+automatic selection tries Vulkan, then OpenGL/EGL, then software rendering.
+Run `PLANUX_QT_TRACE=1 planux-codex` to inspect the selected backend and GPU.
+The standalone `--web` service skips display and graphics probes.
+
 This is a Planux Qt Quick client for the local `codex app-server`. It shares
 the CLI account and local conversation history. Press **Ctrl+,** to open
 settings. Use **Esc** to return from a form or go back to the conversation.
 The current draft stays in place. In **设置 → 账户与登录**
-choose ChatGPT device login, a local Codex `auth.json`, or OpenAI API key
-login. Importing a file replaces the current CLI login after confirmation.
-It requires file-based credential storage. The client checks the file with
+choose ChatGPT device login, **粘贴 auth.json**, or OpenAI API key login.
+Copy your full JSON text, click the paste area or press **Ctrl+V**, then
+confirm to replace the shared local login. The desktop keeps the pasted text
+hidden and leaves the system clipboard unchanged. This option requires
+file-based credential storage. The client checks the pasted data with
 `codex login status` in a temporary directory before committing it with
 owner-only permissions. This checks the format, not the online validity.
-Select a project with **Ctrl+O** or the folder menu in the composer, start
-a conversation with **Ctrl+N**, attach an image with **+**, and send with
-**Enter**. **Shift+Enter** inserts a newline. **Ctrl+.** interrupts a turn.
+Select a project with **Ctrl+O** or click the folder name in the composer.
+The adjacent arrow lists recent projects and Codex Cloud. In a Plaos session,
+project selection, image attachments and TLS files use Finder
+through the system FileChooser portal. Other desktops use their native Qt
+dialog support. Start a conversation with **Ctrl+N** and send with **Enter**.
+**Shift+Enter** inserts a newline. **Ctrl+.** interrupts a turn.
 **Ctrl+K** searches the 60 most recently updated conversations. The client
 handles one active turn at a time. Command and file approvals apply once.
+
+Both the desktop and web composer accept pasted screenshots (**Ctrl+V**),
+dropped images and multiple files selected with **+**. On mobile, the web
+camera button requests a photo from the device. Tap a thumbnail to zoom
+or browse, or use **×** to remove it before sending. Text is optional.
+Use a model that accepts image input. Each message can contain up to eight
+PNG, JPEG or WebP images totaling 16 MiB, with at most 50 megapixels and
+16,384 pixels per side per image. WebP is converted to PNG and the size
+limit also applies after conversion. The browser keeps drafts in memory
+and uploads photos only on send. Sent images become part of Codex history.
 
 **桌面控制** starts enabled when the local `plaos` MCP server and Wayland
 are available. Planux Codex and `codex-computer` automatically approve

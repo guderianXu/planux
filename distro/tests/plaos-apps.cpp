@@ -1,4 +1,16 @@
 #include "planux_apps.h"
+#include "image_decode.h"
+#include "image_session.h"
+#include <QPdfWriter>
+#include "gis_raster.h"
+#include <gdal.h>
+#include <ogr_srs_api.h>
+#include <QPainter>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusObjectPath>
+#include <webp/encode.h>
+#include <webp/mux.h>
 #include "desktop_input_router.h"
 #include "finder/finder_model.h"
 #include "finder/text_document.h"
@@ -13,6 +25,26 @@
 #include <QtTest>
 #include <QDirIterator>
 
+class ChooserStub final : public QObject {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.portal.FileChooser")
+public:
+    bool multiple = false;
+    bool cancel = false;
+public slots:
+    QDBusObjectPath OpenFile(const QString &, const QString &, const QVariantMap &options) {
+        auto bus = QDBusConnection::sessionBus();
+        multiple = options.value("multiple").toBool() && options.contains("filters");
+        const auto handle = "/org/freedesktop/portal/desktop/request/" +
+            bus.baseService().mid(1).replace('.', '_') + "/" + options["handle_token"].toString();
+        auto response = QDBusMessage::createSignal(handle, "org.freedesktop.portal.Request", "Response");
+        response << uint(cancel ? 1 : 0) << QVariantMap{{"uris", QStringList{
+            QUrl::fromLocalFile("/tmp/中文 %23 #1.jpg").toString(QUrl::FullyEncoded), "file:///tmp/b.png"}}};
+        QTimer::singleShot(10, this, [bus, response] { bus.send(response); });
+        return QDBusObjectPath(handle);
+    }
+};
+
 class AppsTest : public QObject {
     Q_OBJECT
     const QString home = QDir::homePath();
@@ -25,6 +57,298 @@ class AppsTest : public QObject {
         return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
     }
 private slots:
+    void bigTiff() {
+        QTemporaryDir dir;
+        GDALAllRegister();
+        const QString path = dir.filePath("航测 影像 #01.TIF");
+        const char *options[] = {"TILED=YES", "BIGTIFF=YES", "SPARSE_OK=YES", "COMPRESS=DEFLATE", nullptr};
+        auto dataset = GDALCreate(GDALGetDriverByName("GTiff"), path.toUtf8(), 320000, 240000, 1,
+                                  GDT_UInt16, const_cast<char **>(options));
+        QVERIFY(dataset);
+        double affine[] = {300000, 0.5, 0.1, 4000000, 0.2, -0.5};
+        QCOMPARE(GDALSetGeoTransform(dataset, affine), CE_None);
+        auto spatial = OSRNewSpatialReference(nullptr);
+        QCOMPARE(OSRImportFromEPSG(spatial, 32650), OGRERR_NONE);
+        QCOMPARE(GDALSetSpatialRef(dataset, spatial), CE_None);
+        OSRDestroySpatialReference(spatial);
+        auto band = GDALGetRasterBand(dataset, 1);
+        GDALSetRasterNoDataValue(band, 0);
+        quint16 pixels[] = {0, 15000, 32000, 65535};
+        QCOMPARE(GDALRasterIO(band, GF_Write, 301345, 220678, 2, 2, pixels, 2, 2, GDT_UInt16, 0, 0), CE_None);
+        GDALClose(dataset);
+        const auto oldSize = QFileInfo(path).size();
+        QVERIFY(oldSize < (32 << 20));
+        const auto meter = std::make_shared<Picture::Meter>();
+        QElapsedTimer elapsed;
+        elapsed.start();
+        const auto preview = Picture::read(path, 1536, 1, {}, meter);
+        QVERIFY2(!preview.image.isNull(), qPrintable(preview.error));
+        QCOMPARE(preview.size, QSize(320000, 240000));
+        QVERIFY(preview.info["格式"].toString().contains("BigTIFF"));
+        QVERIFY(preview.raster.sparse);
+        QCOMPARE(preview.raster.transform.size(), 6);
+        QCOMPARE(preview.raster.transform.at(2).toDouble(), 0.1);
+        QVERIFY(Picture::readRaster(path, 1536, {}, meter, {}, true).image.isNull());
+        QVERIFY(preview.bytes() <= 1536 * 1536 * 4);
+        const auto tile = Picture::read(path, 1024, 1, QRect(301345, 220678, 2, 2), meter);
+        QCOMPARE(tile.image.size(), QSize(2, 2));
+        QCOMPARE(tile.image.pixelColor(0, 0).alpha(), 0);
+        QVERIFY(tile.image.pixelColor(1, 1).red() > tile.image.pixelColor(1, 0).red());
+        QVERIFY(preview.info["坐标系"].toString().contains("32650"));
+        QCOMPARE(QFileInfo(path).size(), oldSize);
+        QVERIFY(!QFileInfo::exists(path + ".ovr"));
+        qInfo() << "Sparse BigTIFF: preview and pixel window" << elapsed.elapsed() << "ms";
+    }
+    void floatElevation() {
+        QTemporaryDir dir;
+        GDALAllRegister();
+        const auto path = dir.filePath("高程.tif");
+        auto ds = GDALCreate(GDALGetDriverByName("GTiff"), path.toUtf8(), 4, 1, 1, GDT_Float32, nullptr);
+        QVERIFY(ds);
+        auto band = GDALGetRasterBand(ds, 1);
+        GDALSetRasterNoDataValue(band, -9999);
+        float data[] = {-9999, -70, 15, 100};
+        QCOMPARE(GDALRasterIO(band, GF_Write, 0, 0, 4, 1, data, 4, 1, GDT_Float32, 0, 0), CE_None);
+        GDALClose(ds);
+        auto meter = std::make_shared<Picture::Meter>();
+        const auto preview = Picture::readRaster(path, 512, {}, meter);
+        QCOMPARE(preview.image.pixelColor(0, 0).alpha(), 0);
+        QCOMPARE(preview.image.pixelColor(1, 0), QColor(Qt::black));
+        QCOMPARE(preview.image.pixelColor(2, 0).red(), 128);
+        QCOMPARE(preview.image.pixelColor(3, 0), QColor(Qt::white));
+        const auto single = Picture::readRaster(path, 512, QRect(2, 0, 1, 1), meter, preview.raster);
+        QCOMPARE(single.image.pixelColor(0, 0).red(), 128);
+    }
+    void rasterPyramids() {
+        GDALAllRegister();
+        QTemporaryDir dir;
+        const QString path = dir.filePath("多光谱 #1.tiff");
+        const char *options[] = {"TILED=YES", "COMPRESS=DEFLATE", nullptr};
+        auto dataset = GDALCreate(GDALGetDriverByName("GTiff"), path.toUtf8(), 4096, 2048, 4, GDT_Byte,
+                                  const_cast<char **>(options));
+        QVERIFY(dataset);
+        for (int index = 1; index <= 4; ++index) {
+            auto band = GDALGetRasterBand(dataset, index);
+            QCOMPARE(GDALFillRaster(band, index * 32, 0), CE_None);
+        }
+        GDALClose(dataset);
+        const auto source = read(path);
+        auto meter = std::make_shared<Picture::Meter>();
+        const auto rgb = Picture::readRaster(path, 1024, {}, meter);
+        QCOMPARE(rgb.raster.bands, 4);
+        QCOMPARE(rgb.image.pixelColor(5, 5).red(), 32);
+        QCOMPARE(rgb.image.pixelColor(5, 5).blue(), 96);
+        Picture::RasterStyle style;
+        style.selected = 2;
+        const auto gray = Picture::readRaster(path, 512, {}, meter, style);
+        QCOMPARE(gray.image.pixelColor(4, 4).red(), 64);
+        QCOMPARE(gray.image.pixelColor(4, 4).blue(), 64);
+        meter->stop = true;
+        QVERIFY(!Picture::buildPyramid(path, meter).isEmpty());
+        meter->stop = false;
+        const auto error = Picture::buildPyramid(path, meter);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        const auto cached = Picture::readRaster(path, 512, {}, meter);
+        QVERIFY(cached.raster.cached);
+        QVERIFY(cached.info["读取层级"].toString().startsWith("本地金字塔"));
+        QCOMPARE(cached.image.size(), QSize(512, 256));
+        QCOMPARE(cached.image.pixelColor(5, 5).red(), 32);
+        const auto detail = Picture::readRaster(path, 800, QRect(1200, 900, 800, 600), meter);
+        QVERIFY(detail.info["读取层级"].toString().startsWith("原文件"));
+        QVERIFY(Picture::removePyramid(path));
+        QCOMPARE(read(path), source);
+        QVERIFY(!QFileInfo::exists(path + ".ovr"));
+        dataset = GDALOpen(path.toUtf8(), GA_ReadOnly);
+        int levels[] = {2, 4, 8};
+        QCOMPARE(GDALBuildOverviews(dataset, "NEAREST", 3, levels, 0, nullptr, nullptr, nullptr), CE_None);
+        GDALClose(dataset);
+        QVERIFY(QFileInfo::exists(path + ".ovr"));
+        const auto existing = Picture::readRaster(path, 512, {}, meter);
+        QCOMPARE(existing.info["源概览层数"].toString(), QString("3"));
+        QVERIFY(existing.info["读取层级"].toString().contains("512 × 256"));
+        QCOMPARE(read(path), source);
+    }
+    void chooser() {
+        if (!qEnvironmentVariableIsSet("PLANUX_ISOLATED_CHOOSER_TEST")) QSKIP("Requires disposable session bus");
+        auto bus = QDBusConnection::sessionBus();
+        ChooserStub stub;
+        QVERIFY(bus.registerService("org.freedesktop.portal.Desktop"));
+        QVERIFY(bus.registerObject("/org/freedesktop/portal/desktop", &stub, QDBusConnection::ExportAllSlots));
+        ImageSession session(this);
+        QSignalSpy chosen(&session, &ImageSession::chosen);
+        const auto desktop = qgetenv("PLANUX_DESKTOP");
+        qputenv("PLANUX_DESKTOP", "plaos");
+        QVERIFY(session.choose("open", "/tmp/中文 %23 #1.jpg", ""));
+        QTRY_COMPARE(chosen.size(), 1);
+        QCOMPARE(chosen.first().at(1).toStringList(), QStringList({"/tmp/中文 %23 #1.jpg", "/tmp/b.png"}));
+        QVERIFY(stub.multiple);
+        stub.cancel = true;
+        QVERIFY(session.choose("open", "", ""));
+        QTRY_VERIFY(!session.choosing());
+        QCOMPARE(chosen.size(), 1);
+        qputenv("PLANUX_DESKTOP", desktop);
+        bus.unregisterObject("/org/freedesktop/portal/desktop");
+        bus.unregisterService("org.freedesktop.portal.Desktop");
+    }
+    void largeJpeg() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("large.jpg");
+        QImage original(12000, 8000, QImage::Format_Grayscale8);
+        original.fill(Qt::gray);
+        QVERIFY(original.save(path, "JPEG"));
+        original = {};
+        auto progress = std::make_shared<Picture::Meter>();
+        const auto preview = Picture::read(path, 1536, 1, {}, progress);
+        QVERIFY2(!preview.image.isNull(), qPrintable(preview.error));
+        QCOMPARE(preview.size, QSize(12000, 8000));
+        QCOMPARE(preview.image.size(), QSize(1536, 1024));
+        QVERIFY(preview.bytes() <= 1536 * 1024 * 4);
+        const auto tile = Picture::read(path, 1200, 1, QRect(5200, 3600, 1200, 800), progress);
+        QCOMPARE(tile.image.size(), QSize(1200, 800));
+        ImageSession session(this);
+        QTimer heartbeat;
+        QSignalSpy ticks(&heartbeat, &QTimer::timeout);
+        QSignalSpy changes(&session, &ImageSession::progressChanged);
+        heartbeat.start(5);
+        session.load(path, 1536, 1);
+        QVERIFY(!session.task().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(session.task().isEmpty(), 10000);
+        QVERIFY(!ticks.isEmpty());
+        QVERIFY(changes.size() >= 2);
+        QCOMPARE(session.dimensions(), preview.size);
+        QVERIFY(session.canDetail());
+    }
+    void picturePipeline() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("大图 #2.png");
+        QImage image(6400, 3200, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        image.setPixelColor(131, 77, Qt::red);
+        QVERIFY(image.save(path));
+        auto meter = std::make_shared<Picture::Meter>();
+        const auto small = Picture::read(path, 800, 1, {}, meter);
+        QCOMPARE(small.size, image.size());
+        QCOMPARE(small.image.size(), QSize(800, 400));
+        QVERIFY(meter->percent > 0);
+        const auto tile = Picture::read(path, 300, 1, QRect(100, 50, 200, 200), meter);
+        QCOMPARE(tile.image.pixelColor(31, 27), QColor(Qt::red));
+        meter->stop = true;
+        QVERIFY(Picture::read(path, 800, 1, {}, meter).image.isNull());
+        QVariantList edits{QVariantMap{{"kind", "rotate"}}, QVariantMap{{"kind", "crop"},
+            {"x", 0.0}, {"y", 0.0}, {"w", 0.5}, {"h", 1.0}}};
+        const auto edited = Picture::apply(small.image, edits);
+        QCOMPARE(edited.size(), QSize(200, 800));
+        const auto dest = dir.filePath("导出.jpg");
+        QVERIFY(Picture::save(edited, dest, 85, false).isEmpty());
+        QVERIFY(!Picture::save(edited, dest, 85, false).isEmpty());
+        QCOMPARE(QImage(dest).size(), edited.size());
+        QCOMPARE(QImage(path).size(), image.size());
+        const auto pdf = dir.filePath("两页.pdf");
+        {
+            QPdfWriter writer(pdf);
+            QPainter painter(&writer);
+            painter.drawText(100, 500, "one");
+            QVERIFY(writer.newPage());
+            painter.drawText(100, 500, "two");
+        }
+        auto page = Picture::read(pdf, 640, 2, {}, std::make_shared<Picture::Meter>());
+        QCOMPARE(page.pages, 2);
+        QVERIFY(!page.image.isNull());
+    }
+    void viewerOrder() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString first = dir.filePath("图 2.png"), last = dir.filePath("图 10.png");
+        QVERIFY(write(last, "a"));
+        QVERIFY(write(first, "b"));
+        auto result = FileJob::run("images", {last}, {}, false, std::make_shared<std::atomic_bool>(false));
+        QCOMPARE(result["paths"].toStringList(), QStringList({first, last}));
+    }
+    void viewerTools() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QImage original(900, 220, QImage::Format_RGB32);
+        original.fill(Qt::white);
+        QPainter paint(&original);
+        paint.setFont(QFont("DejaVu Sans", 64));
+        paint.drawText(original.rect(), Qt::AlignCenter, "PLANUX 2026");
+        paint.end();
+        auto progress = std::make_shared<Picture::Meter>();
+        QString error;
+        const auto letters = Picture::recognize(original, progress, error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QVERIFY2(letters.contains("2026"), qPrintable(letters));
+        const auto path = dir.filePath("测试 #01.png");
+        const auto other = dir.filePath("测试 %02.png");
+        QVERIFY(original.save(path));
+        QVERIFY(original.copy(0, 0, 80, 60).save(other));
+        ImageSession session(this);
+        QSignalSpy notices(&session, &ImageSession::notice);
+        QSignalSpy failed(&session, &ImageSession::failed);
+        session.load(path, 1800, 1);
+        session.load(other, 1800, 1);
+        QTRY_VERIFY(session.task().isEmpty());
+        QCOMPARE(session.dimensions(), QSize(80, 60));
+        session.render({QVariantMap{{"kind", "rotate"}}});
+        QTRY_VERIFY(session.task().isEmpty());
+        QCOMPARE(session.dimensions(), QSize(60, 80));
+        session.exportTo(dir.filePath("a.png"), 0, 90, false);
+        QTRY_VERIFY(session.task().isEmpty());
+        QCOMPARE(QImage(dir.filePath("a.png")).size(), QSize(60, 80));
+        session.batch({path, other}, dir.path(), "jpg", 300, 90);
+        QTRY_VERIFY(session.task().isEmpty());
+        QCOMPARE(QImage(dir.filePath("测试 #01-导出.jpg")).width(), 300);
+        QCOMPARE(QImage(dir.filePath("测试 %02-导出.jpg")).size(), QSize(80, 60));
+        QCOMPARE(notices.size(), 1);
+        session.load(path, 1800, 1);
+        session.cancel();
+        QTest::qWait(100);
+        QVERIFY(session.dimensions().isEmpty());
+        QCOMPARE(failed.size(), 0);
+    }
+    void animatedImages() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("two.gif");
+        const auto gif = QByteArray::fromHex("47494638396101000100800000000000ffffff"
+            "21f90400050000002c0000000001000100000202440100"
+            "21f90400080000002c00000000010001000002024c01003b");
+        QVERIFY(write(path, gif));
+        const auto frame = Picture::read(path, 1536, 1, {}, std::make_shared<Picture::Meter>());
+        QCOMPARE(frame.animation.size(), 2);
+        QVERIFY(frame.animation[0].pixelColor(0, 0) != frame.animation[1].pixelColor(0, 0));
+        QCOMPARE(frame.delays, QList<int>({50, 80}));
+        const auto still = dir.filePath("test.webp");
+        const uint8_t pixels[] = {255, 0, 0, 0, 255, 0};
+        uint8_t *encoded = nullptr;
+        const auto length = WebPEncodeLosslessRGB(pixels, 2, 1, 6, &encoded);
+        QVERIFY(length > 0);
+        QVERIFY(write(still, QByteArray(reinterpret_cast<char *>(encoded), length)));
+        WebPFree(encoded);
+        const auto webp = Picture::read(still, 1024, 1, {}, std::make_shared<Picture::Meter>());
+        QCOMPARE(webp.image.pixelColor(1, 0), QColor(Qt::green));
+        auto *encoder = WebPAnimEncoderNew(2, 1, nullptr);
+        QVERIFY(encoder);
+        for (int index = 0; index < 2; ++index) {
+            WebPPicture picture;
+            QVERIFY(WebPPictureInit(&picture));
+            picture.width = 2;
+            picture.height = 1;
+            picture.use_argb = 1;
+            const uint8_t blue[] = {0, 0, 255, 0, 0, 255};
+            QVERIFY(WebPPictureImportRGB(&picture, index ? blue : pixels, 6));
+            QVERIFY(WebPAnimEncoderAdd(encoder, &picture, index * 100, nullptr));
+            WebPPictureFree(&picture);
+        }
+        QVERIFY(WebPAnimEncoderAdd(encoder, nullptr, 200, nullptr));
+        WebPData data{};
+        QVERIFY(WebPAnimEncoderAssemble(encoder, &data));
+        WebPAnimEncoderDelete(encoder);
+        QVERIFY(write(still, QByteArray(reinterpret_cast<const char *>(data.bytes), data.size)));
+        WebPDataClear(&data);
+        const auto movie = Picture::read(still, 1024, 1, {}, std::make_shared<Picture::Meter>());
+        QCOMPARE(movie.animation.size(), 2);
+        QCOMPARE(movie.delays, QList<int>({100, 100}));
+    }
     void documents() {
         const QString dest = home + "/note.txt";
         TextDocument doc;
@@ -220,6 +544,17 @@ Window {
         QCOMPARE(imageRequest.size(), 1);
         QCOMPARE(imageRequest.at(0).first().toString(), path);
         engine.rootContext()->setContextProperty("imagePath", path);
+        QTemporaryDir geoDir;
+        const auto geoPath = geoDir.filePath("地图 #1.tif");
+        GDALAllRegister();
+        const char *geoOptions[] = {"TILED=YES", "BIGTIFF=YES", "SPARSE_OK=YES", nullptr};
+        auto geo = GDALCreate(GDALGetDriverByName("GTiff"), geoPath.toUtf8(), 320000, 240000, 1,
+                              GDT_UInt16, const_cast<char **>(geoOptions));
+        QVERIFY(geo);
+        double affine[] = {300000, .5, .1, 4000000, .2, -.5};
+        QCOMPARE(GDALSetGeoTransform(geo, affine), CE_None);
+        GDALClose(geo);
+        engine.rootContext()->setContextProperty("geoPath", geoPath);
         QQmlComponent component(&engine);
         component.setData(R"(
 import QtQuick
@@ -231,6 +566,16 @@ Window {
     property point contentGlobalOrigin: Qt.point(0, 0)
     property int count: host.editorWindows.length
     property bool loaded: viewer.ready && viewer.siblings.length === 2
+    property bool geoLoaded: viewer.ready && viewer.raster && viewer.session.sparse
+    property bool geoDetail: viewer.ready && viewer.raster && !viewer.session.sparse
+        && viewer.session.region.x <= 301345 && viewer.session.region.x + viewer.session.region.width > 301345
+        && viewer.session.region.y <= 220678 && viewer.session.region.y + viewer.session.region.height > 220678
+    function openGeo() { viewer.openImage(geoPath) }
+    function inspectGeo() {
+        viewer.jumpTo(301345, 220678)
+        return viewer.coordinates(1, 2)
+    }
+    function restorePhoto() { viewer.openImage(imagePath) }
     property bool opened: picker.visible && !!picker.browser
     property bool splitOK: terminal.split && terminal.sessionCount === 2
     property int routes: sidebar.allRoutes().length
@@ -250,6 +595,18 @@ Window {
         terminal.toggleSplit()
     }
     function testRotate() { viewer.command("rotate"); return viewer.rotated }
+    function testPhoto() {
+        viewer.command("nextImage")
+        viewer.command("prevImage")
+        viewer.command("info")
+        viewer.editing = true
+        return viewer.path === imagePath && viewer.inspector
+    }
+    function testZoom() {
+        viewer.resizeView(16)
+        viewer.resizeView(20, 123, 140)
+        return viewer.factor
+    }
     function testEditor() {
         const w = host.editorWindows[0]
         w.textEditorItem.text = "one two one"
@@ -269,6 +626,16 @@ Window {
         QVERIFY2(root, qPrintable(component.errorString()));
         QCOMPARE(root->property("count").toInt(), 2);
         QTRY_VERIFY(root->property("loaded").toBool());
+        auto *window = root->findChild<QQuickWindow *>("imageViewerWindow");
+        QVERIFY(window);
+        auto *viewport = window->findChild<QObject *>("photoViewport");
+        QVERIFY(viewport);
+        QVariant zoom;
+        QVERIFY(QMetaObject::invokeMethod(root.data(), "testZoom", Q_RETURN_ARG(QVariant, zoom)));
+        QCOMPARE(zoom.toDouble(), 20.0);
+        const auto viewportWidth = viewport->property("width").toDouble();
+        const auto anchor = (viewport->property("contentX").toDouble() + 123) / 20;
+        QVERIFY(qAbs(anchor - (60 + (123 - viewportWidth / 2) / 16)) < 0.5);
         QVERIFY(root->property("opened").toBool());
         QVERIFY(root->property("splitOK").toBool());
         QVERIFY(root->property("routes").toInt() >= 20);
@@ -278,6 +645,18 @@ Window {
         QVERIFY(QMetaObject::invokeMethod(root.data(), "testTools", Q_RETURN_ARG(QVariant, checked)));
         QVERIFY(checked.toBool());
         QVariant rotated;
+        QVERIFY(QMetaObject::invokeMethod(root.data(), "testPhoto", Q_RETURN_ARG(QVariant, checked)));
+        QVERIFY(checked.toBool());
+        QTRY_VERIFY(root->property("loaded").toBool());
+        QVERIFY(QMetaObject::invokeMethod(root.data(), "openGeo"));
+        QTRY_VERIFY(root->property("geoLoaded").toBool());
+        QVariant coordinates;
+        QVERIFY(QMetaObject::invokeMethod(root.data(), "inspectGeo", Q_RETURN_ARG(QVariant, coordinates)));
+        QVERIFY(coordinates.toString().contains("300001.000000"));
+        QVERIFY(coordinates.toString().contains("3999999.050000"));
+        QTRY_VERIFY(root->property("geoDetail").toBool());
+        QVERIFY(QMetaObject::invokeMethod(root.data(), "restorePhoto"));
+        QTRY_VERIFY(root->property("loaded").toBool());
         QVERIFY(QMetaObject::invokeMethod(root.data(), "testRotate", Q_RETURN_ARG(QVariant, rotated)));
         QVERIFY(rotated.toBool());
         services.refreshVolumes();

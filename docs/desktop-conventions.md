@@ -6,9 +6,11 @@
 
 Plaos 独立合成器使用 `SystemTitleBar`、共享 `WindowControls` 和 Wayland AppMenu。Planux 的 Sway 会话复用 Plaos 顶栏和内置应用菜单。普通 GTK 3、Qt 6 窗口走工具包原生标题栏，分别使用 Planux GTK 主题和 Qt Wayland 窗口装饰。绿键进入全屏，按住 Alt 点击绿键可缩放。工具包收起全屏标题栏时，可用 **Super + F** 退出全屏。**Super + −** 恢复最小化的窗口。自绘标题栏由应用适配。
 
+Dock 默认保留固定的应用和正在运行的应用。未固定的应用退出后，图标随之消失。若要保留最近使用的三个未固定应用，可在“系统设置 → 桌面与程序坞”中打开“在程序坞中显示最近使用的 App”。
+
 Dock 通过窗口事件更新运行指示和窗口列表。黄键默认将窗口最小化至原应用图标，单击图标可恢复窗口，右键可按标题选择窗口。在系统设置的“桌面与程序坞”中关闭“将窗口最小化至应用程序图标”后，每个最小化窗口会在分隔线后单独显示一个带黄色减号的图标。通过 Dock 隐藏应用时，重新显示只恢复这次隐藏的窗口。
 
-Plaos 合成器在原生 Vulkan 和 WSLg OpenGL 下默认使用“神奇效果”，窗口朝程序坞图标弯曲收拢，恢复时反向展开。选择“缩放效果”、使用软件渲染或无法取得图标位置时，窗口使用缩放动画。Sway 会话的窗口动画由 Sway 管理。
+Plaos 合成器在原生 Vulkan 和 WSLg 硬件加速模式下默认使用“神奇效果”，窗口朝程序坞图标弯曲收拢，恢复时反向展开。选择“缩放效果”、使用软件渲染或无法取得图标位置时，窗口使用缩放动画。Sway 会话的窗口动画由 Sway 管理。
 
 Sway 会话尚缺少 Plaos 的外部 Wayland 菜单连接。应用未导出菜单时保留原命令入口，待其提供可用接入方式后再迁移。
 
@@ -26,15 +28,17 @@ Sway 会话尚缺少 Plaos 的外部 Wayland 菜单连接。应用未导出菜�
 
 ## WSLg 桌面窗口
 
-在安装了 [WSL 启动脚本](../distro/tools/plaos-wsl) 的 planux_os 中，运行 `wsl -d planux_os -- plaos` 打开桌面。拖动最上方的「Planux · Plaos」标题栏可以移动整个窗口，拖动外框可以调整大小。窗口未最大化或全屏时，也可以在桌面内按住 Ctrl + Alt，左键拖动窗口，右键拖动离指针最近的角。
+在安装了 [WSL 启动脚本](../distro/tools/plaos-wsl) 的 planux_os 中，运行 `wsl -d planux_os -- plaos` 打开桌面。拖动最上方「Planux · Plaos」标题栏的空白处可以移动整个桌面，拖动外框或四角可以调整大小。Vulkan 模式下，外层窗口的红、黄、绿按钮分别用于关闭、最小化、最大化或还原。双击标题栏也可以在最大化与还原之间切换。标题栏下方的菜单仍由当前 Plaos 应用控制。窗口未最大化或全屏时，也可以在桌面内按住 Ctrl + Alt，左键拖动窗口，右键拖动离指针最近的角。
 
 默认开启高清模式，按 WSLg 提供的屏幕像素密度绘制。`--hidpi` 仍然可用。在 200% 缩放下，高清模式每帧需要绘制四倍的像素。需要降低绘制开销时，运行 `wsl -d planux_os -- plaos --lowdpi`。两种模式都可以在命令末尾添加 `--width 1024 --height 640` 指定桌面的逻辑尺寸。
 
-WSLg 会话默认使用 Qt Quick OpenGL 和 Mesa D3D12，优先选择可用的 NVIDIA 显卡。运行 `wsl -d planux_os -- plaos --gpu-info` 可检查启动时选中的渲染器。若 EGL 探测失败，启动器自动使用软件渲染。需要手动排查花屏时可用 `wsl -d planux_os -- plaos --software`。内外两层都能由 GPU 绘制，Wayland 窗口间仍通过共享内存传递画面。
+WSLg 会话默认优先使用 Vulkan，通过 Mesa Dozen 访问 D3D12。若 Vulkan 探测失败或在 Shell 首帧前异常退出，启动器尝试 OpenGL，若 EGL 探测也失败则使用软件渲染。运行 `wsl -d planux_os -- plaos --gpu-info` 可查看启动器选中的渲染器。可用 `--vulkan`、`--opengl` 或 `--software` 单独测试各条路径。内外两层都能由 GPU 绘制，Wayland 窗口间仍通过共享内存传递画面。
 
-开发时可运行 `bash distro/tools/build-plaos-wsl-gpu.sh <已有的桌面构建输出目录> <独立工作目录>` 编译 WSLg 专用驱动。将工作目录中 `wsl-gpu` 的内容安装到 WSL 发行版的 `/usr/lib/plaos-wsl/gpu/`，配合 `plaos-wsl` 启动器、`planux-plaos-shell` 和应用过 `0073-wsl-opengl.patch` 的桌面与合成器使用。原生桌面继续使用自己的图形驱动和渲染策略。
+WSLg 下，Plaos 桌面与 Windows 默认双向共享普通剪贴板，支持中文、表情、多行文本和图片。切回 Plaos 窗口时会更新剪贴板。普通应用使用 Ctrl+C 和 Ctrl+V，终端通常使用 Ctrl+Shift+C 和 Ctrl+Shift+V。此功能不传输文件，也不共享鼠标选中文字后用中键粘贴的内容。若需关闭共享，可运行 `wsl -d planux_os -- /bin/sh -c 'PLANUX_WSL_NO_CLIPBOARD=1 exec /usr/bin/plaos'`。
 
-系统设置中的动态壁纸开关独立于高清模式。开启动态播放后，播放器按源视频比例解码，最高支持 3840×2160。WSLg 的 OpenGL 会话在 NVIDIA 驱动可用时优先使用 NVDEC 解码 HEVC 和 H.264。硬件解码不可用或失败时自动回退到系统 FFmpeg 软件解码。`--software` 同时关闭硬件渲染和硬件解码。实际帧率受视频格式、显存与系统内存间的拷贝和窗口尺寸影响。
+开发时可运行 `bash distro/tools/build-plaos-wsl-gpu.sh <已有的桌面构建输出目录> <独立工作目录>` 编译 WSLg 专用驱动。将工作目录中 `wsl-gpu` 的内容安装到 WSL 发行版的 `/usr/lib/plaos-wsl/gpu/`，配合 `plaos-wsl` 启动器、`planux-plaos-shell` 和已依次应用桌面补丁（含 `0097-wsl-vulkan.patch`、`0098-wsl-vulkan-frame.patch`）的桌面与合成器使用。原生桌面继续使用自己的图形驱动和渲染策略。
+
+系统设置中的动态壁纸开关独立于高清模式。开启动态播放后，播放器按源视频比例解码，最高支持 3840×2160。WSLg 的 Vulkan 和 OpenGL 会话在 NVIDIA 驱动可用时优先使用 NVDEC 解码 HEVC 和 H.264。硬件解码不可用或失败时自动回退到系统 FFmpeg 软件解码。`--software` 同时关闭硬件渲染和硬件解码。实际帧率受视频格式、显存与系统内存间的拷贝和窗口尺寸影响。
 
 在已有 FFmpeg 6.1.5 源码和交叉工具链的构建环境中，运行 `bash distro/tools/build-plaos-wsl-nvdec.sh <已有的桌面构建输出目录> <独立工作目录>`。将生成的 `plaos-wsl-ffmpeg` 安装到 WSL 发行版的 `/usr/lib/plaos-wsl/plaos-wsl-ffmpeg`，权限设为 0755。该辅助程序只处理本地视频，不替换系统 FFmpeg。排查性能时可在启动前设置 `PLANUX_WALLPAPER_STATS=1`，在会话日志中查看壁纸纹理每秒更新次数。
 

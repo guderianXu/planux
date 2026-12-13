@@ -1,0 +1,3 @@
+Defaults env_reset, use_pty, timestamp_type=tty, timestamp_timeout=5, passwd_tries=3
+Defaults secure_path="/usr/sbin:/usr/bin:/sbin:/bin"
+planux ALL=(ALL:ALL) PASSWD: ALL

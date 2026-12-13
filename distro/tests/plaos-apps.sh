@@ -69,6 +69,7 @@ add_executable(apps-test ${src}/finder/finder_model.cpp ${src}/finder/finder_tra
     ${src}/finder/desktop_workspace.cpp ${src}/finder/text_document.cpp
     ${src}/finder/text_editor_preferences.cpp ${src}/finder/text_editor_metrics.cpp
     ${src}/file_job.cpp ${src}/planux_apps.cpp ${src}/planux_apps.h ${src}/desktop_input_router.cpp plaos-apps.cpp
+    ${src}/image_session.cpp ${src}/image_session.h ${src}/image_decode.cpp ${src}/gis_raster.cpp
     ${src}/terminal/terminal_session.cpp ${src}/terminal/terminal_surface.cpp
     linux-desktop/compositor/screenshot_selection_overlay.cpp linux-desktop/compositor/screenshot_file_writer.cpp
     linux-desktop/compositor/screenshot_selection_geometry.cpp)
@@ -82,8 +83,9 @@ else()
     pkg_check_modules(VTERM REQUIRED IMPORTED_TARGET vterm>=0.3)
     add_library(vterm ALIAS PkgConfig::VTERM)
 endif()
-target_include_directories(apps-test PRIVATE ${src} linux-desktop/compositor ${ARCHIVE_INCLUDE})
-target_link_libraries(apps-test PRIVATE Qt6::Quick Qt6::Test Qt6::DBus Qt6::Network PkgConfig::GIO ${ARCHIVE_LIB} vterm Qt6::Concurrent)
+find_path(GDAL_INCLUDE_DIR gdal.h PATH_SUFFIXES gdal REQUIRED)
+target_include_directories(apps-test PRIVATE ${src} linux-desktop/compositor ${ARCHIVE_INCLUDE} ${GDAL_INCLUDE_DIR})
+target_link_libraries(apps-test PRIVATE Qt6::Quick Qt6::Test Qt6::DBus Qt6::Network PkgConfig::GIO ${ARCHIVE_LIB} vterm Qt6::Concurrent png exif webpdemux webpmux webp gdal)
 EOF
 cp "$root/distro/tests/plaos-apps.cpp" .
 cmake -S . -B build -G Ninja
@@ -98,4 +100,4 @@ from zipfile import ZipFile
 with ZipFile("home/escape.zip", "w") as z:
     z.writestr("../outside", b"unsafe")
 FIXTURE
-timeout 90 xvfb-run -a -s '-screen 0 1440x900x24' build/apps-test
+PLANUX_ISOLATED_CHOOSER_TEST=1 timeout 90 dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24' build/apps-test

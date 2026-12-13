@@ -2,11 +2,49 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
+
+#ifdef PLANUX_COREUTILS
+static int extended_options(const char *name, int argc, char **argv)
+{
+    const char *basic = NULL;
+    if (strcmp(name, "ls") == 0) basic = "al1";
+    else if (strcmp(name, "cp") == 0) basic = "rR";
+    else if (strcmp(name, "rm") == 0) basic = "rRf";
+    else if (strcmp(name, "cat") == 0 || strcmp(name, "touch") == 0) basic = "";
+    else if (strcmp(name, "sleep") == 0)
+        return argc > 2 || (argc == 2 && strpbrk(argv[1], "smhd") != NULL);
+    else if (strcmp(name, "printf") == 0 && argc > 1) {
+        for (const char *format = argv[1]; *format; ++format) {
+            if (*format != '%') continue;
+            ++format;
+            if (!*format || !strchr("sdcb%", *format)) return 1;
+        }
+    }
+    if (!basic) return 0;
+    for (int index = 1; index < argc; ++index) {
+        const char *arg = argv[index];
+        if (arg[0] != '-' || !arg[1]) continue;
+        if (strcmp(arg, "--") == 0) return !*basic;
+        if (strcmp(name, "ls") == 0 && (strcmp(arg, "--color") == 0 ||
+            strncmp(arg, "--color=", 8) == 0)) continue;
+        if (arg[1 + strspn(arg + 1, basic)]) return 1;
+    }
+    return 0;
+}
+#endif
 
 int main(int argc, char **argv)
 {
     const char *name = strrchr(argv[0], '/');
     name = name ? name + 1 : argv[0];
+#ifdef PLANUX_COREUTILS
+    if (extended_options(name, argc, argv)) {
+        execv("/usr/bin/coreutils", argv);
+        perror("/usr/bin/coreutils");
+        return 126;
+    }
+#endif
     if (strcmp(name, "ls") == 0) return cmd_ls(argc, argv);
     if (strcmp(name, "cp") == 0) return cmd_cp(argc, argv);
     if (strcmp(name, "rm") == 0) return cmd_rm(argc, argv);

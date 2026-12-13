@@ -1,0 +1,162 @@
+--- a/linux-desktop/compositor/main.cpp
++++ b/linux-desktop/compositor/main.cpp
+@@ -17,21 +17,21 @@
+     // software adaptation exported for the Shell; the compositor's Vulkan
+     // scene must not inherit that adaptation.
+     const QString renderMode = qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE", QStringLiteral("software-raster"));
+-    const bool wslOpenGL = renderMode == QStringLiteral("wsl-opengl")
++    const bool wslGpu = (renderMode == QStringLiteral("wsl-opengl") || renderMode == QStringLiteral("wsl-vulkan"))
+             && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")
+             && qEnvironmentVariable("QT_QPA_PLATFORM") == QStringLiteral("wayland");
+-    if (!wslOpenGL && renderMode != QStringLiteral("software-raster") && renderMode != QStringLiteral("vulkan")
++    if (!wslGpu && renderMode != QStringLiteral("software-raster") && renderMode != QStringLiteral("vulkan")
+         && renderMode != QStringLiteral("vulkan-offscreen")) {
+         std::fprintf(stderr, "invalid MACOS_DESKTOP_RENDER_MODE: %s\\n", qPrintable(renderMode));
+         return 2;
+     }
+     SessionEvents::record("compositor", "starting", {{"renderMode", renderMode}});
+-    if (renderMode == QStringLiteral("vulkan") || renderMode == QStringLiteral("vulkan-offscreen")) {
++    if (renderMode == QStringLiteral("wsl-vulkan") || renderMode == QStringLiteral("vulkan") || renderMode == QStringLiteral("vulkan-offscreen")) {
+         qunsetenv("QT_QUICK_BACKEND");
+         QQuickWindow::setGraphicsApi(QSGRendererInterface::Vulkan);
+     } else if (qEnvironmentVariable("QT_QPA_PLATFORM") != QStringLiteral("macoslinux-drm")) {
+         QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts, true);
+-        if (wslOpenGL) {
++        if (wslGpu) {
+             qunsetenv("QT_QUICK_BACKEND");
+             QQuickWindow::setGraphicsApi(QSGRendererInterface::OpenGL);
+         }
+--- a/linux-desktop/compositor/compositor_application.cpp
++++ b/linux-desktop/compositor/compositor_application.cpp
+@@ -357,10 +357,10 @@
+     parser.process(arguments);
+ 
+     const QString renderMode = qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE", QStringLiteral("software-raster"));
+-    const bool wslOpenGL = renderMode == QStringLiteral("wsl-opengl")
++    const bool wslGpu = (renderMode == QStringLiteral("wsl-opengl") || renderMode == QStringLiteral("wsl-vulkan"))
+             && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")
+             && qEnvironmentVariable("QT_QPA_PLATFORM") == QStringLiteral("wayland");
+-    if (!wslOpenGL && renderMode != QStringLiteral("software-raster") && renderMode != QStringLiteral("vulkan")
++    if (!wslGpu && renderMode != QStringLiteral("software-raster") && renderMode != QStringLiteral("vulkan")
+         && renderMode != QStringLiteral("vulkan-offscreen")) {
+         qCritical() << "invalid MACOS_DESKTOP_RENDER_MODE for this desktop session";
+         return 2;
+@@ -994,6 +994,19 @@
+         // captureOnce is armed by setCaptureWindow and runs only after an
+         // exposed frame has swapped plus the requested delay.
+     }
++    if (shell && !standaloneSession && renderMode == QStringLiteral("wsl-vulkan")) {
++        // A nested compositor normally survives its Shell. Report a failed
++        // launch before the first frame so the WSL launcher can retry once.
++        const auto ready = qEnvironmentVariable("PLANUX_SHELL_READY");
++        auto failed = [ready] {
++            if (!ready.isEmpty() && !QFileInfo::exists(ready))
++                QTimer::singleShot(0, qApp, [] { QCoreApplication::exit(70); });
++        };
++        QObject::connect(shell, &QProcess::errorOccurred, &compositor, [failed](QProcess::ProcessError error) {
++            if (error == QProcess::FailedToStart) failed();
++        });
++        QObject::connect(shell, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), &compositor, failed);
++    }
+     if (shell) shell->start();
+     const int result = QCoreApplication::exec();
+     SessionEvents::record("compositor", "event-loop-ended", {{"exitCode", result}});
+--- a/linux-desktop/compositor/compositor_window.cpp
++++ b/linux-desktop/compositor/compositor_window.cpp
+@@ -423,7 +423,7 @@
+ {
+     const QString renderer = qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE");
+     if (renderer != QStringLiteral("vulkan") && renderer != QStringLiteral("vulkan-offscreen")
+-        && renderer != QStringLiteral("wsl-opengl"))
++        && renderer != QStringLiteral("wsl-opengl") && renderer != QStringLiteral("wsl-vulkan"))
+         return false;
+     return QSettings(QStringLiteral("MacOSDesktopResearch"), QStringLiteral("MacOS Desktop"))
+         .value(QStringLiteral("dock/minimizeEffect")).toString() != QStringLiteral("scale");
+--- a/linux-desktop/compositor/compositor_scene.cpp
++++ b/linux-desktop/compositor/compositor_scene.cpp
+@@ -111,6 +111,7 @@
+     }
+     qmlRegisterType<CompositorSurfaceItem>("MacosDesktop.Compositor", 1, 0, "CompositorSurfaceItem");
+     const QString renderMode = qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE", QStringLiteral("software-raster"));
++    // WSL Vulkan presents a regular Qt Quick Wayland window. Only native Vulkan owns KMS.
+     const bool vulkanMode = renderMode == QStringLiteral("vulkan") || renderMode == QStringLiteral("vulkan-offscreen");
+     const QSize sceneSize = registry ? registry->outputGeometry().size() : QSize(1280, 800);
+     if (vulkanMode) {
+@@ -240,7 +241,7 @@
+     }
+     root->setParentItem(m_window->contentItem());
+     // Keep the animated background out of the nested client's shared-memory buffers.
+-    if (m_wslWindow && renderMode == QStringLiteral("wsl-opengl")) {
++    if (m_wslWindow && (renderMode == QStringLiteral("wsl-opengl") || renderMode == QStringLiteral("wsl-vulkan"))) {
+         if (auto *world = root->findChild<QQuickItem *>(QStringLiteral("compositorBackdropWorld"))) {
+             auto *video = new WallpaperVideoItem(world);
+             m_wslWallpaper = video;
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -368,7 +368,9 @@
+ #ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
+     if (qtCompositorSession)
+         engine.rootContext()->setContextProperty(QStringLiteral("plaosInput"), windowModel.qtCompositorBackend());
+-    if (qtCompositorSession && wslOpenGL && qEnvironmentVariableIntValue("PLANUX_WSL_VIDEO_LAYER") == 1)
++    if (qtCompositorSession && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")
++        && (wslOpenGL || shellRenderMode == QStringLiteral("vulkan"))
++        && qEnvironmentVariableIntValue("PLANUX_WSL_VIDEO_LAYER") == 1)
+         engine.rootContext()->setContextProperty(QStringLiteral("wslWallpaperHost"), windowModel.qtCompositorBackend());
+ #endif
+     QVariantMap runningComponents;
+--- a/linux-desktop/src/linux_adapters/wallpaper_video_item.cpp
++++ b/linux-desktop/src/linux_adapters/wallpaper_video_item.cpp
+@@ -183,7 +183,9 @@
+         const QString fps = QString::number(source.framesPerSecond, 'f', 3);
+         const bool wsl = qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl");
+         const QFileInfo companion(QStringLiteral("/usr/lib/plaos-wsl/plaos-wsl-ffmpeg"));
+-        const bool nvdec = tryHardware && wsl && qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE") == QStringLiteral("wsl-opengl")
++        const QString mode = qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE");
++        const bool nvdec = tryHardware && wsl
++                && (mode == QStringLiteral("wsl-opengl") || mode == QStringLiteral("wsl-vulkan"))
+                 && companion.isFile() && companion.isExecutable() && !companion.isSymLink()
+                 && QFileInfo::exists(QStringLiteral("/usr/lib/wsl/lib/libnvcuvid.so.1"));
+         const bool vulkan = tryHardware && !wsl;
+--- a/linux-desktop/src/applications/external_launch_environment.h
++++ b/linux-desktop/src/applications/external_launch_environment.h
+@@ -27,6 +27,16 @@
+ inline QProcessEnvironment processEnvironment(QProcessEnvironment environment)
+ {
+     if (!isOwnedSession(environment)) return environment;
++    // The private WSL ICD needs the Windows D3D12 loader. External programs
++    // must not inherit half of this configuration after LD_LIBRARY_PATH is removed.
++    if (environment.value(QStringLiteral("PLANUX_DESKTOP")) == QStringLiteral("plaos-wsl")) {
++        environment.remove(QStringLiteral("PLANUX_SHELL_READY"));
++        if (environment.value(QStringLiteral("MACOS_DESKTOP_RENDER_MODE")) == QStringLiteral("wsl-vulkan")) {
++            environment.remove(QStringLiteral("VK_DRIVER_FILES"));
++            environment.remove(QStringLiteral("VK_ICD_FILENAMES"));
++            environment.remove(QStringLiteral("QT_VK_PHYSICAL_DEVICE_INDEX"));
++        }
++    }
+     // Inherited activation/startup identifiers belong to the action that launched
+     // the Shell, not unrelated children. Explicit per-launch overrides come later.
+     environment.remove(QStringLiteral("XDG_ACTIVATION_TOKEN"));
+@@ -83,6 +93,23 @@
+         environment.insert(QStringLiteral("XDG_SESSION_TYPE"), QStringLiteral("wayland"));
+         environment.insert(QStringLiteral("ELECTRON_OZONE_PLATFORM_HINT"), QStringLiteral("wayland"));
+     }
++    // These bundled Qt Quick clients draw into the nested Wayland desktop.
++    // Preserve the selected Dozen GPU without exposing the Shell's private Qt libraries.
++    if (backend == Backend::WaylandDesktop
++        && base.value(QStringLiteral("PLANUX_DESKTOP")) == QStringLiteral("plaos-wsl")
++        && (desktopId == QStringLiteral("planux-cleaner.desktop") || desktopId == QStringLiteral("planux-codex.desktop"))) {
++        if (base.value(QStringLiteral("MACOS_DESKTOP_RENDER_MODE")) == QStringLiteral("wsl-vulkan")) {
++            environment.insert(QStringLiteral("LD_LIBRARY_PATH"), QStringLiteral("/usr/lib/wsl/lib"));
++            environment.insert(QStringLiteral("QSG_RHI_BACKEND"), QStringLiteral("vulkan"));
++            environment.insert(QStringLiteral("QSG_RENDER_LOOP"), QStringLiteral("basic"));
++            for (const auto &key : {QStringLiteral("VK_DRIVER_FILES"), QStringLiteral("VK_ICD_FILENAMES"),
++                                    QStringLiteral("QT_VK_PHYSICAL_DEVICE_INDEX")})
++                environment.insert(key, base.value(key));
++        } else {
++            // Nested EGL clients cannot rely on EGL_WL_bind_wayland_display.
++            environment.insert(QStringLiteral("QT_QUICK_BACKEND"), QStringLiteral("software"));
++        }
++    }
+     return environment;
+ }
+ 

@@ -1,0 +1,12 @@
+# System probes use native drivers. WSLg uses its separately packaged Mesa probes.
+find_package(Vulkan REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(PLANUX_QT_WL REQUIRED IMPORTED_TARGET wayland-client)
+pkg_check_modules(PLANUX_QT_GL REQUIRED IMPORTED_TARGET egl glesv2)
+add_executable(planux-qt-probe-vulkan plaos-wsl-vulkan-probe.c)
+target_link_libraries(planux-qt-probe-vulkan PRIVATE PkgConfig::PLANUX_QT_WL Vulkan::Vulkan)
+add_executable(planux-qt-probe-egl plaos-wsl-gpu-probe.c)
+target_compile_definitions(planux-qt-probe-egl PRIVATE PLANUX_NATIVE_EGL=1)
+target_link_libraries(planux-qt-probe-egl PRIVATE PkgConfig::PLANUX_QT_WL PkgConfig::PLANUX_QT_GL)
+install(TARGETS planux-qt-probe-vulkan planux-qt-probe-egl RUNTIME DESTINATION libexec)
+install(PROGRAMS planux-qt-run DESTINATION libexec)

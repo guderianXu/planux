@@ -25,7 +25,8 @@ if [[ ! -f /usr/include/security/pam_appl.h ]]; then
     cp -r "$cache/$desktop_output/staging/usr/include/security" .
 fi
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -Wl,--gc-sections \
-    -Wl,--wrap=getpwnam -Wl,--wrap=stat "$root/distro/tests/plaos-lock-power.c" -o power
+    -Wl,--wrap=getgrnam -Wl,--wrap=getpwuid -Wl,--wrap=lstat -Wl,--wrap=stat \
+    "$root/distro/tests/plaos-lock-power.c" -o power
 ./power
 echo 'Power daemon peer checks for Plaos and Sway passed'
 gcc -std=c11 -Wall -Wextra -Werror "$native/lock-native.c" -o request

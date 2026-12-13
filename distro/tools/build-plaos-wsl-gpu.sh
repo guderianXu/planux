@@ -30,14 +30,20 @@ meson setup --reconfigure build mesa --cross-file "$src/buildroot-build/cross-co
  -Dbuildtype=release -Dprefix=/usr -Dlibdir=lib -Ddefault_library=shared -Db_pie=false -Db_staticpic=true \
  -Dbuild.pkg_config_path="$out/host/lib/pkgconfig" -Dbuild.cmake_prefix_path="$out/host/lib/cmake" \
  -Dmicrosoft-clc=disabled -Dllvm=disabled -Dgallium-rusticl=false -Dglx=disabled \
- -Dgallium-drivers=d3d12,softpipe -Dgallium-d3d12-video=disabled -Dvulkan-drivers= -Dopengl=true \
+ -Dgallium-drivers=d3d12,softpipe -Dgallium-d3d12-video=disabled -Dvulkan-drivers=microsoft-experimental -Dopengl=true \
  -Dgallium-va=disabled -Dplatforms=wayland -Dgbm=enabled -Degl=enabled -Dgles1=disabled -Dgles2=enabled \
  -Dvalgrind=disabled -Dlibunwind=disabled -Dlmsensors=disabled -Dzstd=disabled -Dglvnd=enabled
 ninja -C build -j8
 DESTDIR="$dir/stage" meson install -C build --no-rebuild --strip
 mkdir -p wsl-gpu
-cp -L stage/usr/lib/{libgallium-26.1.8.so,libEGL_mesa.so.0,libgbm.so.1} \
+cp -L stage/usr/lib/{libgallium-26.1.8.so,libEGL_mesa.so.0,libgbm.so.1,libvulkan_dzn.so} \
     stage/usr/share/glvnd/egl_vendor.d/50_mesa.json wsl-gpu/
+# Use Mesa's own API version. Keep Dozen private to the nested desktop.
+sed 's|"/usr/lib/libvulkan_dzn.so"|"./libvulkan_dzn.so"|' \
+    stage/usr/share/vulkan/icd.d/dzn_icd*.json > wsl-gpu/dzn_icd.json
+grep -q '"./libvulkan_dzn.so"' wsl-gpu/dzn_icd.json
+"$out/host/bin/x86_64-buildroot-linux-gnu-gcc" -O2 -Wall -Wextra -Werror -s \
+    -o wsl-gpu/probe-vulkan "$tools/plaos-wsl-vulkan-probe.c" -lvulkan -lwayland-client
 "$out/host/bin/x86_64-buildroot-linux-gnu-gcc" -O2 -Wall -Wextra -Werror -s \
     -o wsl-gpu/probe "$tools/plaos-wsl-gpu-probe.c" -lEGL -lGLESv2 -lwayland-client
 echo "Private WSLg runtime created in $dir/wsl-gpu"

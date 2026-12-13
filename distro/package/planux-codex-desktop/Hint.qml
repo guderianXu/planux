@@ -1,13 +1,14 @@
 import QtQuick
 
 Text {
+    font.family: look.family
     property bool heading: false
     property bool warning: false
     width: parent.width
     textFormat: Text.PlainText
     wrapMode: Text.Wrap
-    lineHeight: 1.26
-    font.pixelSize: heading ? 14 : 13
+    lineHeight: 1.32
+    font.pixelSize: heading ? 15 : 13
     font.weight: heading ? Font.DemiBold : Font.Normal
-    color: warning ? "#b53b28" : heading ? "#242b38" : "#647084"
+    color: warning ? look.warning : heading ? look.fg : look.muted
 }

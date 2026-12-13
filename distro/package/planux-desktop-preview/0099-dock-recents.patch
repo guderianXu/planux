@@ -1,0 +1,13 @@
+Subject: [PATCH] Keep recently closed applications out of the Dock by default
+
+--- a/linux-desktop/src/applications/application_model.cpp
++++ b/linux-desktop/src/applications/application_model.cpp
+@@ -878,7 +878,7 @@
+ 
+ bool ApplicationModel::dockShowRecents() const
+ {
+-    return QSettings().value(QStringLiteral("dock/showRecents"), true).toBool();
++    return QSettings().value(QStringLiteral("dock/showRecents"), false).toBool();
+ }
+ 
+ bool ApplicationModel::dockMinimizeIntoApp() const

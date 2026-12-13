@@ -16,15 +16,15 @@ Column {
     function focusInput() { entry.forceActiveFocus() }
     width: parent.width
     spacing: 6
-    Text { text: field.label; color: "#374359"; font.pixelSize: 13; font.weight: Font.Medium }
+    Text { font.family: look.family; text: field.label; color: look.fg; font.pixelSize: look.uiSize; font.weight: Font.Medium }
     TextField {
         id: entry
-        width: parent.width; height: 37; font.pixelSize: 13
+        width: parent.width; height: 37; font.pixelSize: look.uiSize
         leftPadding: 11; rightPadding: 11; selectByMouse: true
-        color: readOnly ? "#61708a" : "#1c273a"; placeholderTextColor: "#8490a3"
+        color: readOnly ? look.muted : look.fg; placeholderTextColor: look.muted
         background: Rectangle {
-            radius: 8; color: entry.readOnly ? "#f5f7fb" : "white"
-            border.color: entry.activeFocus ? "#426de1" : "#d5dcea"
+            radius: 8; color: entry.readOnly ? look.sidebar : look.bg
+            border.color: entry.activeFocus ? look.accent : look.line
         }
         Accessible.name: field.label
     }

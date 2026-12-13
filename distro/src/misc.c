@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <getopt.h>
+#include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -303,7 +304,7 @@ int cmd_sleep(int argc, char **argv)
     char *end;
     errno = 0;
     double seconds = strtod(argv[1], &end);
-    if (errno || *end || seconds < 0 || seconds > 1000000000.0) {
+    if (errno || end == argv[1] || *end || !isfinite(seconds) || seconds < 0 || seconds > 1000000000.0) {
         fprintf(stderr, "sleep: invalid duration: %s\n", argv[1]);
         return 2;
     }

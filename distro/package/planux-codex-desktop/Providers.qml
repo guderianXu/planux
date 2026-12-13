@@ -11,10 +11,10 @@ Column {
     property bool form: false
     property string notice: ""
     readonly property var presets: [
-        {title:"OpenAI", name:"OpenAI API", glyph:"chat", tint:"#13805f", url:"https://api.openai.com/v1", models:""},
-        {title:"DeepSeek", name:"DeepSeek", glyph:"cloud", tint:"#3159c5", url:"https://api.deepseek.com", models:"deepseek-flash, deepseek-v4-pro"},
-        {title:"Ollama", name:"Ollama", glyph:"terminal", tint:"#7154bf", url:"http://127.0.0.1:11434/v1", models:""},
-        {title:"自定义服务", name:"", glyph:"plus", tint:"#586880", url:"", models:""}
+        {title:"OpenAI", name:"OpenAI API", glyph:"chat", tint:look.success, url:"https://api.openai.com/v1", models:""},
+        {title:"DeepSeek", name:"DeepSeek", glyph:"cloud", tint:look.accent, url:"https://api.deepseek.com", models:"deepseek-flash, deepseek-v4-pro"},
+        {title:"Ollama", name:"Ollama", glyph:"terminal", tint:look.violet, url:"http://127.0.0.1:11434/v1", models:""},
+        {title:"自定义服务", name:"", glyph:"plus", tint:look.muted, url:"", models:""}
     ]
     function populate(id, title, url, modelIds) {
         confirm.stop()
@@ -43,7 +43,7 @@ Column {
     }
     Timer { id: confirm; interval: 3600 }
     Timer { id: feedback; interval: 3000; onTriggered: panel.notice = "" }
-    Hint { visible: !!panel.notice; text: panel.notice; color: "#137451" }
+    Hint { visible: !!panel.notice; text: panel.notice; color: look.success }
     Column {
         visible: !panel.form; width: parent.width; spacing: 11
         Hint { heading: true; text: "我的服务" }
@@ -51,13 +51,13 @@ Column {
             SettingRow {
                 glyph: "layers"; text: "Codex"; interactive: false
                 detail: panel.session.needsLogin ? "请先在账户与登录中完成登录" : panel.session.account || "本机配置"
-                value: panel.session.models.length + " 个模型"
+                value: panel.session.catalog.length + " 个模型"
             }
             Repeater {
                 model: services.entries
                 delegate: SettingRow {
                     required property var modelData
-                    glyph: "server"; tint: "#7553bd"; text: modelData.name
+                    glyph: "server"; tint: look.violet; text: modelData.name
                     divider: true; detail: modelData.url
                     value: modelData.models.length + " 个模型"
                     enabled: !panel.session.busy
@@ -110,7 +110,7 @@ Column {
                    } }
             Tool { text: "取消"; onClicked: panel.reset() }
             Tool { visible: !!panel.editing; enabled: !panel.session.busy
-                   text: confirm.running ? "确认移除" : "移除服务"; ink: "#b33c32"
+                   text: confirm.running ? "确认移除" : "移除服务"; ink: look.warning
                    onClicked: {
                        if (!confirm.running) { confirm.start(); return }
                        if (services.remove(panel.editing)) panel.reset()

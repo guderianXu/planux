@@ -1,0 +1,24 @@
+Subject: [PATCH] Use the WSLg keyboard focus serial for the nested clipboard
+
+--- a/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
++++ b/src/plugins/platforms/wayland/qwaylandinputdevice.cpp
+@@ -1278,7 +1278,6 @@
+ 
+ void QWaylandInputDevice::Keyboard::keyboard_enter(uint32_t serial, struct wl_surface *surface, struct wl_array *keys)
+ {
+-    Q_UNUSED(serial);
+     Q_UNUSED(keys);
+ 
+     if (!surface) {
+@@ -1296,6 +1295,11 @@
+         disconnect(mFocus, &QWaylandSurface::destroyed, this, &Keyboard::handleFocusDestroyed);
+     }
+ 
++    // A focused WSLg window can publish a nested client's selection
++    // before it receives its first pointer or key event. Weston needs
++    // the serial belonging to this focus grant for set_selection.
++    if (qgetenv("PLANUX_DESKTOP") == "plaos-wsl" && qgetenv("WAYLAND_DISPLAY").startsWith("/mnt/wslg/"))
++        mParent->mSerial = serial;
+     mFocus = window->waylandSurface();
+     connect(mFocus, &QWaylandSurface::destroyed, this, &Keyboard::handleFocusDestroyed);
+ 

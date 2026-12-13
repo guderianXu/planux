@@ -4,11 +4,23 @@ import QtQuick.Shapes
 Item {
     id: icon
     property string name
-    property color ink: "#535760"
+    property color ink: look.muted
     property real weight: 1.65
     implicitWidth: 18
     implicitHeight: width
     readonly property var paths: ({
+        cube: "M12 2L21 7V17L12 22L3 17V7Z M3 7L12 12L21 7 M12 12V22 M7.5 4.5L16.5 9.5",
+        shield: "M12 2L21 6V12Q21 18 12 22Q3 18 3 12V6Z M8 12L11 15L16 9",
+        warning: "M12 2L21 6V12Q21 18 12 22Q3 18 3 12V6Z M12 7V12 M12 16V16.5",
+        gauge: "M4 18A10 10 0 1 1 20 18 M12 14L18 8 M14 14A2 2 0 1 1 10 14A2 2 0 1 1 14 14",
+        image: "M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3 M3 16L9 10L20 21 M14 8A2 2 0 1 0 18 8A2 2 0 1 0 14 8",
+        minus: "M5 12H19", expand: "M14 4H20V10M14 10L20 4M4 14V20H10M10 14L4 20",
+        fit: "M3 9V4H8 M16 4H21V9 M21 15V20H16 M8 20H3V15 M7 9H17V15H7Z",
+        appearance: "M12 2A10 10 0 1 1 12 22A10 10 0 1 1 12 2 M12 2V22 M15 6V18 M18 9V15",
+        bolt: "M14 2L4 14H11L10 22L20 10H13Z",
+        download: "M12 3V15M7 10L12 15L17 10M4 15V20H20V15",
+        pin: "M14 3L21 10L17 11L13 16L13 20L4 11L8 11L13 7Z M8 16L3 21",
+        archive: "M3 4H21V9H3Z M5 9V20H19V9 M10 13H14",
         back: "M20 12H4M11 5L4 12L11 19",
         globe: "M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12 M2 12H22 M12 2C6 7 6 17 12 22C18 17 18 7 12 2Z",
         key: "M14 14A6.5 6.5 0 1 0 10 10L2 18V22H7V19H10V17L14 14Z M16.5 7.5L17 7",

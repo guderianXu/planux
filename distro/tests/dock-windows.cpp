@@ -3,6 +3,7 @@
 #include "desktop_input_router.h"
 #include "dock_icon_provider.h"
 
+#include <QElapsedTimer>
 #include <QProcess>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -65,6 +66,70 @@ private slots:
         QCOMPARE(dock->property("dockState").toMap().value("marker").toInt(), 2);
     }
 
+    void firefoxWaylandIdentity() {
+        ApplicationModel apps;
+        const QString id = "firefox.desktop";
+        QCOMPARE(apps.nameForDesktopId(id), QStringLiteral("Firefox ESR"));
+        // Plaos forwards the raw Wayland app ID in all four fields. Sway
+        // already normalizes it, so a Sway-only test cannot catch a split.
+        const QString profile = "firefox-default";
+        QVariantMap browser{{"appId", profile}, {"desktopId", profile}, {"wmClass", profile},
+                            {"gtkApplicationId", profile}, {"token", "browser"}, {"clientPid", 12345},
+                            {"mapped", true}, {"role", "toplevel"}, {"managedToplevel", true}};
+        for (bool minimized : {false, true, false}) {
+            browser["active"] = !minimized;
+            browser["minimized"] = minimized;
+            apps.updateWindowSnapshot({browser}, {}, {}, true, {});
+            const auto running = apps.runningApplications();
+            QCOMPARE(running.size(), 1);
+            QCOMPARE(running.first().toMap()["desktopId"].toString(), id);
+            QCOMPARE(apps.nativeWindowsForDesktopId(id).value(0).toMap()["token"], browser["token"]);
+            if (!minimized) QCOMPARE(apps.activeDesktopId(), id);
+        }
+        const QVariantMap second{{"appId", "firefox"}, {"desktopId", "firefox"},
+                                 {"wmClass", "firefox"}, {"token", "second"}};
+        apps.updateWindowSnapshot({browser, second}, {}, {}, true, {});
+        QCOMPARE(apps.runningApplications().size(), 1);
+        QCOMPARE(apps.nativeWindowsForDesktopId(id).size(), 2);
+    }
+
+    void lastWindowExit_data() {
+        QTest::addColumn<bool>("exitFirst");
+        QTest::newRow("exit-before-window-removal") << true;
+        QTest::newRow("exit-in-background") << false;
+    }
+
+    void lastWindowExit() {
+        QFETCH(bool, exitFirst);
+        ApplicationModel apps;
+        const QString id = "firefox.desktop";
+        QProcess client;
+        client.start("/bin/cat", QStringList{});
+        QVERIFY(client.waitForStarted());
+        const QVariantMap window{{"desktopId", id}, {"pid", client.processId()}, {"token", "main"}};
+        apps.updateWindowSnapshot({window}, {}, {}, true, {});
+        auto observed = [&] {
+            for (const auto &item : apps.processIdentityCatalog()) {
+                const auto entry = item.toMap();
+                if (entry["desktopId"] == id) return !entry["processIdentities"].toList().isEmpty();
+            }
+            return false;
+        };
+        QTRY_VERIFY(observed());
+        if (exitFirst) {
+            client.closeWriteChannel();
+            QVERIFY(client.waitForFinished());
+        }
+        apps.updateWindowSnapshot({}, {}, {}, true, {});
+        if (!exitFirst) {
+            QCOMPARE(apps.stateForTitle("Firefox ESR"), QStringLiteral("running-background"));
+            client.closeWriteChannel();
+            QVERIFY(client.waitForFinished());
+        }
+        // Even a fresh process sample must not hold a dead app until the 1 s poll.
+        QTRY_VERIFY_WITH_TIMEOUT(apps.runningApplications().isEmpty(), 300);
+    }
+
     void dockClicks_data() {
         QTest::addColumn<QSize>("size");
         QTest::newRow("1280x800") << QSize(1280, 800);
@@ -76,12 +141,9 @@ private slots:
         QFETCH(QSize, size);
         WindowModel model;
         const QString id = "firefox.desktop";
-        ApplicationModel apps(QVariantList{QVariantMap{{"desktopId", id}, {"name", "Firefox ESR"}}},
-            {}, nullptr, [](const QString &, auto, const auto &) {
-                LaunchResult result;
-                result.ok = QProcess::startDetached("foot", {"-a", "firefox", "-T", "Browser", "/bin/sleep", "60"});
-                return result;
-            });
+        // Use normal discovery so process polling observes the last client exit.
+        ApplicationModel apps;
+        QCOMPARE(apps.nameForDesktopId(id), QStringLiteral("Firefox ESR"));
         apps.setWindowModel(&model);
         connect(&model, &WindowModel::snapshotReady, &apps, &ApplicationModel::updateWindowSnapshot);
         model.refresh();
@@ -204,9 +266,10 @@ private slots:
         const auto actions = menu->property("actions").value<QJSValue>();
         QCOMPARE(actions.property(0).property("record").property("title").toString(), "Second");
         QCOMPARE(actions.property(1).property("record").property("token").toString(), browser["token"].toString());
-        // Navigate past the two windows and separator to Options, then back
-        // out of its submenu without dismissing the window list.
+        // The installed launcher adds its New Window action before Options.
+        QCOMPARE(actions.property(3).property("actionId").toString(), QStringLiteral("new-window"));
         QTest::keyClick(&view, Qt::Key_Home);
+        QTest::keyClick(&view, Qt::Key_Down);
         QTest::keyClick(&view, Qt::Key_Down);
         QTest::keyClick(&view, Qt::Key_Down);
         QTest::keyClick(&view, Qt::Key_Right);
@@ -218,12 +281,31 @@ private slots:
         QVERIFY(!subMenu->property("opened").toBool());
         QVERIFY(menu->property("opened").toBool());
         QTest::keyClick(&view, Qt::Key_Up);
+        QTest::keyClick(&view, Qt::Key_Up);
         QTest::keyClick(&view, Qt::Key_Return);
         QTRY_VERIFY(!menu->property("opened").toBool());
         QTRY_COMPARE(apps.activeNativeWindow()["token"], browser["token"]);
+        // An unpinned app stays in the Dock until it exits. Recent history
+        // alone must not keep it there unless the user opts in.
+        QVERIFY(!apps.dockShowRecents());
+        QVERIFY(apps.dockRecents().contains(id));
+        QVERIFY(apps.setDockPins({}));
+        QTRY_VERIFY(tile(false) && tile(false)->property("running").toBool());
+        QElapsedTimer closeTime;
+        closeTime.start();
         QVERIFY(apps.closeAllWindowsForDesktopId(id));
         QTRY_VERIFY(model.windows().isEmpty());
         QTRY_COMPARE(second.state(), QProcess::NotRunning);
+        const auto windowsGone = closeTime.elapsed();
+        QTRY_VERIFY(!tile(false));
+        qInfo() << "Windows closed by" << windowsGone << "ms, Dock tile removed by"
+                << closeTime.elapsed() << "ms";
+        QVERIFY(apps.setDockShowRecents(true));
+        QTRY_VERIFY(tile(false) && !tile(false)->property("running").toBool());
+        QVERIFY(apps.setDockShowRecents(false));
+        QTRY_VERIFY(!tile(false));
+        QVERIFY(apps.setDockPins({"app:" + id}));
+        QTRY_VERIFY(tile(false) && !tile(false)->property("running").toBool());
 
         // Stress the same menu at the screen edge without launching 24 clients.
         QVariantList entries;

@@ -16,9 +16,17 @@
  <aside>
   <header><img src="/icon.svg" width="30" alt="">Planux Codex<button id="close" aria-label="收起侧栏">×</button></header>
   <button id="new">＋　新对话</button>
-  <input id="search" placeholder="搜索最近对话" aria-label="搜索最近对话">
-  <small>最近对话</small><nav></nav>
-  <footer><span id="status"></span><button id="logout">断开连接</button></footer>
+  <input id="search" placeholder="搜索项目和对话" aria-label="搜索项目和对话">
+  <div id="historyBar">
+   <div role="group" aria-label="对话视图">
+    <button id="grouped" aria-pressed="true">项目</button>
+    <button id="recent" aria-pressed="false">最近对话</button>
+   </div>
+   <button id="addProject" aria-label="添加项目" title="选择主机目录并新建对话">＋</button>
+  </div>
+  <nav aria-label="对话"></nav>
+  <button id="archives" aria-pressed="false">已归档</button>
+  <footer><button id="quota" aria-label="使用额度"><span></span></button><span id="status"></span><button id="logout">断开连接</button></footer>
  </aside>
  <main>
   <header><button id="toggle" aria-label="切换侧栏">☰</button><strong id="title"></strong><button id="fresh">＋ 新对话</button></header>
@@ -31,10 +39,22 @@
     <button id="decline">拒绝</button><button class="primary" id="accept">仅允许这一次</button>
    </article>
    <div id="box">
-    <textarea rows="3" placeholder="给 Codex 一个任务，或询问项目中的代码…" aria-label="消息"></textarea>
+    <div id="attachments" class="photos" aria-label="待发送图片"></div>
+    <input id="files" type="file" multiple accept="image/png,image/jpeg,image/webp" hidden>
+    <input id="capture" type="file" accept="image/*" capture="environment" hidden>
+    <textarea rows="3" aria-controls="completions" aria-autocomplete="list" enterkeyhint="send" placeholder="输入消息，$ 选择技能，/ 查看命令" aria-label="消息"></textarea>
     <div class="bar">
+     <button id="pick" title="添加图片，也可粘贴或拖放图片" aria-label="添加图片">＋</button>
+     <button id="camera" aria-label="拍照" title="拍照">
+      <svg viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3Z"/><circle cx="12" cy="13" r="4"/></svg>
+     </button>
+     <button id="access" aria-label="访问权限" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M12 2L21 6V12Q21 18 12 22Q3 18 3 12V6Z M8 12L11 15L16 9"/></svg><span>请求批准</span></button>
      <select id="project" aria-label="工作文件夹"></select>
      <select id="model" aria-label="模型服务"></select>
+     <select id="effort" aria-label="思考强度" title="思考强度" hidden></select>
+     <button id="fast" aria-pressed="false" title="开启 Fast 模式，可能增加用量" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2L4 14H11L10 22L20 10H13Z"/></svg>Fast
+     </button>
      <button class="primary" id="send" aria-label="发送消息">↑</button>
     </div>
    </div>
@@ -55,6 +75,44 @@
    <small id="hint"></small>
   </section>
  </main>
+ <section id="viewer" tabindex="-1" aria-label="图片预览" hidden>
+  <div id="splitter" title="拖动调整预览宽度"></div>
+  <header>
+   <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 16L9 10L20 21"/><circle cx="16" cy="8" r="2"/></svg>
+   <strong id="photoTitle"></strong>
+   <a id="savePhoto" aria-label="保存图片" title="保存图片" download><svg viewBox="0 0 24 24"><path d="M12 3V15M7 10L12 15L17 10M4 15V20H20V15"/></svg></a>
+   <button id="maximize" aria-label="展开预览" title="展开预览"><svg viewBox="0 0 24 24"><path d="M14 4H20V10M14 10L20 4M4 14V20H10M10 14L4 20"/></svg></button>
+   <button id="dismiss" aria-label="关闭预览" title="关闭预览">×</button>
+  </header>
+  <div id="canvas"><img alt="图片预览" hidden><span role="status"></span></div>
+  <div class="bar">
+   <button id="prev" aria-label="上一张">‹</button>
+   <button id="zoomOut" aria-label="缩小">−</button>
+   <button id="zoom" title="原始大小">100%</button>
+   <button id="zoomIn" aria-label="放大">＋</button>
+   <button id="fit">适应窗口</button>
+   <button id="next" aria-label="下一张">›</button>
+  </div>
+ </section>
 </div>
+<div id="completions" role="listbox" aria-label="输入建议" hidden></div>
+<dialog id="utility">
+ <header><strong></strong><button aria-label="关闭">×</button></header>
+ <div id="utilityBody"></div>
+</dialog>
+<div id="sidebarMenu" role="menu" hidden>
+ <button role="menuitem" data-op="pin">置顶</button>
+ <button role="menuitem" data-op="rename">重命名</button>
+ <button role="menuitem" data-op="finder">在主机访达中打开</button>
+ <button role="menuitem" data-op="archive">归档</button>
+</div>
+<dialog id="renameDialog">
+ <form>
+  <strong></strong>
+  <small>仅修改显示名称，磁盘上的文件夹保持原名。</small>
+  <input aria-label="新名称" required maxlength="100" autocomplete="off">
+  <div class="bar"><button type="button" id="cancelRename">取消</button><button class="primary">保存</button></div>
+ </form>
+</dialog>
 </body>
 </html>

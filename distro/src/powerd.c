@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "power.h"
+#include "desktop-account.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -38,7 +39,7 @@ enum sleep_request { SUSPEND_SESSION, SUSPEND_LID, HIBERNATE_SESSION };
 
 static int trusted_compositor(int fd)
 {
-    const struct passwd *account = getpwnam("planux");
+    const struct passwd *account = desktop_account();
     struct ucred peer;
     socklen_t size = sizeof(peer);
     if (!account || account->pw_uid == 0 ||

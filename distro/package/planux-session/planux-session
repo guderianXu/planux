@@ -30,8 +30,8 @@ done < /proc/mounts
 "$shm_mounted" || mount -t tmpfs -o mode=1777,nosuid,nodev,noexec tmpfs /dev/shm
 /usr/libexec/planux-greeter
 
-/usr/libexec/planux-start-session --prepare
-seatd -u planux -l error &
+account=$(/usr/libexec/planux-start-session --prepare)
+seatd -u "$account" -l error &
 seat_pid=$!
 menu_pid=
 cleanup()

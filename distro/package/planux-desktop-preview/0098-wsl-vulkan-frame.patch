@@ -1,0 +1,243 @@
+--- a/linux-desktop/compositor/compositor_scene.h
++++ b/linux-desktop/compositor/compositor_scene.h
+@@ -78,6 +78,7 @@
+     ScreenshotSelectionOverlay *m_screenshotOverlay = nullptr;
+     qreal m_pointerY = -1;
+     bool m_wslWindow = false;
++    int m_hostTitleHeight = 0;
+     bool m_shutdown = false;
+     bool m_valid = false;
+     QString m_errorString;
+--- a/linux-desktop/compositor/compositor_scene.cpp
++++ b/linux-desktop/compositor/compositor_scene.cpp
+@@ -152,6 +152,12 @@
+     }
+     m_wslWindow = !vulkanMode && QGuiApplication::platformName() == QStringLiteral("wayland")
+             && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl");
++    // Qt Wayland skips createDecoration() for Vulkan surfaces. Keep the
++    // host frame outside the output advertised to nested Wayland clients.
++    if (m_wslWindow && renderMode == QStringLiteral("wsl-vulkan")) {
++        m_hostTitleHeight = PlanuxFrame::titleHeight;
++        m_window->setFlag(Qt::FramelessWindowHint);
++    }
+     m_window->setTitle(m_wslWindow ? QStringLiteral("Planux · Plaos")
+                                    : QStringLiteral("macos-desktop-compositor"));
+ 
+@@ -160,7 +166,14 @@
+     m_output->setModel(QStringLiteral("Qt12 logical output"));
+     m_output->setPosition(QPoint(0, 0));
+     m_output->setSizeFollowsWindow(false);
+-    m_output->setAvailableGeometry(QRect(QPoint(0, 0), m_window->size()));
++    m_output->setAvailableGeometry(QRect(QPoint(0, 0), sceneSize));
++    if (m_hostTitleHeight) {
++        // QWaylandQuickOutput::initialize always publishes the initial window
++        // size, even with sizeFollowsWindow off. Polish at the desktop size.
++        QCoreApplication::sendPostedEvents(m_output, QEvent::Polish);
++        m_window->setMinimumSize(QSize(320, 320 + m_hostTitleHeight));
++        m_window->resize(sceneSize.width(), sceneSize.height() + m_hostTitleHeight);
++    }
+     synchronizeOutput();
+     if (m_wslWindow) {
+         // Keep the host frame responsive while the nested desktop reallocates
+@@ -213,6 +226,7 @@
+     }
+     m_engine->rootContext()->setContextProperty(QStringLiteral("compositorSceneReplica"), false);
+     m_engine->rootContext()->setContextProperty(QStringLiteral("compositorSceneInput"), this);
++    m_engine->rootContext()->setContextProperty(QStringLiteral("compositorHostTitleHeight"), m_hostTitleHeight);
+     m_engine->rootContext()->setContextProperty(QStringLiteral("compositorInputRouter"),
+                                                 new DesktopInputRouter(m_engine));
+     m_engine->rootContext()->setContextProperty(QStringLiteral("compositorRegistry"), registry);
+@@ -313,7 +327,7 @@
+ void CompositorScene::synchronizeOutput()
+ {
+     if (m_shutdown || !m_window || !m_output) return;
+-    const QSize logicalSize = m_window->size();
++    const QSize logicalSize = m_window->size() - QSize(0, m_hostTitleHeight);
+     if (logicalSize.isEmpty() || logicalSize.width() > 32768 || logicalSize.height() > 32768) return;
+     // The Vulkan renderer currently allocates a fixed-size render target and
+     // native scanout. Do not advertise host DPR as native scanout scaling.
+@@ -341,7 +355,7 @@
+     if (event->type() == QEvent::DynamicPropertyChange &&
+         static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName() == "planuxDisplays" &&
+         !m_shutdown && m_registry && m_window) {
+-        m_registry->setOutputGeometry(QRect(QPoint(), m_window->size()), nullptr);
++        if (!m_hostTitleHeight) m_registry->setOutputGeometry(QRect(QPoint(), m_window->size()), nullptr);
+         synchronizeOutput();
+     }
+     if (event->type() == QEvent::DevicePixelRatioChange) synchronizeOutput();
+@@ -369,6 +383,7 @@
+     case QEvent::Leave: y = -1; break;
+     default: return QObject::eventFilter(watched, event);
+     }
++    if (m_hostTitleHeight) y = y < m_hostTitleHeight ? -1 : y - m_hostTitleHeight;
+     if (m_pointerY != y) {
+         m_pointerY = y;
+         emit pointerYChanged();
+--- a/linux-desktop/qml/shared/WindowControls.qml
++++ b/linux-desktop/qml/shared/WindowControls.qml
+@@ -6,6 +6,8 @@
+ 
+     property bool fullscreen: false
+     property bool minimizeEnabled: true
++    property bool maximizeOnly: false
++    property bool maximized: false
+     property int hitSize: WindowStyle.buttonHit
+     property bool frameActive: true
+     property var buttonObjectNames: ["traffic-light-0", "traffic-light-1", "traffic-light-2"]
+@@ -35,7 +37,7 @@
+             required property var modelData
+             readonly property bool green: index === 2
+             readonly property bool zoom: green && !controls.fullscreen
+-                                         && (controls.hoverModifiers & Qt.AltModifier)
++                                         && (controls.maximizeOnly || (controls.hoverModifiers & Qt.AltModifier))
+             readonly property bool filledGlyph: green && !zoom
+ 
+             objectName: controls.buttonObjectNames[index]
+@@ -47,6 +49,7 @@
+             Accessible.role: Accessible.Button
+             Accessible.name: index === 0 ? qsTr("关闭窗口")
+                            : index === 1 ? qsTr("最小化窗口")
++                           : controls.maximizeOnly ? (controls.maximized ? qsTr("还原窗口") : qsTr("最大化窗口"))
+                            : controls.fullscreen ? qsTr("退出全屏") : qsTr("进入全屏")
+             Accessible.onPressAction: invoke(Qt.NoModifier)
+             Keys.onReturnPressed: event => invoke(event.modifiers)
+@@ -57,7 +60,7 @@
+                 if (!enabled) return
+                 if (index === 0) controls.closeRequested()
+                 else if (index === 1) controls.minimizeRequested()
+-                else if (!controls.fullscreen && (modifiers & Qt.AltModifier)) controls.maximizeRequested()
++                else if (controls.maximizeOnly || (!controls.fullscreen && (modifiers & Qt.AltModifier))) controls.maximizeRequested()
+                 else controls.fullscreenRequested()
+             }
+ 
+--- a/linux-desktop/compositor/qml/SystemResizeHandles.qml
++++ b/linux-desktop/compositor/qml/SystemResizeHandles.qml
+@@ -3,6 +3,7 @@
+ Item {
+     id: handles
+     required property var windowObject
++    property var hostWindow: null
+     readonly property int grip: 5
+ 
+     component ResizeArea: MouseArea {
+@@ -31,6 +32,11 @@
+ 
+         cursorShape: cursorFor(pressed ? grabbedEdges : edgesAt(mouseY))
+         onPressed: function(event) {
++            if (handles.hostWindow) {
++                grabbedEdges = edgesAt(event.y)
++                event.accepted = handles.hostWindow.startSystemResize(grabbedEdges)
++                return
++            }
+             if (!compositorInputRouter.isPrimaryButton(event.button)
+                     || !compositorRegistry.activateWindowObject(handles.windowObject)) {
+                 event.accepted = false
+@@ -43,14 +49,14 @@
+                                                       event.x, event.y)
+         }
+         onPositionChanged: function(event) {
+-            if (!pressed) return
++            if (!pressed || handles.hostWindow) return
+             const point = mapToItem(null, event.x, event.y)
+             compositorRegistry.resizeDecoratedWindow(handles.windowObject, start,
+                 Qt.point(Math.round(point.x - origin.x), Math.round(point.y - origin.y)),
+                 grabbedEdges)
+         }
+         onReleased: function(event) {
+-            if (compositorInputRouter.isPrimaryButton(event.button))
++            if (!handles.hostWindow && compositorInputRouter.isPrimaryButton(event.button))
+                 compositorInputRouter.publishSurfaceEvent("window-resize", event.button, false, 1,
+                                                           event.x, event.y)
+         }
+--- a/linux-desktop/compositor/qml/CompositorScene.qml
++++ b/linux-desktop/compositor/qml/CompositorScene.qml
+@@ -4,11 +4,89 @@
+ Item {
+     id: scene
+     objectName: "compositorScene"
++    readonly property int hostInset: typeof compositorHostTitleHeight === "undefined" ? 0 : compositorHostTitleHeight
+     anchors.fill: parent
++    anchors.topMargin: hostInset
+     focus: true
+     property var registry: compositorRegistry
+     readonly property var localWindows: typeof compositorSceneWindows !== "undefined"
+                                         ? compositorSceneWindows : (registry ? registry.windowObjects : [])
++
++    // Only the nested Vulkan host needs a client-side frame. Keep it
++    // separate from the menu bar and from fullscreen applications inside Plaos.
++    Loader {
++        active: scene.hostInset > 0
++        anchors.fill: parent
++        anchors.topMargin: -scene.hostInset
++        z: 3000000
++        sourceComponent: Item {
++            id: hostFrame
++            readonly property var host: Window.window
++            readonly property bool zoomed: !!host && (host.visibility === Window.Maximized
++                                                      || host.visibility === Window.FullScreen)
++            function toggleZoom() {
++                if (!host) return
++                if (zoomed) host.showNormal()
++                else host.showMaximized()
++            }
++
++            Rectangle {
++                objectName: "wslHostTitleBar"
++                width: parent.width
++                height: scene.hostInset
++                readonly property bool dark: Application.styleHints.colorScheme === Qt.Dark
++                color: dark ? WindowStyle.headerDark : WindowStyle.headerLight
++
++                Text {
++                    anchors.fill: parent
++                    anchors.leftMargin: 86
++                    anchors.rightMargin: anchors.leftMargin
++                    verticalAlignment: Text.AlignVCenter
++                    horizontalAlignment: Text.AlignHCenter
++                    elide: Text.ElideRight
++                    text: hostFrame.host ? hostFrame.host.title : ""
++                    font.pixelSize: WindowStyle.titleSize
++                    font.weight: WindowStyle.titleWeight
++                    color: parent.dark ? WindowStyle.textDark : WindowStyle.textLight
++                }
++                MouseArea {
++                    anchors.fill: parent
++                    acceptedButtons: Qt.LeftButton
++                    property point origin
++                    property bool moving: false
++                    onPressed: event => {
++                        origin = Qt.point(event.x, event.y)
++                        moving = false
++                    }
++                    onPositionChanged: event => {
++                        if (!pressed || moving || !hostFrame.host) return
++                        if (Math.abs(event.x - origin.x) + Math.abs(event.y - origin.y)
++                                >= Application.styleHints.startDragDistance)
++                            moving = hostFrame.host.startSystemMove()
++                    }
++                    onDoubleClicked: hostFrame.toggleZoom()
++                }
++                WindowControls {
++                    anchors.left: parent.left
++                    anchors.leftMargin: WindowStyle.buttonInset - (WindowStyle.buttonHit - WindowStyle.buttonDiameter) / 2
++                    anchors.verticalCenter: parent.verticalCenter
++                    buttonObjectNames: ["wslHostClose", "wslHostMinimize", "wslHostMaximize"]
++                    frameActive: !!hostFrame.host && hostFrame.host.active
++                    maximizeOnly: true
++                    maximized: hostFrame.zoomed
++                    onCloseRequested: hostFrame.host.close()
++                    onMinimizeRequested: hostFrame.host.showMinimized()
++                    onMaximizeRequested: hostFrame.toggleZoom()
++                }
++            }
++            SystemResizeHandles {
++                anchors.fill: parent
++                visible: !!hostFrame.host && !hostFrame.zoomed
++                hostWindow: hostFrame.host
++                windowObject: null
++            }
++        }
++    }
+ 
+     Item {
+         id: backgroundWorld

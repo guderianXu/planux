@@ -1,0 +1,6 @@
+# Authorize through sudoers, then verify the invoking account. Reject empty passwords.
+auth     required pam_unix.so
+account  required pam_unix.so
+password required pam_unix.so shadow sha512
+session  required pam_limits.so
+session  required pam_unix.so

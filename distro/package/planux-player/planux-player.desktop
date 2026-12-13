@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Planux Player
+Name[zh_CN]=视频播放器
+GenericName=Video Player
+GenericName[zh_CN]=视频播放器
+Exec=/usr/bin/planux-player %F
+Icon=planux-player
+Terminal=false
+Categories=AudioVideo;Video;Player;
+MimeType=video/mp4;video/x-matroska;video/webm;video/x-msvideo;video/quicktime;video/mpeg;video/x-flv;video/mp2t;video/x-ms-wmv;video/ogg;video/3gpp;video/x-m4v;

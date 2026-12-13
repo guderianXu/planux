@@ -51,7 +51,7 @@ class Server(ThreadingHTTPServer):
             self.pending[serial] = result
             send({"id": serial, "body": body})
         try:
-            return result.get(timeout=12)
+            return result.get(timeout=45 if body.get("images") else 12)
         finally:
             with self.lock:
                 self.pending.pop(serial, None)
@@ -68,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
         self.end_headers()
         self.wfile.write(data)
 
@@ -94,12 +94,25 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(400)
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 65536:
+            # Allow base64 overhead only for inline attachments. The native
+            # decoder enforces the actual image formats, dimensions and bytes.
+            if not 0 < size <= 65536 + 16 * 1024 * 1024 * 4 // 3 + 512:
                 return self.respond(413)
             body = json.loads(self.rfile.read(size))
-            if not isinstance(body, dict) or not all(type(v) in (str, bool) for v in body.values()):
+            if not isinstance(body, dict):
                 return self.respond(400)
-            if body.get("action") not in ("state", "new", "resume", "send", "stop", "answer"):
+            if body.get("action") not in ("state", "new", "resume", "send", "stop", "answer", "image",
+                                          "manage", "archiveList", "usage", "servers", "compact"):
+                return self.respond(400)
+            if "images" in body:
+                images = body["images"]
+                if (body["action"] != "send" or not isinstance(images, list) or len(images) > 8
+                        or not all(isinstance(v, str) and v.startswith("data:image/") for v in images)):
+                    return self.respond(400)
+                size -= sum(map(len, images))
+            if size > 65536:
+                return self.respond(413)
+            if not all(type(v) in (str, bool) for k, v in body.items() if k != "images"):
                 return self.respond(400)
         except (ValueError, RecursionError):
             return self.respond(400)

@@ -8,8 +8,8 @@ Rectangle {
     width: parent.width
     implicitHeight: layout.implicitHeight + inset * 2 + 2
     radius: 13
-    color: "white"
-    border.color: "#dfe4ee"
+    color: look.bg
+    border.color: look.line
     Column {
         id: layout
         x: group.inset + 1; y: x

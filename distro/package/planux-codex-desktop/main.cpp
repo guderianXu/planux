@@ -1,37 +1,59 @@
+#include <gio/gio.h>
 #include "desktop_input_router.h"
+#include "PlanuxFileDialogs.h"
+#include "PlanuxFinder.h"
 #include "webbridge.h"
+#include "photos.h"
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QIcon>
+#include <QFontDatabase>
+#include <QQuickTextDocument>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QTextDocument>
 
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QInputMethod>
+#include <QInputMethodEvent>
+#include <QKeyEvent>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
-#include <QQuickWindow>
-#if QT_CONFIG(opengl)
-#include <QOpenGLContext>
-#endif
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTimer>
-#include <QWindow>
 #include <memory>
 
 class Transport final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QString systemScheme READ systemScheme NOTIFY systemSchemeChanged)
     Q_PROPERTY(QString project READ project NOTIFY projectChanged)
     Q_PROPERTY(QStringList projects READ projects NOTIFY projectsUpdated)
     Q_PROPERTY(bool hasDesktop READ hasDesktop CONSTANT)
+    Q_PROPERTY(bool authReady READ authReady NOTIFY authPasteChanged)
 public:
     explicit Transport(bool headless) : headless(headless)
     {
+        // Plaos writes the desktop preference here, including on Wayland
+        // sessions where Qt's platform theme only supplies a light palette.
+        if (!headless) {
+            auto *source = g_settings_schema_source_get_default();
+            auto *schema = source ? g_settings_schema_source_lookup(source, "org.gnome.desktop.interface", TRUE) : nullptr;
+            if (schema && g_settings_schema_has_key(schema, "color-scheme")) {
+                desktopSettings = g_settings_new_full(schema, nullptr, nullptr);
+                g_signal_connect(desktopSettings, "changed::color-scheme",
+                                 G_CALLBACK(schemeChanged), this);
+            }
+            if (schema) g_settings_schema_unref(schema);
+        }
         connect(&process, &QProcess::started, this, &Transport::opened);
         connect(&process, &QProcess::readyReadStandardOutput, this, &Transport::drain);
         // Keep stderr separate from JSON-RPC. Never persist CLI diagnostics or credentials.
@@ -54,6 +76,11 @@ public:
 
     ~Transport() override
     {
+        if (desktopSettings) {
+            g_signal_handlers_disconnect_by_data(desktopSettings, this);
+            g_object_unref(desktopSettings);
+        }
+        discardAuth();
         disconnect(&process, nullptr, this, nullptr);
         if (process.state() != QProcess::NotRunning) {
             process.closeWriteChannel();
@@ -61,7 +88,25 @@ public:
         }
     }
 
+    QString systemScheme() const {
+        if (!desktopSettings) return {};
+        auto *value = g_settings_get_string(desktopSettings, "color-scheme");
+        const QString scheme = QString::fromUtf8(value);
+        g_free(value);
+        return scheme;
+    }
+    Q_INVOKABLE QVariantMap appearanceSettings() const {
+        return QSettings().value("appearance").toMap();
+    }
+    Q_INVOKABLE bool saveAppearance(const QVariantMap &options) {
+        QSettings settings;
+        settings.setValue("appearance", options);
+        settings.sync();
+        return settings.status() == QSettings::NoError;
+    }
+
     QString project() const { return cwd; }
+    Q_INVOKABLE QString projectPath(const QString &path) const { return QDir::cleanPath(path); }
     QStringList projects() const
     {
         QStringList paths{cwd};
@@ -114,6 +159,27 @@ public:
     }
     Q_INVOKABLE void release() { turnLock.reset(); }
     Q_INVOKABLE void refreshProjects() { emit projectsUpdated(); }
+    // Independent keys let the web host and desktop update different entries
+    // without overwriting one another's sidebar changes.
+    Q_INVOKABLE QVariantMap sidebarPreferences() const
+    {
+        QSettings settings;
+        settings.sync();
+        settings.beginGroup("sidebar");
+        QVariantMap result;
+        for (const auto &key : settings.childKeys())
+            result.insert(QUrl::fromPercentEncoding(key.toUtf8()), settings.value(key));
+        return result;
+    }
+    Q_INVOKABLE bool saveSidebarPreference(const QString &key, const QVariant &value)
+    {
+        QSettings settings;
+        const auto path = "sidebar/" + QString::fromLatin1(QUrl::toPercentEncoding(key));
+        if (value.toString().isEmpty()) settings.remove(path);
+        else settings.setValue(path, value.toString());
+        settings.sync();
+        return settings.status() == QSettings::NoError;
+    }
     Q_INVOKABLE void openCloud()
     {
         const QUrl url("https://chatgpt.com/codex");
@@ -121,20 +187,41 @@ public:
             QProcess::startDetached("/usr/bin/firefox", {url.toString()});
     }
 
-    // Only the native file chooser reaches this method. Never put the file
-    // contents in QML, the remote API, environment variables or command args.
-    Q_INVOKABLE QString importAuth(const QUrl &source)
+    // Only a paste action in the native login form reads the clipboard. Keep
+    // the confirmed snapshot out of QML, app-server messages and command args.
+    bool authReady() const { return !pastedAuth.isEmpty(); }
+    Q_INVOKABLE void discardAuth()
     {
-        QFile file(source.toLocalFile());
-        const QFileInfo info(file);
-        if (!source.isLocalFile() || !info.isFile() || info.size() > 1024 * 1024
-                || !file.open(QIODevice::ReadOnly))
-            return tr("请选择可读取的本地 auth.json 文件");
-        const auto data = file.read(1024 * 1024 + 1);
-        const auto json = QJsonDocument::fromJson(data).object();
-        if (data.size() > 1024 * 1024 || (json["OPENAI_API_KEY"].toString().trimmed().isEmpty()
-                && json["tokens"].toObject()["access_token"].toString().trimmed().isEmpty()))
-            return tr("文件中没有可用的 Codex 登录信息");
+        if (!authReady()) return;
+        pastedAuth.fill('\0');
+        pastedAuth.clear();
+        emit authPasteChanged();
+    }
+    Q_INVOKABLE QString pasteAuth()
+    {
+        discardAuth();
+        if (headless) return tr("请在本机登录");
+        const auto text = QGuiApplication::clipboard()->text();
+        if (text.trimmed().isEmpty()) return tr("请先复制 auth.json 的完整文本");
+        constexpr int limit = 1024 * 1024;
+        if (text.size() > limit) return tr("登录文本不能超过 1 MiB");
+        auto data = text.toUtf8();
+        if (data.size() > limit) return tr("登录文本不能超过 1 MiB");
+        const auto doc = QJsonDocument::fromJson(data);
+        if (!doc.isObject()) return tr("JSON 格式有误，请复制完整的 auth.json 内容");
+        const auto json = doc.object();
+        if (json["OPENAI_API_KEY"].toString().trimmed().isEmpty()
+                && json["tokens"].toObject()["access_token"].toString().trimmed().isEmpty())
+            return tr("这段 JSON 中没有可用的 Codex 登录信息");
+        pastedAuth = std::move(data);
+        emit authPasteChanged();
+        return {};
+    }
+    Q_INVOKABLE QString applyPastedAuth()
+    {
+        if (headless || !authReady()) return tr("请重新粘贴 auth.json 内容");
+        const auto cleanup = qScopeGuard([this] { discardAuth(); });
+        const auto &data = pastedAuth;
         QDir home(qEnvironmentVariable("CODEX_HOME", QDir::homePath() + "/.codex"));
         if (!home.isAbsolute() || !home.exists()) return tr("请检查本机 CODEX_HOME 目录");
         const auto target = home.filePath("auth.json");
@@ -161,7 +248,7 @@ public:
         check.setStandardErrorFile(QProcess::nullDevice());
         check.start(CODEX_PROGRAM, {"login", "status"});
         if (!check.waitForFinished(4000) || check.exitStatus() != QProcess::NormalExit || check.exitCode())
-            return tr("Codex 未识别此登录文件，原登录信息已保留");
+            return tr("Codex 未识别粘贴的内容，原登录信息已保留");
         if (!save(target)) return tr("无法保存登录信息，原文件已保留");
         return {};
     }
@@ -192,7 +279,35 @@ public:
         process.write(QJsonDocument::fromVariant(object).toJson(QJsonDocument::Compact) + '\n');
     }
 
+    // Keep the native read-only editor for selection, Markdown and clipboard
+    // support. Set block metrics without rewriting the message as HTML.
+    Q_INVOKABLE void styleReply(QQuickTextDocument *quick, int size)
+    {
+        QTextDocument *doc = quick ? quick->textDocument() : nullptr;
+        if (!doc) return;
+        doc->setIndentWidth(size * 1.55);
+        for (auto block = doc->begin(); block.isValid(); block = block.next()) {
+            auto fmt = block.blockFormat();
+            const bool heading = fmt.headingLevel() > 0;
+            const bool list = block.textList();
+            const bool first = block == doc->begin();
+            const bool last = !block.next().isValid();
+            fmt.setLineHeight(size * (heading ? 1.95 : 1.68), QTextBlockFormat::MinimumHeight);
+            fmt.setTopMargin(first ? 0 : heading ? size * .75 : 0);
+            fmt.setBottomMargin(last ? 0 : size * (list && block.next().textList() ? .12 : .48));
+            if (block.blockFormat() != fmt) QTextCursor(block).setBlockFormat(fmt);
+        }
+    }
+
+    Q_INVOKABLE void watchComposer(QObject *editor)
+    {
+        editor->installEventFilter(this);
+    }
+
 signals:
+    void systemSchemeChanged();
+    void composerReturn(bool newline);
+    void authPasteChanged();
     void opened();
     void offline(const QString &reason);
     void message(const QVariantMap &packet);
@@ -200,6 +315,39 @@ signals:
     void projectsUpdated();
 
 private:
+    GSettings *desktopSettings = nullptr;
+    static void schemeChanged(GSettings *, gchar *, gpointer data) {
+        emit static_cast<Transport *>(data)->systemSchemeChanged();
+    }
+    bool eventFilter(QObject *editor, QEvent *event) override
+    {
+        Qt::KeyboardModifiers modifiers;
+        if (event->type() == QEvent::KeyPress) {
+            auto *key = static_cast<QKeyEvent *>(event);
+            if (key->key() != Qt::Key_Return && key->key() != Qt::Key_Enter) return false;
+            if (key->isAutoRepeat()) return true;
+            // IMEs can leave composition attributes active even after committing text.
+            if (!editor->property("preeditText").toString().isEmpty()) {
+                QGuiApplication::inputMethod()->commit();
+                return true;
+            }
+            modifiers = key->modifiers();
+        } else if (event->type() == QEvent::InputMethod) {
+            // Some keyboards deliver Return as a standalone committed line break.
+            auto *input = static_cast<QInputMethodEvent *>(event);
+            const auto text = input->commitString();
+            if ((text != "\n" && text != "\r" && text != "\r\n") || input->replacementLength()
+                || input->replacementStart() || !input->preeditString().isEmpty()
+                || !editor->property("preeditText").toString().isEmpty()) return false;
+            modifiers = QGuiApplication::keyboardModifiers();
+        } else {
+            return false;
+        }
+        event->accept();
+        emit composerReturn(modifiers.testFlag(Qt::ShiftModifier));
+        return true;
+    }
+
     void launch()
     {
         restarting = false;
@@ -238,16 +386,14 @@ private:
     QProcess process;
     QTimer timeout;
     QByteArray pending;
+    QByteArray pastedAuth;
     bool desktop = false, restarting = false;
 };
 
 int main(int argc, char **argv)
 {
     const bool headless = argc > 1 && QByteArray(argv[1]) == "--web";
-    if (headless) {
-        qputenv("QT_QPA_PLATFORM", "offscreen");
-        qputenv("QT_QUICK_BACKEND", "software");
-    }
+    if (headless) qputenv("QT_QPA_PLATFORM", "offscreen");
     // A WSLg application launched directly from Windows has no Plaos session
     // launcher. Keep its socket path while giving Qt a private runtime dir.
     std::unique_ptr<QTemporaryDir> runtime;
@@ -264,31 +410,31 @@ int main(int argc, char **argv)
                 qputenv("XDG_RUNTIME_DIR", runtime->path().toUtf8());
             }
             if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "wayland");
-            if (qEnvironmentVariableIsEmpty("QT_QUICK_BACKEND")) qputenv("QT_QUICK_BACKEND", "software");
         }
     }
+    if (!headless) PlanuxFileDialogs::configure();
     QGuiApplication app(argc, argv);
-    // The Plaos launcher strips the shell's private graphics libraries. Its
-    // WSLg compositor can have working GL even when a nested client cannot.
-    // Probe this process before Qt Quick creates its first window.
-    if (!headless && qgetenv("PLANUX_DESKTOP") == "plaos-wsl"
-            && QGuiApplication::platformName().startsWith("wayland")
-            && qEnvironmentVariableIsEmpty("QT_QUICK_BACKEND")
-            && qEnvironmentVariableIsEmpty("QSG_RHI_BACKEND")) {
-#if QT_CONFIG(opengl)
-        QOpenGLContext probe;
-        if (!probe.create())
-#endif
-            QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
-    }
     app.setOrganizationName("Planux");
     app.setApplicationName("Planux Codex");
     app.setDesktopFileName("planux-codex");
     app.setWindowIcon(QIcon(":/codex/planux-codex.svg"));
+    if (!headless) {
+        const auto families = QFontDatabase::families();
+        QFont ui = app.font();
+        if (families.contains("Inter")) ui.setFamily("Inter");
+        ui.setHintingPreference(QFont::PreferVerticalHinting);
+        app.setFont(ui);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+        if (families.contains("Noto Sans CJK SC"))
+            QFontDatabase::addApplicationFallbackFontFamily(QChar::Script_Han, "Noto Sans CJK SC");
+#endif
+    }
     QQuickStyle::setStyle("Basic");
     DesktopInputRouter router;
     Transport transport(headless);
+    PlanuxFinder finder;
     Services services;
+    Photos photos;
     WebBridge web;
     WebControl control;
     WebHost host;
@@ -305,7 +451,9 @@ int main(int argc, char **argv)
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("inputRouter", &router);
     engine.rootContext()->setContextProperty("bridge", &transport);
+    engine.rootContext()->setContextProperty("planuxFinder", &finder);
     engine.rootContext()->setContextProperty("services", &services);
+    engine.rootContext()->setContextProperty("photos", &photos);
     engine.rootContext()->setContextProperty("web", headless ? static_cast<QObject *>(&web) : &control);
     engine.load(QUrl(headless ? "qrc:/codex/WebSession.qml" : "qrc:/codex/Main.qml"));
     if (engine.rootObjects().isEmpty()) return 1;

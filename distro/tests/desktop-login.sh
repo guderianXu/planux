@@ -25,6 +25,7 @@ set -eu
 if [ "${1:-}" = --prepare ]; then
     mkdir -p -m 700 "$XDG_RUNTIME_DIR"
     echo prepare >> events
+    echo alice
 else
     [ -S "$SEATD_SOCK" ] && [ -S menu.sock ] || exit 12
     echo "$PLANUX_DESKTOP" >> events
@@ -35,6 +36,8 @@ cat > bin/seatd <<'EOF'
 #!/usr/bin/env python3
 import os, signal, socket, sys
 path = os.environ['SEATD_SOCK'] if sys.argv[0].endswith('seatd') else 'menu.sock'
+if path != 'menu.sock':
+    assert sys.argv[1:3] == ['-u', 'alice']
 with socket.socket(socket.AF_UNIX) as sock:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     sock.bind(path)

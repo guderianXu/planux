@@ -16,35 +16,51 @@ refresh_package() {
 }
 
 refresh_base() {
-  local base codex
+  local base codex package
   base=$(input_digest "$source_dir/package/planux-base" "$source_dir"/src/{Makefile,LICENSE,*.c,*.h})
   codex=$(input_digest "$source_dir/package/planux-codex")
-  refresh_package planux-base "$base"
+  refresh_package planux-base "$base" "$(grep -E '^BR2_PACKAGE_(PLANUX_DESKTOP_PREVIEW|COREUTILS)=' "$output_dir/.config")"
+  for package in coreutils p7zip; do
+    grep -qx "BR2_PACKAGE_${package^^}=y" "$output_dir/.config" || continue
+    refresh_package "$package" "$(input_digest "$source_dir/tools/command-tools.mk")"
+  done
   refresh_package planux-codex "$codex"
   refresh_package planux-btop "$(input_digest "$source_dir/package/planux-btop")"
 }
 
 refresh_desktop() {
-  local style qt packages package recipe features
+  local style qt packages package recipe features development symbol
   refresh_base
   style=$(input_digest "$source_dir/window-style")
   qt=$(grep -E '^BR2_PACKAGE_QT6(BASE|WAYLAND)' "$output_dir/.config")
-  packages=(planux-clash-verge planux-desktop-preview planux-codex-desktop planux-firefox planux-librime planux-rime-data
-            planux-session planux-greeter planux-desktop-menu planux-cjk-font planux-inter
-            planux-nvidia planux-cuda python-nvidia-ml-py python-nvitop)
+  development=$(input_digest "$source_dir/tools/desktop-development.mk")
+  refresh_package cmake "$development"
+  for package in qt6declarative qt6shadertools qt6svg; do
+    refresh_package "$package" "$development" "$qt"
+  done
+  packages=(planux-clash-verge planux-desktop-preview planux-portal planux-codex-desktop planux-firefox planux-librime planux-rime-data
+            planux-session planux-greeter planux-desktop-menu planux-cjk-font planux-inter planux-player
+            planux-nvidia planux-cuda planux-ninja python-nvidia-ml-py python-nvitop)
   if grep -qx 'BR2_PACKAGE_PLANUX_SWAY=y' "$output_dir/.config"; then
     packages+=(planux-sway)
   fi
-  for package in ncurses python3; do
-    features=$(grep "^BR2_PACKAGE_${package^^}" "$output_dir/.config")
+  for package in ncurses python3 util-linux libopenssl; do
+    symbol=${package^^}
+    features=$(grep "^BR2_PACKAGE_${symbol//-/_}" "$output_dir/.config")
     refresh_package "$package" "$features"
   done
   for package in "${packages[@]}"; do
     recipe=$(input_digest "$source_dir/package/$package")
     case "$package" in
+      planux-session|planux-greeter|planux-desktop-menu)
+        recipe+=" $(input_digest "$source_dir/src/desktop-account.h")" ;;
+    esac
+    case "$package" in
       planux-clash-verge) refresh_package "$package" "$recipe" "$clash_ref" "$style" ;;
-      planux-desktop-preview) refresh_package "$package" "$recipe" "$desktop_ref" "$style" "$qt" ;;
-      planux-codex-desktop) refresh_package "$package" "$recipe" "$desktop_ref" "$qt" ;;
+      planux-desktop-preview) refresh_package "$package" "$recipe" "$desktop_ref" "$style" "$qt" \
+        "$(input_digest "$source_dir/qt-common")" "$(input_digest "$source_dir/package/planux-portal/macoslinux-portals.conf")" ;;
+      planux-codex-desktop) refresh_package "$package" "$recipe" "$desktop_ref" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
+      planux-player) refresh_package "$package" "$recipe" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-greeter) refresh_package "$package" "$recipe" "$style" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-Intro.svg")" ;;
       planux-firefox) refresh_package "$package" "$recipe" "$style" ;;
@@ -56,9 +72,9 @@ refresh_desktop() {
     recipe=$(input_digest "$source_dir/patches-desktop/$package")
     case "$package" in
       libgtk3) features=$(grep '^BR2_PACKAGE_LIBGTK3' "$output_dir/.config") ;;
-      qt6base) features=$(grep '^BR2_PACKAGE_QT6BASE' "$output_dir/.config") ;;
+      qt6base) features="$development $(grep '^BR2_PACKAGE_QT6BASE' "$output_dir/.config")" ;;
       qt6wayland)
-        features="$qt $style"
+        features="$qt $style $development"
         refresh_package host-qt6wayland "$recipe" "$style"
         ;;
     esac

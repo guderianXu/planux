@@ -17,7 +17,7 @@ constexpr int maxBytes = 511;
 PlanuxNativeLock::PlanuxNativeLock(Display display) : m_display(std::move(display))
 {
     const passwd *pw = getpwuid(getuid());
-    if (getuid() != 0 && pw && !strcmp(pw->pw_name, "planux"))
+    if (getuid() != 0 && pw && !strcmp(pw->pw_dir, "/home/planux"))
         m_account = pw->pw_name;
     m_secret.reserve(maxBytes + 1);
 }

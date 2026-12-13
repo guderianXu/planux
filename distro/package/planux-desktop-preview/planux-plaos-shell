@@ -10,9 +10,18 @@ export QT_IM_MODULES='macoslinux-wayland;wayland'
 export QT_WAYLAND_TEXT_INPUT_PROTOCOL=zwp_text_input_v3
 export GTK_IM_MODULE=wayland QT_IM_MODULE=macoslinux-wayland
 export QT_QPA_PLATFORM=wayland
+# The session bus may predate the compositor. Tell activated portals which
+# desktop-specific preferences to use. Keep explicit user choices intact.
+export GTK_USE_PORTAL="${GTK_USE_PORTAL:-1}"
+if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-update-activation-environment >/dev/null; then
+    dbus-update-activation-environment XDG_CURRENT_DESKTOP XDG_SESSION_TYPE WAYLAND_DISPLAY XDG_RUNTIME_DIR || :
+fi
 export MACOS_SHELL_RENDER_TELEMETRY_JSON="${XDG_RUNTIME_DIR:?}/plaos/shell-render.json"
 case "${MACOS_DESKTOP_RENDER_MODE:?}" in
-    vulkan)
+    vulkan|wsl-vulkan)
+        if [ "$MACOS_DESKTOP_RENDER_MODE" = wsl-vulkan ]; then
+            [ "${PLANUX_DESKTOP:-}" = plaos-wsl ] || exit 2
+        fi
         : "${MACOS_SHELL_VULKAN_DEVICE_UUID:?missing compositor Vulkan device}"
         unset QT_QUICK_BACKEND
         export QSG_RHI_BACKEND=vulkan QSG_RENDER_LOOP=basic MACOS_SHELL_RENDER_MODE=vulkan ;;

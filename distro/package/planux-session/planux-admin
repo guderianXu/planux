@@ -1,0 +1,12 @@
+#!/bin/dash
+# Actions and descriptions are installed by the OS, never by a requesting app.
+set -eu
+[ "$#" -eq 1 ] || exit 64
+case "$1" in
+    ''|-*|*[!a-z0-9-]*) exit 64 ;;
+esac
+[ "${#1}" -le 64 ] || exit 64
+action=/usr/libexec/planux-actions/$1
+[ -x "$action" ] && [ -f "$action" ] && [ -f "/usr/share/planux/actions/$1.txt" ] || exit 64
+export SUDO_ASKPASS=/usr/libexec/planux-askpass
+exec /usr/bin/sudo -A -k -p planux -- "$action"

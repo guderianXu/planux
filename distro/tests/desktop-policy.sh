@@ -38,7 +38,7 @@ chmod +x "$tmp/login"
 if dash -eu "$tmp/dispatch" invalid; then exit 1; fi
 
 # Test the post-login selection without changing users or starting D-Bus.
-gcc -std=c11 -Wall -Wextra -Werror -I"$src/package/planux-session" \
+gcc -std=c11 -Wall -Wextra -Werror -I"$src/package/planux-session" -I"$src/src" \
     -x c - -o "$tmp/runner" <<'EOF'
 #define main planux_start_session
 #include "start-session.c"
@@ -90,7 +90,7 @@ source "$src/tools/package-cache.sh"
 source_dir=$tmp/source
 output_dir=$tmp/out
 mkdir -p "$source_dir/src" "$output_dir"
-cp -R "$src"/{package,patches-desktop,window-style} "$source_dir/"
+cp -R "$src"/{package,patches-desktop,window-style,tools,qt-common} "$source_dir/"
 cp "$src"/src/{Makefile,LICENSE,*.c,*.h} "$source_dir/src/"
 cp "$src/configs/planux_desktop.fragment" "$output_dir/.config"
 # Kconfig resolves these implicit dependencies in the desktop profile.
@@ -109,6 +109,9 @@ check_clean() {
     diff -u <(printf '%s\n' "$@" | sed '/^$/d' | sort) <(sort "$tmp/clean")
 }
 check_clean
+echo changed >> "$source_dir/tools/desktop-development.mk"
+check_clean cmake-dirclean qt6base-dirclean qt6declarative-dirclean qt6shadertools-dirclean qt6svg-dirclean qt6wayland-dirclean
+check_clean
 # FFmpeg's VA-API configure switch follows libva, even with identical FFMPEG options.
 sed -i '/^BR2_PACKAGE_LIBVA=/d' "$output_dir/.config"
 echo BR2_PACKAGE_LIBVA=y >> "$output_dir/.config"
@@ -124,6 +127,8 @@ echo changed >> "$source_dir/patches-desktop/qt6wayland/test.patch"
 check_clean qt6wayland-dirclean host-qt6wayland-dirclean
 echo changed >> "$source_dir/src/init.c"
 check_clean planux-base-dirclean
+echo changed >> "$source_dir/src/desktop-account.h"
+check_clean planux-base-dirclean planux-session-dirclean planux-greeter-dirclean planux-desktop-menu-dirclean
 echo changed >> "$source_dir/package/planux-nvidia/install.py"
 check_clean planux-nvidia-dirclean
 desktop_ref=next

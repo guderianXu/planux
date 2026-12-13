@@ -6,8 +6,8 @@ AbstractButton {
     property string glyph: ""
     property string detail: ""
     property string value: ""
-    property color tint: "#3159c5"
-    property color valueColor: "#667184"
+    property color tint: look.accent
+    property color valueColor: look.muted
     property bool interactive: true
     property bool divider: false
     property bool chosen: false
@@ -21,12 +21,12 @@ AbstractButton {
     Accessible.name: text + " " + detail + " " + value
     background: Rectangle {
         radius: 12
-        color: row.chosen ? "#f1f5ff" : row.hovered && row.interactive ? "#f6f8fd" : "transparent"
+        color: row.chosen ? look.subtle : row.hovered && row.interactive ? look.hover : "transparent"
         border.width: row.visualFocus || row.chosen ? 1 : 0
-        border.color: row.visualFocus ? "#547deb" : "#8ba5f1"
+        border.color: row.visualFocus ? look.accent : look.accent
         Rectangle {
             visible: row.divider
-            x: 16; width: parent.width-32; height: 1; color: "#e9ecf2"
+            x: 16; width: parent.width-32; height: 1; color: look.hover
         }
     }
     contentItem: Item {
@@ -43,13 +43,15 @@ AbstractButton {
             x: mark.visible ? 64 : 16; width: tail.x-x-12
             anchors.verticalCenter: parent.verticalCenter; spacing: 4
             Text {
+                font.family: look.family
                 width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText
-                color: "#212a3a"; font.pixelSize: 14; font.weight: Font.Medium; text: row.text
+                color: look.fg; font.pixelSize: 15; font.weight: Font.Medium; text: row.text
             }
             Text {
+                font.family: look.family
                 visible: !!row.detail
                 width: parent.width; text: row.detail; textFormat: Text.PlainText
-                color: "#69758a"; font.pixelSize: 12; wrapMode: Text.Wrap
+                color: look.muted; font.pixelSize: 13; wrapMode: Text.Wrap
                 maximumLineCount: 2; elide: Text.ElideMiddle
             }
         }
@@ -63,11 +65,11 @@ AbstractButton {
                 implicitHeight: 25; radius: 12
                 color: row.badge ? Qt.rgba(row.valueColor.r,row.valueColor.g,row.valueColor.b,0.09) : "transparent"
                 anchors.verticalCenter: parent.verticalCenter
-                Text { id: val; text: row.value; color: row.valueColor; anchors.centerIn: parent
+                Text { font.family: look.family; id: val; text: row.value; color: row.valueColor; anchors.centerIn: parent
                        font.pixelSize: 12; font.weight: Font.Medium; textFormat: Text.PlainText }
             }
             Icon { visible: row.interactive; width: 16; name: row.chosen ? "check" : "right"
-                   ink: row.chosen ? "#2952c2" : "#8c97a9"; anchors.verticalCenter: parent.verticalCenter }
+                   ink: row.chosen ? look.accent : look.muted; anchors.verticalCenter: parent.verticalCenter }
         }
     }
 }

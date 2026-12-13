@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "power-profile.h"
+#include "desktop-account.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -261,7 +262,7 @@ static void handle_peer(int fd)
 static int serve(void)
 {
     if (geteuid() != 0) return fail("control broker requires root");
-    const struct passwd *account = getpwnam("planux");
+    const struct passwd *account = desktop_account();
     if (!account || !account->pw_uid || !account->pw_gid) return fail("desktop account unavailable");
     const uid_t desktop_uid = account->pw_uid;
     const gid_t desktop_gid = account->pw_gid;

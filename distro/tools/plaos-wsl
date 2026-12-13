@@ -31,13 +31,15 @@ fi
 export WAYLAND_DISPLAY="$display"
 # Use the host pixel density by default. --lowdpi requests logical buffers.
 hidpi=1
-software=0
+backend=auto
 info=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --hidpi) hidpi=1 ;;
         --lowdpi) hidpi=0 ;;
-        --software) software=1 ;;
+        --vulkan) backend=vulkan ;;
+        --opengl) backend=opengl ;;
+        --software) backend=software ;;
         --gpu-info) info=1 ;;
         *) break ;;
     esac
@@ -47,10 +49,10 @@ if [ "$hidpi" = 1 ]; then
     unset PLANUX_WSLG_SINGLE_BUFFER_SCALE
 else
     export PLANUX_WSLG_SINGLE_BUFFER_SCALE=1
-    # A live WSL install may provide the patched client privately.
-    if [ -r /usr/lib/plaos-wsl/libQt6WaylandClient.so.6 ]; then
-        export LD_LIBRARY_PATH="/usr/lib/plaos-wsl${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-    fi
+fi
+# Live installs can supply the WSLg clipboard fix privately at either scale.
+if [ -r /usr/lib/plaos-wsl/libQt6WaylandClient.so.6 ]; then
+    export LD_LIBRARY_PATH="/usr/lib/plaos-wsl${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 runtime=$(python3 -c 'import tempfile; print(tempfile.mkdtemp(prefix="plaos-", dir="/tmp"))')
 case "$runtime" in /tmp/plaos-????????) ;; *) exit 1 ;; esac
@@ -62,9 +64,11 @@ export PLANUX_DESKTOP=plaos-wsl PLANUX_DESKTOP_MENU=1 PLANUX_WINDOW_DECORATIONS=
 export QT_WAYLAND_DECORATION=planux PLANUX_NO_STATUS_NOTIFIER=1
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=MacOSLinux
 export GSETTINGS_BACKEND=keyfile WEBKIT_DISABLE_DMABUF_RENDERER=1
-unset MACOS_DESKTOP_SESSION_MODE QSG_RHI_BACKEND QT_QUICK_BACKEND
+unset MACOS_DESKTOP_SESSION_MODE QSG_RHI_BACKEND QT_QUICK_BACKEND MACOS_DESKTOP_GPU_CLIENTS
+unset MACOS_SHELL_VULKAN_DEVICE_UUID PLANUX_RENDER_NODE PLANUX_SHELL_READY
 trap 'rm -rf "$runtime"' EXIT
 gpu=/usr/lib/plaos-wsl/gpu
+adapter=${MESA_D3D12_DEFAULT_ADAPTER_NAME:-}
 gpu_environment() {
     export LD_LIBRARY_PATH="$gpu:/usr/lib/wsl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export __EGL_VENDOR_LIBRARY_FILENAMES="$gpu/50_mesa.json" GALLIUM_DRIVER=d3d12
@@ -77,9 +81,53 @@ gpu_environment() {
 probe_gpu() {
     (gpu_environment && exec "$gpu/probe") 2>"$runtime/egl.log"
 }
+run_desktop() {
+    dbus-run-session -- /usr/bin/macos-desktop-compositor \
+        --shell /usr/libexec/planux-plaos-shell \
+        --state-json "$XDG_RUNTIME_DIR/plaos/state.json" \
+        --ime-rime --ime-helper /usr/bin/macos-desktop-ime-engine \
+        --ime-state-json "$XDG_RUNTIME_DIR/plaos/ime-state.json" "$@" 2>"$runtime/session.log"
+}
+vulkan_environment() {
+    gpu_environment
+    export VK_DRIVER_FILES="$gpu/dzn_icd.json" VK_ICD_FILENAMES="$gpu/dzn_icd.json"
+}
+probe_vulkan() {
+    [ -c /dev/dxg ] && [ -r "$gpu/dzn_icd.json" ] && [ -x "$gpu/probe-vulkan" ] || return 1
+    (vulkan_environment && exec "$gpu/probe-vulkan") 2>"$runtime/vulkan.log"
+}
+# Restrict the experimental ICD to this session. The ordinary Qt Wayland window
+# presents to WSLg without entering the native compositor's DRM/KMS path.
+if [ "$backend" = auto ] || [ "$backend" = vulkan ]; then
+    if selection=$(probe_vulkan); then
+        read -r device uuid name <<EOF
+$selection
+EOF
+        if [ "$info" = 1 ]; then
+            printf 'Vulkan/Dozen %s\n' "$name"
+            exit 0
+        fi
+        result=0
+        (
+            vulkan_environment
+            export MACOS_DESKTOP_RENDER_MODE=wsl-vulkan QSG_RHI_BACKEND=vulkan QSG_RENDER_LOOP=basic
+            export QT_VK_PHYSICAL_DEVICE_INDEX="$device" MACOS_SHELL_VULKAN_DEVICE_UUID="$uuid"
+            export PLANUX_SHELL_READY="$runtime/vulkan-ready"
+            run_desktop "$@"
+        ) || result=$?
+        if [ "$result" = 0 ]; then exit 0; fi
+        cat "$runtime/session.log" >&2
+        # Never reopen the desktop after the first Shell frame or on explicit requests.
+        if [ "$backend" = vulkan ] || [ -s "$runtime/vulkan-ready" ]; then exit "$result"; fi
+    elif [ "$backend" = vulkan ]; then
+        echo "Plaos: WSLg hardware Vulkan probe failed." >&2
+        if [ -f "$runtime/vulkan.log" ]; then cat "$runtime/vulkan.log" >&2; fi
+        exit 1
+    fi
+    echo "Plaos: WSLg Vulkan unavailable, trying OpenGL." >&2
+fi
 renderer=
-if [ "$software" = 0 ] && [ -c /dev/dxg ] && [ -x "$gpu/probe" ]; then
-    adapter=${MESA_D3D12_DEFAULT_ADAPTER_NAME:-}
+if [ "$backend" != software ] && [ -c /dev/dxg ] && [ -x "$gpu/probe" ]; then
     if [ -z "$adapter" ] && [ -r /usr/lib/wsl/lib/libnvwgf2umx.so ]; then
         adapter=NVIDIA
     fi
@@ -96,7 +144,7 @@ if [ -n "$renderer" ]; then
     export MACOS_DESKTOP_RENDER_MODE=wsl-opengl QSG_RHI_BACKEND=opengl QSG_RENDER_LOOP=basic
 else
     export MACOS_DESKTOP_RENDER_MODE=software-raster QT_QUICK_BACKEND=software
-    if [ "$software" = 0 ]; then
+    if [ "$backend" != software ]; then
         echo "Plaos: WSLg GPU unavailable, using software rendering." >&2
     fi
 fi
@@ -105,14 +153,8 @@ if [ "$info" = 1 ]; then
     if [ -z "$renderer" ] && [ -f "$runtime/egl.log" ]; then cat "$runtime/egl.log" >&2; fi
     exit 0
 fi
-log="$runtime/session.log"
-dbus-run-session -- /usr/bin/macos-desktop-compositor \
-    --shell /usr/libexec/planux-plaos-shell \
-    --state-json "$XDG_RUNTIME_DIR/plaos/state.json" \
-    --ime-rime --ime-helper /usr/bin/macos-desktop-ime-engine \
-    --ime-state-json "$XDG_RUNTIME_DIR/plaos/ime-state.json" "$@" 2>"$log" || {
+run_desktop "$@" || {
     result=$?
-    cat "$log" >&2
+    cat "$runtime/session.log" >&2
     exit "$result"
 }
-rm -f "$log"

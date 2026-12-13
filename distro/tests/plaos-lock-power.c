@@ -6,13 +6,27 @@
 #undef main
 #include <assert.h>
 
-static struct passwd account = {.pw_name = "planux"};
+static struct passwd account = {.pw_name = "alice", .pw_gid = 123, .pw_dir = "/home/planux"};
+static struct group desktop_group = {.gr_gid = 123};
 static struct stat native, sway;
 static char process[64];
 
-struct passwd *__wrap_getpwnam(const char *name)
+struct group *__wrap_getgrnam(const char *name)
 {
     assert(!strcmp(name, "planux"));
+    return &desktop_group;
+}
+
+int __wrap_lstat(const char *path, struct stat *info)
+{
+    assert(!strcmp(path, "/home/planux"));
+    *info = (struct stat){.st_mode = S_IFDIR, .st_uid = account.pw_uid};
+    return 0;
+}
+
+struct passwd *__wrap_getpwuid(uid_t uid)
+{
+    assert(uid == account.pw_uid);
     return &account;
 }
 
@@ -38,6 +52,9 @@ int main(void)
     assert(account.pw_uid);
     native = (struct stat){.st_dev = 5, .st_ino = 7, .st_mode = S_IFREG | 0755};
     assert(trusted_compositor(pair[0]));
+    account.pw_gid++;
+    assert(!trusted_compositor(pair[0]));
+    account.pw_gid--;
     native.st_mode |= 0020;
     assert(!trusted_compositor(pair[0]));
     native.st_mode &= ~0020;
