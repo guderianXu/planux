@@ -8,6 +8,8 @@ cd "$tmp"
 mkdir bin
 export PATH="$tmp/bin:$PATH"
 sed -e '/^mkdir -p \/dev\/shm/,/^"\$shm_mounted"/d' \
+    -e "s@^media=.*@media=$tmp/media@; s@/usr/bin/planux-session@$tmp/supervisor@" \
+    -e "s@exec unshare @exec $tmp/bin/unshare @; s@^    mount @    $tmp/bin/mount @; s@^    chown @    $tmp/bin/chown @" \
     -e "s@/usr/libexec/@$tmp/bin/@g; s@/usr/sbin/@$tmp/bin/@g" \
     -e "s@/run/planux-desktop/control.sock@$tmp/menu.sock@g; s@/run/@$tmp/run/@g" \
     "$src/package/planux-session/planux-session" > supervisor
@@ -47,6 +49,23 @@ with socket.socket(socket.AF_UNIX) as sock:
         os.unlink(path)
 EOF
 ln -s seatd bin/planux-desktopd
+cat > bin/unshare <<'EOF'
+#!/bin/dash
+set -eu
+[ "$*" = "--mount --propagation private $PWD/supervisor --private" ] || exit 15
+echo private >> events
+exec dash "$4" "$5"
+EOF
+cat > bin/mount <<'EOF'
+#!/bin/dash
+case "$*" in
+    '-t tmpfs -o mode=0700,nosuid,nodev tmpfs /home/planux') echo home >> events ;;
+    '-t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp') echo tmp >> events ;;
+    'planux:planux /home/planux') echo owner >> events ;;
+    *) exit 16 ;;
+esac
+EOF
+ln -s mount bin/chown
 printf '%s\n' '#!/bin/dash' 'exec /bin/sleep 0.08' > bin/sleep
 chmod +x bin/*
 check() {
@@ -64,4 +83,7 @@ check sway 0 greeter,prepare,plaos
 touch bin/planux-run-sway
 chmod +x bin/planux-run-sway
 check sway 0 greeter,prepare,sway
-echo 'Login gating, supervisor cleanup, relaunch and optional session dispatch passed'
+touch media
+GREETER_RESULT=7 check plaos 7 private,greeter
+check plaos 0 private,greeter,home,owner,tmp,prepare,plaos
+echo 'Login gating, isolated trial, supervisor cleanup, relaunch and optional session dispatch passed'

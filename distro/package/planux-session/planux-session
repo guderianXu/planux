@@ -1,6 +1,12 @@
 #!/bin/dash
 set -eu
 
+# Keep trial mounts private and discard them on logout.
+media=/usr/share/planux/install-kernel.efi
+if [ -f "$media" ] && [ "${1:-}" != --private ]; then
+    exec unshare --mount --propagation private /usr/bin/planux-session --private
+fi
+
 export XDG_RUNTIME_DIR=/run/planux-session
 export LIBSEAT_BACKEND=seatd
 export SEATD_SOCK=/run/seatd.sock
@@ -29,6 +35,13 @@ while read -r device directory rest; do
 done < /proc/mounts
 "$shm_mounted" || mount -t tmpfs -o mode=1777,nosuid,nodev,noexec tmpfs /dev/shm
 /usr/libexec/planux-greeter
+
+if [ -f "$media" ]; then
+    # Only an explicit trial request returns success on installation media.
+    mount -t tmpfs -o mode=0700,nosuid,nodev tmpfs /home/planux
+    chown planux:planux /home/planux
+    mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
+fi
 
 account=$(/usr/libexec/planux-start-session --prepare)
 seatd -u "$account" -l error &

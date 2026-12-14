@@ -20,7 +20,7 @@ Window {
     readonly property bool manual: guest.state === "manual"
     readonly property bool failed: guest.state === "failed"
     // Only initial activation is automatic. Returning control stays local.
-    Component.onCompleted: if (autoApprove) guest.approve()
+    Component.onCompleted: if (autoApprove && !guest.shared) guest.approve()
     onVisibilityChanged: if (root.visibility === Window.Minimized) guest.pause()
     onClosing: guest.stop()
 
@@ -102,8 +102,8 @@ Window {
             Workspace {
                 id: guest
                 anchors.centerIn: parent
-                width: Math.min(parent.width, parent.height * 1.6)
-                height: width / 1.6
+                width: Math.min(parent.width, parent.height * guest.ratio)
+                height: width / guest.ratio
                 visible: ready && !root.failed
             }
             Column {
@@ -127,7 +127,11 @@ Window {
                     lineHeight: 1.4
                     wrapMode: Text.Wrap
                     color: "#596478"
-                    text: root.failed ? guest.problem : root.pending
+                    text: root.failed ? guest.problem : root.pending && guest.shared
+                        ? "允许本次会话的桌面端、已授权网页和 AI 共同查看并操作 Firefox？\n"+
+                          (guest.profileMode==="temporary" ? "临时配置，关闭后清除。" : (guest.profileMode==="personal" ? "个人配置" : "项目配置")+"会保留登录和下载。")+
+                          " 页面内容可发送给模型。登录时请先接管。"
+                        : root.pending
                         ? "只共享这个临时工作区的画面和输入。\n画面可发送给模型。应用仍能访问本机文件。\n点击预览即可接管，结束后不保留本次会话。" : ""
                 }
             }

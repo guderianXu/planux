@@ -33,6 +33,9 @@ def install_tree(commands, source, target):
 
 def update(image, overlay, kernel_release):
     commands = []
+    kernel = overlay / "install-kernel.efi"
+    if kernel.is_file():
+        commands.append(f"write {quote(kernel)} /usr/share/planux/install-kernel.efi")
     install_tree(commands, overlay / "lib/modules" / kernel_release, f"/lib/modules/{kernel_release}")
     for path in sorted((overlay / "lib/firmware").iterdir()):
         destination = f"/lib/firmware/{path.name}"

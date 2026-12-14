@@ -69,7 +69,7 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/cleaner/* $(@D)/linux-desktop/cleaner/
 	$(INSTALL) -d $(@D)/linux-desktop/computer
 	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/computer/,\
-		CMakeLists.txt main.cpp workspace.cpp workspace.h Preview.qml Notes.qml firefox-prefs.js computer.py codex-computer) \
+		CMakeLists.txt main.cpp workspace.cpp workspace.h Preview.qml Notes.qml firefox-prefs.js browser-host planux.browser.json computer.py codex-computer) \
 		$(@D)/linux-desktop/computer/
 	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/,\
 		output_schedule.h output_view.h output_device.h output_queue.h output_workers.h output_scene.h output_bindings.h) \

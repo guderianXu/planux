@@ -1,6 +1,7 @@
 #pragma once
 #include <QJsonObject>
 #include <QLocalSocket>
+#include <QLocalServer>
 #include <QPointer>
 #include <QProcess>
 #include <QQuickPaintedItem>
@@ -22,6 +23,9 @@ class Workspace : public QQuickPaintedItem {
     Q_PROPERTY(QString state READ state NOTIFY stateChanged)
     Q_PROPERTY(QString application READ application CONSTANT)
     Q_PROPERTY(QString problem READ problem NOTIFY stateChanged)
+    Q_PROPERTY(double ratio READ ratio NOTIFY stateChanged)
+    Q_PROPERTY(QString profileMode READ profileMode CONSTANT)
+    Q_PROPERTY(bool shared READ shared CONSTANT)
     Q_PROPERTY(bool ready READ ready NOTIFY stateChanged)
 public:
     Workspace();
@@ -30,6 +34,9 @@ public:
     QString state() const { return mode; }
     QString application() const { return app; }
     QString problem() const { return failure; }
+    double ratio() const { return double(W)/H; }
+    QString profileMode() const { return qEnvironmentVariable("PLANUX_PROFILE","temporary"); }
+    bool shared() const { return qEnvironmentVariableIsSet("PLANUX_PROFILE"); }
     bool ready() const { return !frame.isNull(); }
 
     // UI thread only. Approval starts the guest asynchronously. 'ready' means
@@ -75,7 +82,13 @@ private:
     void sendKey(int key, Qt::KeyboardModifiers modifiers);
     QPoint guestPoint(QPointF local) const;
 
-    static constexpr int W = 1024, H = 640;
+    void connectBrowser();
+    void sendBrowser(QJsonObject r);
+    QLocalServer native;
+    QPointer<QLocalSocket> extension;
+    int requestNumber=0, controlEpoch=0, frameId=0;
+    bool waiting=false;
+    int W=1024,H=640;
     QString app, mode = "pending", failure;
     QTemporaryDir directory;
     QProcess guest;

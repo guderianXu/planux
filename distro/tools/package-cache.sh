@@ -16,21 +16,28 @@ refresh_package() {
 }
 
 refresh_base() {
-  local base codex package
+  local base codex codex_tree package
   base=$(input_digest "$source_dir/package/planux-base" "$source_dir"/src/{Makefile,LICENSE,*.c,*.h})
   codex=$(input_digest "$source_dir/package/planux-codex")
+  export PLANUX_CODEX_SNAPSHOT="$output_dir/planux-codex-source.tar"
+  codex_tree=$(bash "$source_dir/package/planux-codex/snapshot.sh" \
+    "$source_dir/../3rdparty/codex" "$PLANUX_CODEX_SNAPSHOT") || return 1
   refresh_package planux-base "$base" "$(grep -E '^BR2_PACKAGE_(PLANUX_DESKTOP_PREVIEW|COREUTILS)=' "$output_dir/.config")"
   for package in coreutils p7zip; do
     grep -qx "BR2_PACKAGE_${package^^}=y" "$output_dir/.config" || continue
     refresh_package "$package" "$(input_digest "$source_dir/tools/command-tools.mk")"
   done
-  refresh_package planux-codex "$codex"
+  refresh_package planux-codex "$codex" "$codex_tree"
   refresh_package planux-btop "$(input_digest "$source_dir/package/planux-btop")"
 }
 
 refresh_desktop() {
-  local style qt packages package recipe features development symbol
+  local style qt packages package recipe features development symbol firefox_tree
   refresh_base
+  export PLANUX_FIREFOX_SNAPSHOT="$output_dir/planux-firefox-source.tar"
+  firefox_tree=$(bash "$source_dir/package/planux-firefox/snapshot.sh" \
+    "$source_dir/../3rdparty/firefox" "$PLANUX_FIREFOX_SNAPSHOT") || return 1
+  refresh_package tzdata "$(grep '^BR2_TARGET_\(LOCALTIME\|TZ_\)' "$output_dir/.config")"
   style=$(input_digest "$source_dir/window-style")
   qt=$(grep -E '^BR2_PACKAGE_QT6(BASE|WAYLAND)' "$output_dir/.config")
   # Enabling Qt Test also requires a matching host Test library and qmltestrunner.
@@ -66,11 +73,11 @@ refresh_desktop() {
       planux-clash-verge) refresh_package "$package" "$recipe" "$clash_ref" "$style" ;;
       planux-desktop-preview) refresh_package "$package" "$recipe" "$desktop_ref" "$style" "$qt" "$placv_ref" "$placv_inputs" \
         "$(input_digest "$source_dir/qt-common")" "$(input_digest "$source_dir/package/planux-portal/macoslinux-portals.conf")" ;;
-      planux-codex-desktop) refresh_package "$package" "$recipe" "$desktop_ref" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
+      planux-codex-desktop) refresh_package "$package" "$recipe" "$plaagent_ref" "$desktop_ref" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-player) refresh_package "$package" "$recipe" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-greeter) refresh_package "$package" "$recipe" "$style" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-Intro.svg")" ;;
-      planux-firefox) refresh_package "$package" "$recipe" "$style" ;;
+      planux-firefox) refresh_package "$package" "$recipe" "$style" "$firefox_tree" ;;
       *) refresh_package "$package" "$recipe" ;;
     esac
   done

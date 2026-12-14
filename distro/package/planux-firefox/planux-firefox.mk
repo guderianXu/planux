@@ -5,8 +5,9 @@
 ################################################################################
 
 PLANUX_FIREFOX_VERSION = 153.8.0esr
-PLANUX_FIREFOX_SITE = https://ftp.mozilla.org/pub/firefox/releases/$(PLANUX_FIREFOX_VERSION)/source
-PLANUX_FIREFOX_SOURCE = firefox-$(PLANUX_FIREFOX_VERSION).source.tar.xz
+# Keep Buildroot's download step for the hash-checked WASI SDK.
+PLANUX_FIREFOX_SOURCE =
+PLANUX_FIREFOX_CHECKOUT = $(BR2_EXTERNAL_PLANUX_PATH)/../3rdparty/firefox
 PLANUX_FIREFOX_WASI_ARCHIVE = wasi-sdk-33.0-x86_64-linux.tar.gz
 PLANUX_FIREFOX_EXTRA_DOWNLOADS = https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/$(PLANUX_FIREFOX_WASI_ARCHIVE)
 PLANUX_FIREFOX_LICENSE = MPL-2.0 (Firefox), various (bundled libraries)
@@ -21,6 +22,13 @@ PLANUX_FIREFOX_PYTHON ?= /usr/bin/python3.12
 PLANUX_FIREFOX_TOOLS_PATH ?= $(HOME)/.cargo/bin:$(HOME)/.local/bin:/usr/local/bin:/usr/bin:/bin
 PLANUX_FIREFOX_PKGDIR := $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-firefox
 PLANUX_FIREFOX_JOBS ?= $(PARALLEL_JOBS)
+
+define PLANUX_FIREFOX_EXTRACT_CMDS
+	$(if $(PLANUX_FIREFOX_SNAPSHOT),,bash "$(PLANUX_FIREFOX_PKGDIR)/snapshot.sh" "$(PLANUX_FIREFOX_CHECKOUT)" "$(@D)/source.tar")
+	$(TAR) -xf "$(or $(PLANUX_FIREFOX_SNAPSHOT),$(@D)/source.tar)" -C "$(@D)"
+	grep -Fxq "$(PLANUX_FIREFOX_VERSION)" "$(@D)/browser/config/version_display.txt" || \
+		{ echo "Firefox checkout does not match Planux $(PLANUX_FIREFOX_VERSION)" >&2; exit 1; }
+endef
 
 define PLANUX_FIREFOX_WINDOW_STYLE
 	$(PLANUX_WINDOW_STYLE) web >> $(@D)/browser/themes/linux/browser.css

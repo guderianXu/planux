@@ -43,6 +43,7 @@ isolated check of a staged directory, use
 Both builds need Python 3.11 or newer, Git, and Rust 1.99.1 installed
 through rustup in WSL for Codex CLI. Install the GNU toolchain with
 `rustup toolchain install 1.99.1 --profile minimal --target x86_64-unknown-linux-gnu`.
+Initialize the CLI source with `git submodule update --init -- 3rdparty/codex`.
 Cargo downloads locked dependencies on the first build.
 
 From PowerShell, run the host tests and build the command-line kernel and
@@ -67,7 +68,7 @@ Initialize the pinned sources and build the desktop filesystem before
 creating a bootable UEFI disk image.
 
 ```powershell
-git submodule update --init -- 3rdparty/plaos 3rdparty/placv 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
+git submodule update --init -- 3rdparty/codex 3rdparty/plaagent 3rdparty/plaos 3rdparty/placv 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
 wsl.exe --exec bash /mnt/e/code/planux/distro/build-desktop.sh
 ```
 
@@ -164,7 +165,8 @@ wsl.exe --exec bash /mnt/e/code/planux/distro/build-uefi.sh
 ```
 
 The result is `release/uefi-nvidia-0.2/planux-uefi-nvidia-x86_64.img`. Write the entire
-image to a dedicated USB drive of at least 8 GB using a raw image writer,
+image to a dedicated USB drive large enough for the entire file (16 GB
+recommended for the standard image) using a raw image writer,
 then select that drive's UEFI entry from the firmware boot menu. Writing
 the image replaces the drive's contents. The firmware must allow the
 unsigned EFI executable.
@@ -181,11 +183,58 @@ To check the animation without building an image, run
 `bash distro/tests/boot-splash.sh` from the repository root on a Linux host
 with Qt 6 SVG. An optional output directory receives six seconds of preview frames.
 
-The default boot starts the graphical greeter, then runs Plaos as the
-local desktop user. Weston hosts the greeter and exits before the desktop starts.
-Ending an established session returns to the greeter. The USB root filesystem
-persists `/data` and `/home/planux`. The explicit Weston development preview
-runs as root and provides a local root console.
+### Install or try Planux
+
+Plaos and Sway installation media open a graphical welcome screen. The
+desktop uses Asia/Shanghai (UTC+08:00) and the existing language and keyboard
+defaults. **试用 Planux** opens a temporary desktop. The home directory and
+`/tmp` are held in memory. Log out to return to the installer. Save work to
+another device before logging out. The USB system itself remains writable.
+
+Choose **安装 Planux** to list idle internal disks. The source disk, USB,
+removable, read-only and active devices are excluded. Back up important
+files first. Verify the model, capacity, serial number and partition list.
+
+Select a disk to see each partition's device name, format, label, size and
+purpose. The installer checks NTFS, ext2/3/4, XFS and Btrfs read-only for
+Windows or Linux system files. It displays the Linux distribution when
+available. EFI, Microsoft reserved, recovery and swap partitions are labeled
+separately. Encrypted volumes stay locked and logical volumes are not
+activated. An unrecognized volume may still contain an installed system.
+The review screen lists the detected systems affected by the selected plan.
+
+- **与现有系统共存** uses the largest continuous area of unallocated GPT
+  space, at least 12.5 GiB. Existing partitions keep their sizes. Free
+  space inside a filesystem does not count.
+- **自定义分区** lets you choose a free area and a whole number of GiB for
+  the ext4 root (minimum 12 GiB). Remaining space stays unallocated.
+  On GPT disks, select **删除** next to one or more partitions to preview
+  the resulting free space. Use **撤销** to undo a selection. Adjacent
+  free regions merge automatically. Check the listed partitions before
+  confirming **删除并安装**. This permanently removes those partitions
+  and their data. Removing a shared EFI partition can prevent other
+  systems from booting.
+  On a disk without recognized partitions or filesystem signatures this
+  creates a new GPT and can destroy existing data.
+- **清空整块磁盘** replaces the partition table and uses the disk for Planux.
+  All existing partitions on the selected disk will be lost.
+
+Review the plan, check the acknowledgement and enter the exact device name
+shown, such as `nvme0n1`. Installation creates a separate 512 MiB FAT32 EFI
+partition and an ext4 root. It leaves existing EFI files alone in coexistence
+mode. The firmware must support writable UEFI boot variables and EFI stub
+load options. Planux becomes the first boot entry. Use the firmware boot
+menu for other systems. The installed system does not use the USB swap
+partition or configure hibernation.
+
+After completion, restart and remove the USB drive when the display goes
+dark. Set the local username and password on first boot from the internal
+disk. Ending a desktop session returns to the greeter. The explicit Weston
+development preview still runs as root and provides a local root console.
+
+Run `bash distro/tests/greeter.sh` and `bash distro/tests/desktop-login.sh`
+to exercise the UI, synthetic partition plans, confirmation protocol and
+trial handoff without building an image or writing to a disk device.
 
 For a local image with private UI resources, place the owner's ZIP under
 `desktop-source/releases/private-ui-assets-27.0.1-26A434/`. The UEFI
@@ -372,8 +421,11 @@ utilization, VRAM and per-process activity. Its GPU data requires a
 working NVIDIA driver and NVML. Use `nvidia-smi` to check the driver.
 
 Open **Firefox ESR** from the application launcher or run `firefox`. Firefox
-is the desktop default for web links and HTML files. The desktop build verifies
-Mozilla's source archive and compiles it against the selected desktop sysroot. The
+is the desktop default for web links and HTML files. Edit the browser directly in
+[`3rdparty/firefox`](../3rdparty/firefox/). The desktop build takes a snapshot of
+the local Firefox working tree, including uncommitted edits, and compiles it
+against the selected desktop sysroot. See the [Firefox development guide](docs/firefox-development.md)
+for the import baseline and source checks. The
 Linux build host needs Clang, LLD, LLVM tools and the libclang development
 library from LLVM 20, plus Python 3.12, `cbindgen` 0.29.4 or newer, and Node.js. Set
 `PLANUX_FIREFOX_PYTHON` for a different Python 3.12 location,
@@ -397,7 +449,10 @@ GIO, X11, Wayland and Qt 6.4+ (Quick, Network, Test and Wayland support),
 Qt Quick QML modules and the SVG image plugin. It leaves system images untouched.
 
 Planux builds Codex CLI, its execution server, code mode host and sandbox
-from the pinned OpenAI sources for `x86_64-unknown-linux-gnu`. It uses
+from the local [Codex submodule](../3rdparty/codex) for `x86_64-unknown-linux-gnu`.
+Both profiles include local edits and new non-ignored files in the build.
+See the [Codex development guide](docs/codex-development.md) for the directory
+layout, local checks and how to publish a fork. Planux uses
 Buildroot's ripgrep and extracts only the GNU voice runtime from OpenAI's
 Linux npm archive. The V8 library and Rust bindings are pinned by SHA-256.
 
@@ -405,6 +460,12 @@ Open a terminal and run `codex`. Once online, use `codex login --device-auth` to
 another device.
 
 ### Planux Codex desktop client
+
+The desktop and web client live in the private [PlaAgent repository](https://github.com/guderianXu/plaagent).
+Cloning the submodule requires access to that repository. The desktop build exports
+the commit pinned in the Planux index. Push changes to PlaAgent first, then stage
+the updated gitlink with `git add -- 3rdparty/plaagent` in Planux. The CLI remains
+a separate package from `3rdparty/codex`.
 
 Launch **Planux Codex** from the application launcher or run `planux-codex`.
 For a WSLg session, launch it from PowerShell with
@@ -505,7 +566,7 @@ lock prevents simultaneous turns in the same conversation. The web service
 does not require Wayland and leaves Plaos desktop control off. Restart the
 web service after switching the CLI account.
 
-Run `python3 distro/tests/codex-web.py` inside Planux to exercise web
+Run `python3 3rdparty/plaagent/tests/codex-web.py` inside Planux to exercise web
 authentication, local model routing and bidirectional history with an isolated
 profile and loopback Responses API fixture.
 

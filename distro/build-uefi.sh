@@ -105,6 +105,9 @@ km=(make -C "${kernel_src}" O="${kernel_out}" ARCH=x86_64 CROSS_COMPILE="${cross
     HOSTCFLAGS="-I${host_dir}/include" "HOSTLDFLAGS=-L${host_dir}/lib -Wl,-rpath,${host_dir}/lib")
 PATH="${host_dir}/bin:${host_dir}/sbin:${PATH}" "${km[@]}" olddefconfig
 for requested in CONFIG_EFI_STUB=y CONFIG_BLK_DEV_NVME=y CONFIG_SATA_AHCI=y \
+    CONFIG_EFIVAR_FS=y CONFIG_VFAT_FS=y CONFIG_NLS_CODEPAGE_437=y CONFIG_NLS_ISO8859_1=y \
+    CONFIG_NTFS3_FS=y CONFIG_EXT4_USE_FOR_EXT2=y CONFIG_XFS_FS=y CONFIG_BTRFS_FS=y \
+    '# CONFIG_CMDLINE_OVERRIDE is not set' \
     CONFIG_DRM_SIMPLEDRM=y CONFIG_FB_DEVICE=y CONFIG_DRM_I915=m CONFIG_DRM_XE=m CONFIG_DRM_AMDGPU=m; do
   grep -Fxq "${requested}" "${kernel_out}/.config" || {
     printf 'Kernel configuration has not enabled %s.\n' "${requested}" >&2
@@ -156,6 +159,9 @@ root_size_mib=7936
 swap_start_mib=$((root_start_mib + root_size_mib))
 truncate -s "${root_size_mib}M" "${stage}/rootfs.ext4"
 resize2fs "${stage}/rootfs.ext4" "${root_size_mib}M"
+if [[ $session != weston ]]; then
+  cp "${kernel_out}/arch/x86/boot/bzImage" "${stage}/overlay/install-kernel.efi"
+fi
 python3 "${source_dir}/tools/update-uefi-rootfs.py" "${stage}/rootfs.ext4" "${stage}/overlay" "${kernel_release}"
 e2fsck -fn "${stage}/rootfs.ext4"
 

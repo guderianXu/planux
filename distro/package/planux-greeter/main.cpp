@@ -2,12 +2,52 @@
 
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <memory>
 #include "planux_typography.h"
 #include <QQmlContext>
 #include <QQuickView>
 #include <QSocketNotifier>
 
 #include <sys/socket.h>
+
+class Installer final : public QObject
+{
+    Q_OBJECT
+public:
+    Installer() : m_notifier(GREETER_AUTH_FD, QSocketNotifier::Read, this)
+    {
+        connect(&m_notifier, &QSocketNotifier::activated, this, [this] {
+            char data[65536];
+            const auto size = recv(GREETER_AUTH_FD, data, sizeof(data), MSG_TRUNC);
+            if (size <= 0 || size > qsizetype(sizeof(data))) {
+                m_notifier.setEnabled(false);
+                QCoreApplication::exit(1);
+                return;
+            }
+            const auto packet = QJsonDocument::fromJson(QByteArray::fromRawData(data, size));
+            if (!packet.isObject()) {
+                QCoreApplication::exit(1);
+                return;
+            }
+            emit response(packet.object().toVariantMap());
+        });
+    }
+
+    Q_INVOKABLE void post(const QVariantMap &request)
+    {
+        const auto data = QJsonDocument(QJsonObject::fromVariantMap(request)).toJson(QJsonDocument::Compact);
+        if (send(GREETER_AUTH_FD, data.constData(), size_t(data.size()), MSG_NOSIGNAL) != data.size())
+            QCoreApplication::exit(1);
+    }
+
+signals:
+    void response(const QVariantMap &message);
+
+private:
+    QSocketNotifier m_notifier;
+};
 
 class Login final : public QObject
 {
@@ -131,12 +171,18 @@ int main(int argc, char **argv)
     const auto arguments = app.arguments();
     if (arguments.size() != 3)
         return 1;
-    Login login(arguments.at(1) == QStringLiteral("--setup"), arguments.at(2));
+    const bool media = arguments.at(1) == QStringLiteral("--install");
+    std::unique_ptr<QObject> controller;
+    if (media)
+        controller = std::make_unique<Installer>();
+    else
+        controller = std::make_unique<Login>(arguments.at(1) == QStringLiteral("--setup"), arguments.at(2));
     QQuickView view;
     view.setFlags(Qt::Window | Qt::FramelessWindowHint);
     view.setResizeMode(QQuickView::SizeRootObjectToView);
-    view.rootContext()->setContextProperty(QStringLiteral("login"), &login);
-    view.setSource(QUrl(QStringLiteral("qrc:/greeter/Greeter.qml")));
+    view.rootContext()->setContextProperty(media ? QStringLiteral("installer") : QStringLiteral("login"),
+                                           controller.get());
+    view.setSource(QUrl(media ? QStringLiteral("qrc:/greeter/Installer.qml") : QStringLiteral("qrc:/greeter/Greeter.qml")));
     if (view.status() == QQuickView::Error)
         return 1;
     view.showFullScreen();

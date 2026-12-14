@@ -1,0 +1,26 @@
+#!/usr/bin/python3 -I
+"""Firefox native messaging transport restricted to this guest's private runtime."""
+import json
+import os
+import socket
+import struct
+import sys
+
+if os.environ.get("PLANUX_CODEX_BROWSER") != "1" or sys.argv[-1] != "browser@planux.local":
+    sys.exit(1)
+with socket.socket(socket.AF_UNIX) as peer:
+    peer.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], "browser.sock"))
+    with peer.makefile("rb") as stream:
+        for line in stream:
+            if len(line)>65536:
+                break
+            sys.stdout.buffer.write(struct.pack("=I", len(line))+line)
+            sys.stdout.buffer.flush()
+            header=sys.stdin.buffer.read(4)
+            if len(header)!=4:
+                break
+            size=struct.unpack("=I", header)[0]
+            if not 0<size<=1024*1024:
+                break
+            payload=json.loads(sys.stdin.buffer.read(size))
+            peer.sendall(json.dumps(payload,ensure_ascii=False).encode()+b"\n")

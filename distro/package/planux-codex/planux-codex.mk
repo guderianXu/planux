@@ -5,8 +5,10 @@
 ################################################################################
 
 PLANUX_CODEX_VERSION = 0.177.3
-PLANUX_CODEX_SITE = $(call github,openai,codex,rust-v$(PLANUX_CODEX_VERSION))
-PLANUX_CODEX_SOURCE = codex-rust-v$(PLANUX_CODEX_VERSION).tar.gz
+# Keep Buildroot's verified extra downloads. SITE_METHOD=local would bypass
+# the download and extract steps, including the V8 and voice setup below.
+PLANUX_CODEX_SOURCE =
+PLANUX_CODEX_CHECKOUT = $(BR2_EXTERNAL_PLANUX_PATH)/../3rdparty/codex
 PLANUX_CODEX_DL_SUBDIR = planux-codex-$(PLANUX_CODEX_VERSION)
 PLANUX_CODEX_LICENSE = Apache-2.0, LGPL-2.0+ (bubblewrap), various (voice runtime)
 PLANUX_CODEX_LICENSE_FILES = LICENSE codex-rs/vendor/bubblewrap/COPYING codex-resources/voice/NOTICE.md
@@ -25,6 +27,14 @@ PLANUX_CODEX_EXTRA_DOWNLOADS = \
 	$(PLANUX_CODEX_V8_SITE)/$(PLANUX_CODEX_V8_LIB) \
 	$(PLANUX_CODEX_V8_SITE)/$(PLANUX_CODEX_V8_BINDING) \
 	https://registry.npmjs.org/@openai/codex/-/$(PLANUX_CODEX_VOICE)
+
+define PLANUX_CODEX_EXTRACT_CMDS
+	$(if $(PLANUX_CODEX_SNAPSHOT),,bash "$(PLANUX_CODEX_PKGDIR)/snapshot.sh" "$(PLANUX_CODEX_CHECKOUT)" "$(@D)/source.tar")
+	$(TAR) -xf "$(or $(PLANUX_CODEX_SNAPSHOT),$(@D)/source.tar)" -C "$(@D)"
+	version=$$(python3 -c 'import tomllib,sys; print(tomllib.load(sys.stdin.buffer)["workspace"]["package"]["version"])' \
+		< "$(@D)/codex-rs/Cargo.toml") && test "$$version" = "$(PLANUX_CODEX_VERSION)" || \
+		{ echo "Codex checkout $$version does not match Planux $(PLANUX_CODEX_VERSION)" >&2; exit 1; }
+endef
 
 # The prebuilt V8 library needs only the Rust bindings, not Chromium's submodules.
 # Only the separately built GNU voice runtime comes from the npm distribution.

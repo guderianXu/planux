@@ -10,7 +10,8 @@ for name in env grep sed awk find xargs dirname basename chmod mv ln df du stat 
     tar gzip gunzip zip unzip xz bzip2 zstd 7z tree file rsync diff cmp md5sum \
     sha1sum sha256sum sha512sum clear reset stty tty less more nano vi vim ip \
     ping ss hostname getent nslookup whoami groups printenv which lscpu lsblk \
-    blkid findmnt mountpoint lspci lsusb dmesg lsof nice renice nohup timeout \
+    blkid findmnt mountpoint mount umount unshare sfdisk mke2fs mkfs.fat efibootmgr udevadm \
+    lspci lsusb dmesg lsof nice renice nohup timeout \
     wget xdg-open xdg-mime qmake qmake6 qtpaths qtpaths6; do
     if [ -n "$root" ]; then
         for directory in usr/bin bin usr/sbin sbin; do

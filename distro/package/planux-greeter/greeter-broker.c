@@ -219,7 +219,7 @@ static int connect_wayland(void)
     return fd;
 }
 
-static void run_ui(int auth, int wayland, uid_t uid, gid_t gid, enum greeter_mode mode)
+static void run_ui(int auth, int wayland, uid_t uid, gid_t gid, const char *page)
 {
     // Move across temporary descriptors so neither source is overwritten.
     int auth_copy = fcntl(auth, F_DUPFD_CLOEXEC, 10);
@@ -238,8 +238,28 @@ static void run_ui(int auth, int wayland, uid_t uid, gid_t gid, enum greeter_mod
         unsetenv("QT_WAYLAND_SHELL_INTEGRATION") < 0)
         _exit(1);
     execl("/usr/libexec/planux-qt-run", "planux-qt-run", "/usr/libexec/planux-greeter-ui",
-          mode == GREETER_SETUP ? "--setup" : "--login", account, (char *)NULL);
+          page, account, (char *)NULL);
     _exit(1);
+}
+
+static int install_session(int fd)
+{
+    pid_t worker = fork();
+    if (worker < 0)
+        return 1;
+    if (!worker) {
+        if (dup2(fd, GREETER_AUTH_FD) < 0 || fcntl(GREETER_AUTH_FD, F_SETFD, 0) < 0)
+            _exit(1);
+        execl("/usr/bin/python3", "python3", "-I", "-B", "/usr/libexec/planux-installer", (char *)NULL);
+        _exit(1);
+    }
+    int status;
+    pid_t done;
+    do {
+        done = waitpid(worker, &status, 0);
+    } while (done < 0 && errno == EINTR);
+    // EOF, worker crashes and installation completion never enter a session.
+    return done == worker && WIFEXITED(status) && WEXITSTATUS(status) == 20 ? 0 : 1;
 }
 
 int main(void)
@@ -247,6 +267,9 @@ int main(void)
     if (getuid() != 0 || geteuid() != 0)
         return 1;
     enum greeter_mode mode = current_mode();
+    const int media = access("/usr/share/planux/install-kernel.efi", F_OK) == 0;
+    if (media && (mode != GREETER_SETUP || strcmp(account, "planux")))
+        return 1;
     if (mode == GREETER_DISABLED) {
         fprintf(stderr, "Planux: desktop account unavailable for graphical login\n");
         return 1;
@@ -274,11 +297,12 @@ int main(void)
     }
     if (child == 0) {
         close(auth[0]);
-        run_ui(auth[1], wayland, uid, gid, mode);
+        run_ui(auth[1], wayland, uid, gid, media ? "--install" :
+               mode == GREETER_SETUP ? "--setup" : "--login");
     }
     close(wayland);
     close(auth[1]);
-    int result = serve(auth[0], mode);
+    int result = media ? install_session(auth[0]) : serve(auth[0], mode);
     close(auth[0]);
     // No unprivileged process can delay transfer to the next compositor.
     kill(child, SIGKILL);

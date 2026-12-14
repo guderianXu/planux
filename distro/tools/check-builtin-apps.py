@@ -42,6 +42,7 @@ def main():
             expected_links[f"/usr/bin/{name}"] = f"/usr/lib/qt6/libexec/{name}"
             required[f"/usr/lib/qt6/libexec/{name}"] = True
         expected_links["/usr/bin/pkg-config"] = "pkgconf"
+        expected_links["/etc/localtime"] = "../usr/share/zoneinfo/Asia/Shanghai"
         for name in ("ninja", "make", "patch", "pkgconf", "qsb", "qt-cmake"):
             required[f"/usr/bin/{name}"] = True
         for module in ("Core", "Widgets", "Test", "Quick", "WaylandCompositor", "ShaderTools"):
@@ -101,6 +102,10 @@ def main():
             "/usr/libexec/planux-greeter": True,
             "/usr/libexec/planux-greeter-broker": True,
             "/usr/libexec/planux-greeter-ui": True,
+            "/usr/libexec/planux-installer": False,
+            "/usr/libexec/planux-gpt-edit": True,
+            "/usr/share/zoneinfo/Asia/Shanghai": False,
+            "/etc/timezone": False,
             "/usr/sbin/usermod": True,
             "/usr/libexec/planux-start-session": True,
             "/usr/bin/macos-desktop-ime-engine": True,

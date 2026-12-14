@@ -3,6 +3,7 @@ set -euo pipefail
 
 source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # WSL may inherit Windows PATH entries with spaces; Buildroot rejects those.
+export PLANUX_WINDOWS_GIT="$(command -v git.exe || true)"
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 cache_dir=${PLANUX_CACHE_DIR:-"${HOME}/.cache/planux-dist"}
 buildroot_version=2026.08.1

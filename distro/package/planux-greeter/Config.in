@@ -2,6 +2,8 @@ config BR2_PACKAGE_PLANUX_GREETER
 	bool "Planux graphical login"
 	depends on BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW
 	select BR2_PACKAGE_QT6SVG
+	select BR2_PACKAGE_UTIL_LINUX
+	select BR2_PACKAGE_UTIL_LINUX_LIBFDISK
 	select BR2_PACKAGE_WESTON_SHELL_KIOSK
 	help
 	  Start a private Wayland greeter for first-use account setup and

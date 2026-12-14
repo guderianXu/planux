@@ -14,3 +14,11 @@
 	path = 3rdparty/placv
 	url = https://github.com/guderianXu/placv.git
 	shallow = true
+[submodule "3rdparty/codex"]
+	path = 3rdparty/codex
+	url = https://github.com/openai/codex.git
+	shallow = true
+[submodule "3rdparty/plaagent"]
+	path = 3rdparty/plaagent
+	url = https://github.com/guderianXu/plaagent.git
+	shallow = true

@@ -60,7 +60,7 @@ run APP_EXIT=7 >/dev/null || rc=$?
 [[ $rc == 7 && $(paste -sd, attempts) == vk,app ]]
 
 # Run the installed Codex entry layout against the same isolated probes.
-codex="$src/package/planux-codex-desktop"
+codex="$src/../3rdparty/plaagent"
 grep -Fxq 'Exec=/usr/bin/planux-codex' "$codex/planux-codex.desktop"
 grep -Fxq 'TryExec=/usr/bin/planux-codex' "$codex/planux-codex.desktop"
 sed -e "s@/usr/libexec/planux-qt-run@$tmp/run@g" -e "s@/usr/libexec/planux-codex@$tmp/app@g" \

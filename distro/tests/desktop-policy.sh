@@ -101,14 +101,51 @@ printf '%s\n' BR2_PACKAGE_WLROOTS=y BR2_PACKAGE_VULKAN_LOADER=y BR2_PACKAGE_LIBO
 placv_ref=placv
 clash_ref=clash
 desktop_ref=plaos
+plaagent_ref=plaagent
 br=(record_clean)
 record_clean() { echo "$1" >> "$tmp/clean"; }
+codex="$tmp/3rdparty/codex"
+mkdir -p "$codex/codex-rs/cli/src"
+git -C "$codex" init -q
+echo 'fn main() {}' > "$codex/codex-rs/cli/src/main.rs"
+echo '/target/' > "$codex/.gitignore"
+git -C "$codex" add .
+git -C "$codex" -c user.name=Test -c user.email=test@example.invalid commit -qm fixture
+firefox="$tmp/3rdparty/firefox"
+mkdir -p "$firefox/browser/config" "$firefox/toolkit/content"
+git -C "$tmp" init -q
+git -C "$tmp" config core.autocrlf true
+echo '3rdparty/firefox/** -text' > "$tmp/.gitattributes"
+printf '153.8.0esr\n' > "$firefox/browser/config/version_display.txt"
+touch "$firefox/toolkit/content/license.html" "$firefox/mach"
+chmod +x "$firefox/mach"
+echo '/obj/' > "$firefox/.gitignore"
+echo original > "$firefox/browser/ui.js"
+git -C "$tmp" add 3rdparty/firefox
+git -C "$tmp" -c user.name=Test -c user.email=test@example.invalid commit -qm firefox
 refresh_desktop
 check_clean() {
     : > "$tmp/clean"
     refresh_desktop
     diff -u <(printf '%s\n' "$@" | sed '/^$/d' | sort) <(sort "$tmp/clean")
 }
+check_clean
+echo edited > "$firefox/browser/ui.js"
+echo added > "$firefox/browser/new file.js"
+check_clean planux-firefox-dirclean
+[[ $(tar -xOf "$PLANUX_FIREFOX_SNAPSHOT" browser/ui.js) == edited ]]
+[[ $(tar -xOf "$PLANUX_FIREFOX_SNAPSHOT" 'browser/new file.js') == added ]]
+mkdir "$firefox/obj"
+touch "$firefox/obj/ignored" "$tmp/unrelated"
+git -C "$tmp" add unrelated
+check_clean
+rm "$firefox/browser/ui.js"
+check_clean planux-firefox-dirclean
+mkdir "$tmp/exported"
+tar -xf "$PLANUX_FIREFOX_SNAPSHOT" -C "$tmp/exported"
+[[ -x $tmp/exported/mach && ! -e $tmp/exported/browser/ui.js && ! -e $tmp/exported/obj && ! -e $tmp/exported/unrelated ]]
+cmp "$firefox/browser/config/version_display.txt" "$tmp/exported/browser/config/version_display.txt"
+[[ $(git -C "$tmp" diff --cached --name-only) == unrelated ]]
 check_clean
 echo changed >> "$source_dir/tools/desktop-development.mk"
 check_clean cmake-dirclean qt6base-dirclean qt6declarative-dirclean qt6shadertools-dirclean qt6svg-dirclean qt6wayland-dirclean
@@ -129,7 +166,20 @@ check_clean planux-placv-dirclean planux-desktop-preview-dirclean
 check_clean
 echo changed >> "$source_dir/package/planux-codex/planux-codex.mk"
 check_clean planux-codex-dirclean
-echo changed >> "$source_dir/package/planux-codex-desktop/Main.qml"
+echo '// local edit' >> "$codex/codex-rs/cli/src/main.rs"
+echo 'mod local;' > "$codex/codex-rs/cli/src/new file.rs"
+check_clean planux-codex-dirclean
+tar -xOf "$PLANUX_CODEX_SNAPSHOT" codex-rs/cli/src/main.rs | grep -q 'local edit'
+tar -xOf "$PLANUX_CODEX_SNAPSHOT" 'codex-rs/cli/src/new file.rs' | grep -q 'mod local'
+git -C "$codex" diff --cached --quiet
+mkdir "$codex/target"
+touch "$codex/target/ignored"
+check_clean
+rm "$codex/codex-rs/cli/src/new file.rs"
+check_clean planux-codex-dirclean
+echo changed >> "$source_dir/package/planux-codex-desktop/planux-codex-desktop.mk"
+check_clean planux-codex-desktop-dirclean
+plaagent_ref=next
 check_clean planux-codex-desktop-dirclean
 echo changed >> "$source_dir/package/planux-placode/placode.desktop"
 check_clean planux-placode-dirclean

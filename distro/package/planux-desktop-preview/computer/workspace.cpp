@@ -2,6 +2,8 @@
 #include "client_keyboard.h"
 #include "desktop_input_router.h"
 #include <QBuffer>
+#include <QRegularExpression>
+#include <QSaveFile>
 #include <QDir>
 #include <QFile>
 #include <QKeyEvent>
@@ -43,11 +45,20 @@ Workspace::Workspace()
 Workspace::~Workspace()
 {
     encoder.waitForDone();
+    native.close();
+    if (extension) {
+        disconnect(extension, nullptr, this, nullptr);
+        extension->abort();
+        extension=nullptr;
+    }
     disconnect(&guest, nullptr, this, nullptr);
     disconnect(&channel, nullptr, this, nullptr);
     if (guest.state() != QProcess::NotRunning) {
-        guest.kill();
-        guest.waitForFinished(1000);
+        guest.terminate();
+        if (!guest.waitForFinished(1500)) {
+            guest.kill();
+            guest.waitForFinished(600);
+        }
     }
     if (server) {
         keyboard.reset();
@@ -81,9 +92,9 @@ void Workspace::approve()
             [this](QWaylandXdgToplevel *top, QWaylandXdgSurface *xdg) {
         if (auto *l = layer(xdg->surface())) l->xdg = xdg;
         top->sendMaximized({W,H});
-        connect(top, &QWaylandXdgToplevel::setMaximized, top, [top]{ top->sendMaximized({W,H}); });
-        connect(top, &QWaylandXdgToplevel::setFullscreen, top, [top]{ top->sendFullscreen({W,H}); });
-        connect(top, &QWaylandXdgToplevel::unsetFullscreen, top, [top]{ top->sendMaximized({W,H}); });
+        connect(top, &QWaylandXdgToplevel::setMaximized, top, [this,top]{ top->sendMaximized({W,H}); });
+        connect(top, &QWaylandXdgToplevel::setFullscreen, top, [this,top]{ top->sendFullscreen({W,H}); });
+        connect(top, &QWaylandXdgToplevel::unsetFullscreen, top, [this,top]{ top->sendMaximized({W,H}); });
     });
     connect(shell, &QWaylandXdgShell::popupCreated, this,
             [this](QWaylandXdgPopup *popup, QWaylandXdgSurface *xdg) {
@@ -119,12 +130,35 @@ void Workspace::approve()
         if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(1);
     });
     if (app == "firefox") {
-        const QString profile = directory.filePath("profile");
-        env.insert("HOME", directory.path());
+        connectBrowser();
+        if (mode=="failed") return;
+        const QString policy=profileMode();
+        QString home=directory.path();
+        if (policy!="temporary") {
+            const auto key=qEnvironmentVariable("PLANUX_PROJECT");
+            if (policy!="personal" && (policy!="project" ||
+                !QRegularExpression("^[a-f0-9]{64}$").match(key).hasMatch())) return fail(tr("配置无效"));
+            home=QDir::homePath()+"/.local/share/planux-codex/browser/"+(policy=="personal" ? policy : key);
+            if (!QDir().mkpath(home) || QFileInfo(home).isSymLink() ||
+                !QFile::setPermissions(home,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner))
+                return fail(tr("无法创建浏览器配置"));
+        }
+        const auto profile=home+"/profile";
+        env.insert("PLANUX_CODEX_BROWSER","1");
+        env.insert("HOME", home);
         guest.setProcessEnvironment(env);
-        if (!QDir().mkdir(profile) || !QFile::copy(":/computer/firefox-prefs.js", profile + "/user.js"))
+        QFile prefs(":/computer/firefox-prefs.js");
+        QSaveFile out(profile+"/user.js");
+        if (!QDir().mkpath(profile) || QFileInfo(profile).isSymLink() ||
+            !prefs.open(QIODevice::ReadOnly) || !out.open(QIODevice::WriteOnly) ||
+            out.write(prefs.readAll())!=prefs.size() || !out.commit())
             return fail(tr("无法创建浏览器临时配置"));
-        guest.start("/usr/bin/firefox", {"-no-remote", "-profile", profile, "about:blank"});
+        const QString codex="/usr/lib/planux-codex-firefox/firefox";
+        if (QFileInfo(codex).isExecutable()) {
+            env.insert("LD_LIBRARY_PATH","/usr/lib/planux-codex-firefox");
+            guest.setProcessEnvironment(env);
+        }
+        guest.start(QFileInfo(codex).isExecutable() ? codex : QString("/usr/bin/firefox"), {"-no-remote", "-profile", profile, "about:blank"});
     } else {
         guest.start(QCoreApplication::applicationFilePath(), {"--notes"});
     }
@@ -209,6 +243,7 @@ void Workspace::render()
         seat->setKeyboardFocus(focus);
         ++generation;
     }
+    if (focus && frame!=image) ++frameId;
     frame = focus ? image : QImage();
     if (hadFrame != ready()) emit stateChanged();
     update();
@@ -357,6 +392,50 @@ void Workspace::sendKey(int key, Qt::KeyboardModifiers modifiers)
     server->defaultSeat()->sendFullKeyEvent(&up);
 }
 
+void Workspace::connectBrowser()
+{
+    native.setSocketOptions(QLocalServer::UserAccessOption);
+    if (!native.listen(directory.filePath("browser.sock"))) return fail(tr("无法建立浏览器通道"));
+    connect(&native,&QLocalServer::newConnection,this,[this] {
+        auto *s=native.nextPendingConnection();
+        if (extension) { s->deleteLater(); return; }
+        extension=s;
+        s->setReadBufferSize(1024*1024+1);
+        connect(s,&QLocalSocket::disconnected,this,[this,s] {
+            if (extension==s) extension=nullptr;
+            s->deleteLater();
+        });
+        connect(s,&QLocalSocket::readyRead,this,[this,s] {
+            while (s->canReadLine()) {
+                const auto msg=QJsonDocument::fromJson(s->readLine()).object();
+                if (!waiting || msg["seq"].toInt()!=requestNumber) continue;
+                waiting=false;
+                if (controlEpoch!=generation || mode!="running") reply({{"error","Control changed"}});
+                else if (msg.contains("error")) reply({{"error",msg["error"]}});
+                else if (msg["data"].toObject()["manual"].toBool()) {
+                    takeover();
+                    reply({{"error","敏感操作未执行，请在主机预览中检查并手动完成"}});
+                } else reply({{"browser",msg["data"]}});
+            }
+        });
+    });
+}
+
+void Workspace::sendBrowser(QJsonObject r)
+{
+    if (!extension) return reply({{"error","Firefox bridge starting"}});
+    if (waiting) return reply({{"error","Firefox busy"}});
+    waiting=true;
+    controlEpoch=generation;
+    r["seq"]=++requestNumber;
+    extension->write(QJsonDocument(r).toJson(QJsonDocument::Compact)+'\n');
+    QTimer::singleShot(5600,this,[this,n=requestNumber] {
+        if (!waiting || n!=requestNumber) return;
+        waiting=false;
+        reply({{"error","Firefox response timed out"}});
+    });
+}
+
 void Workspace::receive()
 {
     while (channel.canReadLine()) {
@@ -370,6 +449,9 @@ void Workspace::reply(QJsonObject result)
 {
     result.insert("state", mode);
     result.insert("ready", ready());
+    result.insert("native",bool(extension));
+    result.insert("width",W); result.insert("height",H);
+    result.insert("profile",profileMode());
     result.insert("generation", generation);
     if (!failure.isEmpty()) result.insert("error", failure);
     channel.write(QJsonDocument(result).toJson(QJsonDocument::Compact) + '\n');
@@ -381,26 +463,42 @@ void Workspace::handle(const QJsonObject &r)
     if (op == "status") return reply({});
     if (mode != "running" || !ready() || !server->defaultSeat()->keyboardFocus())
         return reply({{"error","Wait for local approval, resume and a visible guest window."}});
+    if (op=="browser_pause") { pause(); return reply({}); }
+    if (op=="browser_resize") {
+        W=qBound(720,r["width"].toInt(),1440);
+        H=qBound(480,r["height"].toInt(),960);
+        for (const auto &l: layers)
+            if (l.xdg && l.xdg->toplevel()) l.xdg->toplevel()->sendMaximized({W,H});
+        emit stateChanged();
+        ++generation;
+        return reply({});
+    }
+    if (op.startsWith("browser_") && op!="browser_view") return sendBrowser(r);
     if (op == "close") {
         if (r["generation"].toInt(-1) != generation) return reply({{"error","Take a new screenshot first"}});
         transition("closed");
-        return reply({});
+        reply({});
+        channel.flush();
+        QTimer::singleShot(100,qApp,&QCoreApplication::quit);
+        return;
     }
-    if (op == "screenshot") {
+    if (op == "screenshot" || op=="browser_view") {
+        if (op=="browser_view" && r["frame"].toInt(-1)==frameId && r["generation"].toInt(-1)==generation)
+            return reply({{"frame",frameId}});
         if (encoding) return reply({{"error","Busy"}});
         encoding = true;
         // The worker owns a snapshot. Only the GUI thread may release a reply,
         // and a pause, a focus change or a takeover invalidates it.
-        encoder.start([this, snapshot = frame, epoch = generation] {
+        encoder.start([this, snapshot = frame, epoch = generation, number=frameId] {
             QByteArray png;
             QBuffer out(&png);
             out.open(QIODevice::WriteOnly);
             snapshot.save(&out,"PNG");
             const QByteArray data = png.toBase64();
-            QMetaObject::invokeMethod(this, [this, epoch, data]{
+            QMetaObject::invokeMethod(this, [this, epoch, data,number]{
                 encoding = false;
                 if (epoch != generation || data.isEmpty()) reply({{"error","Frame invalidated"}});
-                else reply({{"image",QString::fromLatin1(data)}});
+                else reply({{"frame",number},{"image",QString::fromLatin1(data)}});
             }, Qt::QueuedConnection);
         });
         return;
