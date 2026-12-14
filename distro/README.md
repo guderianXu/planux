@@ -68,7 +68,7 @@ Initialize the pinned sources and build the desktop filesystem before
 creating a bootable UEFI disk image.
 
 ```powershell
-git submodule update --init -- 3rdparty/codex 3rdparty/plaagent 3rdparty/plaos 3rdparty/placv 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
+git submodule update --init -- 3rdparty/codex 3rdparty/plaagent 3rdparty/placode 3rdparty/plaos 3rdparty/placv 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
 wsl.exe --exec bash /mnt/e/code/planux/distro/build-desktop.sh
 ```
 
@@ -77,7 +77,7 @@ The desktop profile builds Qt 6.12.0 and the C++/QML shell from the
 [PlaCV](https://github.com/guderianXu/placv) for TIFF windows and pyramid caches.
 The desktop includes the CPU shared library, headers and CMake package for
 `find_package(PlaCV CONFIG REQUIRED)` and `placv::placv`. The checkout needs
-read access to the private PlaCV submodule. One desktop
+read access to the private PlaCV and Placode submodules. One desktop
 filesystem includes Plaos, Sway and Weston. The default build publishes to
 `release/desktop-nvidia-0.2`. Planux starts the native Plaos session by
 default, with Sway available for startup recovery. The UEFI builder accepts
@@ -419,6 +419,12 @@ monitor CPU, memory, disks, network activity, processes and supported
 GPUs. The desktop also includes `nvitop` for GPU
 utilization, VRAM and per-process activity. Its GPU data requires a
 working NVIDIA driver and NVML. Use `nvidia-smi` to check the driver.
+
+Open **Placode** from the application launcher or run `placode .` to edit the
+current directory. The desktop build uses the [Placode source](https://github.com/guderianXu/placode)
+pinned at `3rdparty/placode`, including Simplified Chinese and file icons.
+The Linux x86-64 build host needs Python 3, a C++ compiler, pkg-config and
+development headers for X11, libxkbfile, libsecret and Kerberos.
 
 Open **Firefox ESR** from the application launcher or run `firefox`. Firefox
 is the desktop default for web links and HTML files. Edit the browser directly in

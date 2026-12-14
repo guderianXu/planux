@@ -78,6 +78,7 @@ refresh_desktop() {
       planux-greeter) refresh_package "$package" "$recipe" "$style" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-Intro.svg")" ;;
       planux-firefox) refresh_package "$package" "$recipe" "$style" "$firefox_tree" ;;
+      planux-placode) refresh_package "$package" "$recipe" "$placode_ref" ;;
       *) refresh_package "$package" "$recipe" ;;
     esac
   done
