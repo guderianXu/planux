@@ -67,7 +67,7 @@ Initialize the pinned sources and build the desktop filesystem before
 creating a bootable UEFI disk image.
 
 ```powershell
-git submodule update --init -- 3rdparty/plaos 3rdparty/placv 3rdparty/placode 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
+git submodule update --init -- 3rdparty/plaagent 3rdparty/plaos 3rdparty/placv 3rdparty/placode 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
 wsl.exe --exec bash /mnt/e/code/planux/distro/build-desktop.sh
 ```
 
@@ -76,7 +76,7 @@ The desktop profile builds Qt 6.12.0 and the C++/QML shell from the
 [PlaCV](https://github.com/guderianXu/placv) for TIFF windows and pyramid caches.
 The desktop includes the CPU shared library, headers and CMake package for
 `find_package(PlaCV CONFIG REQUIRED)` and `placv::placv`. The checkout needs
-read access to the private PlaCV and Placode submodules. One desktop
+read access to the private PlaCV, PlaAgent and Placode submodules. One desktop
 filesystem includes Plaos, Sway and Weston. The default build publishes to
 `release/desktop-nvidia-0.2`. Planux starts the native Plaos session by
 default, with Sway available for startup recovery. The UEFI builder accepts
@@ -412,6 +412,12 @@ another device.
 
 ### Planux Codex desktop client
 
+The desktop and web client live in the private [PlaAgent repository](https://github.com/guderianXu/plaagent).
+Cloning the submodule requires access to that repository. The desktop build exports
+the commit pinned in the Planux index. Push changes to PlaAgent first, then stage
+the updated gitlink with `git add -- 3rdparty/plaagent` in Planux. The CLI remains
+a separate Planux package.
+
 Launch **Planux Codex** from the application launcher or run `planux-codex`.
 For a WSLg session, launch it from PowerShell with
 `wsl.exe -d planux_os -u planux --cd ~ --exec /usr/bin/planux-codex`.
@@ -511,7 +517,7 @@ lock prevents simultaneous turns in the same conversation. The web service
 does not require Wayland and leaves Plaos desktop control off. Restart the
 web service after switching the CLI account.
 
-Run `python3 distro/tests/codex-web.py` inside Planux to exercise web
+Run `python3 3rdparty/plaagent/tests/codex-web.py` inside Planux to exercise web
 authentication, local model routing and bidirectional history with an isolated
 profile and loopback Responses API fixture.
 

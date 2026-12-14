@@ -18,3 +18,7 @@
 	path = 3rdparty/placode
 	url = https://github.com/guderianXu/placode.git
 	shallow = true
+[submodule "3rdparty/plaagent"]
+	path = 3rdparty/plaagent
+	url = https://github.com/guderianXu/plaagent.git
+	shallow = true

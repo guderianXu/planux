@@ -102,6 +102,7 @@ placv_ref=placv
 placode_ref=placode
 clash_ref=clash
 desktop_ref=plaos
+plaagent_ref=plaagent
 br=(record_clean)
 record_clean() { echo "$1" >> "$tmp/clean"; }
 refresh_desktop
@@ -130,7 +131,9 @@ check_clean planux-placv-dirclean planux-desktop-preview-dirclean
 check_clean
 echo changed >> "$source_dir/package/planux-codex/planux-codex.mk"
 check_clean planux-codex-dirclean
-echo changed >> "$source_dir/package/planux-codex-desktop/Main.qml"
+echo changed >> "$source_dir/package/planux-codex-desktop/planux-codex-desktop.mk"
+check_clean planux-codex-desktop-dirclean
+plaagent_ref=next
 check_clean planux-codex-desktop-dirclean
 placode_ref=updated
 check_clean planux-placode-dirclean

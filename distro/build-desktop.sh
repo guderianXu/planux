@@ -33,6 +33,14 @@ if ! desktop_ref=$(git -C "${repo_dir}" rev-parse --verify ":${desktop_submodule
   printf 'Initialize the pinned desktop source: git submodule update --init -- %s\n' "${desktop_submodule}" >&2
   exit 1
 fi
+plaagent_submodule=3rdparty/plaagent
+plaagent_checkout="${repo_dir}/${plaagent_submodule}"
+if ! plaagent_ref=$(git -C "${repo_dir}" rev-parse --verify ":${plaagent_submodule}" 2>/dev/null) ||
+    [[ ! -e ${plaagent_checkout}/.git ]] ||
+    ! git -C "${plaagent_checkout}" cat-file -e "${plaagent_ref}:CMakeLists.txt" 2>/dev/null; then
+  printf 'Initialize the pinned PlaAgent source: git submodule update --init -- %s\n' "${plaagent_submodule}" >&2
+  exit 1
+fi
 placv_submodule=3rdparty/placv
 placv_checkout="${repo_dir}/${placv_submodule}"
 if ! placv_ref=$(git -C "${repo_dir}" rev-parse --verify ":${placv_submodule}" 2>/dev/null) ||
@@ -79,6 +87,13 @@ if [[ ! -f ${PLANUX_DESKTOP_SOURCE_DIR}/linux-desktop/CMakeLists.txt ]]; then
   mv -T -- "${snapshot}" "${PLANUX_DESKTOP_SOURCE_DIR}"
 fi
 export PLANUX_PLACODE_SOURCE_REF="${placode_ref}"
+export PLANUX_PLAAGENT_SOURCE_DIR="${output_dir}/plaagent-source-${plaagent_ref}"
+if [[ ! -f ${PLANUX_PLAAGENT_SOURCE_DIR}/CMakeLists.txt ]]; then
+  snapshot=$(mktemp -d "${output_dir}/plaagent-source.XXXXXX")
+  trap 'rm -rf -- "${snapshot}"' EXIT
+  git -C "${plaagent_checkout}" archive "${plaagent_ref}" | tar -xf - -C "${snapshot}"
+  mv -T -- "${snapshot}" "${PLANUX_PLAAGENT_SOURCE_DIR}"
+fi
 export PLANUX_PLACV_SOURCE_REF="${placv_ref}"
 export PLANUX_PLACV_SOURCE_DIR="${output_dir}/placv-source-${placv_ref}"
 if [[ ! -f ${PLANUX_PLACV_SOURCE_DIR}/CMakeLists.txt ]]; then

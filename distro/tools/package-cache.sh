@@ -66,7 +66,7 @@ refresh_desktop() {
       planux-clash-verge) refresh_package "$package" "$recipe" "$clash_ref" "$style" ;;
       planux-desktop-preview) refresh_package "$package" "$recipe" "$desktop_ref" "$style" "$qt" "$placv_ref" "$placv_inputs" \
         "$(input_digest "$source_dir/qt-common")" "$(input_digest "$source_dir/package/planux-portal/macoslinux-portals.conf")" ;;
-      planux-codex-desktop) refresh_package "$package" "$recipe" "$desktop_ref" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
+      planux-codex-desktop) refresh_package "$package" "$recipe" "$plaagent_ref" "$desktop_ref" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-player) refresh_package "$package" "$recipe" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-greeter) refresh_package "$package" "$recipe" "$style" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-Intro.svg")" ;;
