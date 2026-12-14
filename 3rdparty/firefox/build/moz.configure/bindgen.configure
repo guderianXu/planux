@@ -120,6 +120,7 @@ option(
     android_version,
 )
 @checking("for clang for bindgen", lambda x: (x.path or "GCC target headers") if x else "not found")
+@imports("os")
 def bindgen_clang_compiler(
     clang_path,
     gcc_resource,

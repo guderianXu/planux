@@ -19,6 +19,7 @@ for key in CC HOST_CC CXX HOST_CXX; do
     esac
 done
 require test -z "$(value MOZ_CLANG_PATH)"
+require test "$(value MOZ_BINDGEN_GCC_HEADERS)" = 1
 require test -z "$(value MOZ_USING_WASM_SANDBOXING)"
 cxx=$(value CXX)
 root=$("${cxx%% *}" -print-sysroot)
