@@ -432,13 +432,17 @@ is the desktop default for web links and HTML files. Edit the browser directly i
 the local Firefox working tree, including uncommitted edits, and compiles it
 against the selected desktop sysroot. See the [Firefox development guide](docs/firefox-development.md)
 for the import baseline and source checks. The
-Linux build host needs Clang, LLD, LLVM tools and the libclang development
+Linux build host needs GCC/G++, GNU ld and the libclang development
 library from LLVM 20, plus Python 3.12, `cbindgen` 0.29.4 or newer, and Node.js. Set
 `PLANUX_FIREFOX_PYTHON` for a different Python 3.12 location,
 `PLANUX_FIREFOX_LLVM_DIR` if LLVM
 is installed outside `/usr/lib/llvm-20`, and `PLANUX_FIREFOX_TOOLS_PATH` for
 other locations of Node or cbindgen. Buildroot provides Rust, NASM, target
-libraries and a pinned WASI SDK. The browser receives updates through Planux
+libraries and target GCC/G++. Rust bindgen uses libclang to parse headers.
+Firefox ESR requires Clang for WASI, so this GCC build disables the extra
+WebAssembly sandbox for Graphite, Ogg, Hunspell, Expat, WOFF2 and SoundTouch.
+These libraries run as native code with reduced isolation.
+The browser receives updates through Planux
 image builds. Right-click Firefox in the Dock to open a new window.
 
 In the Sway session, click a running application to focus its most recently

@@ -1,18 +1,19 @@
 # Firefox ESR desktop build using the selected Planux sysroot.
 mk_add_options MOZ_OBJDIR="$MOZ_OBJDIR"
-export CC="$PLANUX_FIREFOX_LLVM_DIR/bin/clang --target=$PLANUX_FIREFOX_TARGET --sysroot=$PLANUX_FIREFOX_SYSROOT --gcc-install-dir=$PLANUX_FIREFOX_GCC_INSTALL_DIR"
-export CXX="$PLANUX_FIREFOX_LLVM_DIR/bin/clang++ --target=$PLANUX_FIREFOX_TARGET --sysroot=$PLANUX_FIREFOX_SYSROOT --gcc-install-dir=$PLANUX_FIREFOX_GCC_INSTALL_DIR"
-export HOST_CC="$PLANUX_FIREFOX_LLVM_DIR/bin/clang"
-export HOST_CXX="$PLANUX_FIREFOX_LLVM_DIR/bin/clang++"
+export CC="$PLANUX_FIREFOX_CC"
+export CXX="$PLANUX_FIREFOX_CXX"
+export HOST_CC=gcc
+export HOST_CXX=g++
 
 ac_add_options --enable-application=browser
 ac_add_options --enable-default-toolkit=cairo-gtk3-wayland
 ac_add_options --host=x86_64-pc-linux-gnu
 ac_add_options --target="$PLANUX_FIREFOX_RUST_TARGET"
 ac_add_options --prefix=/usr
-ac_add_options --enable-linker=lld
+ac_add_options --enable-linker=bfd
 ac_add_options --with-libclang-path="$PLANUX_FIREFOX_LLVM_DIR/lib"
-ac_add_options --with-wasi-sysroot="$MOZ_OBJDIR/../planux-wasi/share/wasi-sysroot"
+# This ESR only supports Clang for WASI. Use native libraries with GCC.
+ac_add_options --without-wasm-sandboxed-libraries
 ac_add_options --enable-official-branding
 ac_add_options --enable-release
 ac_add_options --enable-optimize
