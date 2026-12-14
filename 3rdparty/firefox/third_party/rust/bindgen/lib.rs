@@ -798,7 +798,11 @@ impl Bindings {
         }
 
         fn detect_include_paths(options: &mut BindgenOptions) {
-            if !options.detect_include_paths {
+            // Firefox already supplied target and resource paths from GCC.
+            // Never append include paths from an unrelated host clang.
+            if !options.detect_include_paths
+                || std::env::var_os("MOZ_BINDGEN_GCC_HEADERS").is_some()
+            {
                 return;
             }
 

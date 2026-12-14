@@ -277,7 +277,13 @@ export RUSTDOC
 export RUSTDOCFLAGS
 export RUSTFMT
 export LIBCLANG_PATH=$(MOZ_LIBCLANG_PATH)
+ifeq ($(MOZ_BINDGEN_GCC_HEADERS),1)
+# Use the target paths even for crates which ignore BINDGEN_SYSTEM_FLAGS.
+export BINDGEN_EXTRA_CLANG_ARGS:=$(filter --target=% --sysroot=% --gcc-install-dir=% -resource-dir=%,$(BINDGEN_SYSTEM_FLAGS))
+export MOZ_BINDGEN_GCC_HEADERS=1
+else
 export CLANG_PATH=$(MOZ_CLANG_PATH)
+endif
 export PKG_CONFIG
 export PKG_CONFIG_ALLOW_CROSS=1
 export PKG_CONFIG_PATH

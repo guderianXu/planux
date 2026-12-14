@@ -44,6 +44,7 @@ PLANUX_FIREFOX_MACH_ENV = $(TARGET_MAKE_ENV) env -u GIT_DIR \
 
 define PLANUX_FIREFOX_BUILD_CMDS
 	cd $(@D) && $(PLANUX_FIREFOX_MACH_ENV) "$(PLANUX_FIREFOX_PYTHON)" ./mach build -j$(PLANUX_FIREFOX_JOBS)
+	bash "$(PLANUX_FIREFOX_PKGDIR)/check-gcc.sh" "$(@D)/obj"
 	cd $(@D) && $(PLANUX_FIREFOX_MACH_ENV) "$(PLANUX_FIREFOX_PYTHON)" ./mach package
 endef
 

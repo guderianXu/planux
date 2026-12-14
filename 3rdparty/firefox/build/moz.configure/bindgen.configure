@@ -100,8 +100,17 @@ option(
 )
 
 
+option(
+    "--with-bindgen-gcc-resource-dir",
+    nargs=1,
+    help="Use the GCC target sysroot and explicit libclang resource directory for bindgen",
+)
+
+
 @depends(
     "--with-clang-path",
+    "--with-bindgen-gcc-resource-dir",
+    "--with-libclang-path",
     configure_cache,
     c_compiler,
     cxx_compiler,
@@ -110,9 +119,11 @@ option(
     target_sysroot.path,
     android_version,
 )
-@checking("for clang for bindgen", lambda x: x.path if x else "not found")
+@checking("for clang for bindgen", lambda x: (x.path or "GCC target headers") if x else "not found")
 def bindgen_clang_compiler(
     clang_path,
+    gcc_resource,
+    libclang_path,
     configure_cache,
     c_compiler,
     cxx_compiler,
@@ -121,6 +132,30 @@ def bindgen_clang_compiler(
     sysroot_path,
     android_version,
 ):
+    # A Buildroot compiler wrapper supplies its sysroot implicitly. Probing
+    # a separate clang++ can instead pick up headers from the build machine.
+    if gcc_resource:
+        if clang_path or not libclang_path or cxx_compiler.type != "gcc":
+            die("GCC bindgen requires G++, --with-libclang-path and no --with-clang-path")
+        driver = cxx_compiler.compiler
+        root = check_cmd_output(driver, "-print-sysroot").strip()
+        libgcc = check_cmd_output(driver, "-print-libgcc-file-name").strip()
+        triple = check_cmd_output(driver, "-dumpmachine").strip()
+        if not os.path.isdir(root) or not os.path.isfile(libgcc):
+            die("Cannot locate the target GCC sysroot or libgcc")
+        if not os.path.isfile(os.path.join(gcc_resource[0], "include", "stddef.h")):
+            die("Missing builtin headers in the bindgen resource directory")
+        return namespace(
+            path=None,
+            flags=[
+                "--target=" + triple,
+                "--sysroot=" + root,
+                "--gcc-install-dir=" + os.path.dirname(libgcc),
+                "-resource-dir=" + gcc_resource[0],
+                "-std=gnu++20",
+            ],
+        )
+
     # When the target compiler is clang, use that, including flags.
     if cxx_compiler.type == "clang":
         if clang_path and clang_path[0] not in (
@@ -311,6 +346,7 @@ def min_libclang_version(libclang):
 
 set_config("MOZ_LIBCLANG_PATH", bindgen_config_paths.libclang_path)
 set_config("MOZ_CLANG_PATH", bindgen_config_paths.clang_path)
+set_config("MOZ_BINDGEN_GCC_HEADERS", depends("--with-bindgen-gcc-resource-dir")(lambda path: bool(path)))
 
 
 @depends(
