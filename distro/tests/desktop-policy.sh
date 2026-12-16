@@ -113,17 +113,23 @@ echo '/target/' > "$codex/.gitignore"
 git -C "$codex" add .
 git -C "$codex" -c user.name=Test -c user.email=test@example.invalid commit -qm fixture
 firefox="$tmp/3rdparty/firefox"
-mkdir -p "$firefox/browser/config" "$firefox/toolkit/content"
+seed="$tmp/plafox"
 git -C "$tmp" init -q
-git -C "$tmp" config core.autocrlf true
-echo '3rdparty/firefox/** -text' > "$tmp/.gitattributes"
-printf '153.8.0esr\n' > "$firefox/browser/config/version_display.txt"
-touch "$firefox/toolkit/content/license.html" "$firefox/mach"
-chmod +x "$firefox/mach"
-echo '/obj/' > "$firefox/.gitignore"
-echo original > "$firefox/browser/ui.js"
-git -C "$tmp" add 3rdparty/firefox
-git -C "$tmp" -c user.name=Test -c user.email=test@example.invalid commit -qm firefox
+mkdir -p "$seed/browser/config" "$seed/toolkit/content"
+git -C "$seed" init -q
+echo '* -text' > "$seed/.gitattributes"
+printf '153.8.0esr\n' > "$seed/browser/config/version_display.txt"
+touch "$seed/toolkit/content/license.html" "$seed/mach"
+chmod +x "$seed/mach"
+echo '/obj/' > "$seed/.gitignore"
+echo original > "$seed/browser/ui.js"
+git -C "$seed" add .
+git -C "$seed" -c user.name=Test -c user.email=test@example.invalid commit -qm firefox
+if bash "$source_dir/package/planux-firefox/snapshot.sh" "$firefox" "$tmp/missing.tar" 2>"$tmp/error"; then exit 1; fi
+grep -Fq 'git submodule update --init -- 3rdparty/firefox' "$tmp/error"
+git -C "$tmp" -c protocol.file.allow=always submodule add -q "$seed" 3rdparty/firefox
+git -C "$tmp" -c user.name=Test -c user.email=test@example.invalid commit -qm 'Pin Plafox'
+git -C "$firefox" config core.autocrlf true
 refresh_desktop
 check_clean() {
     : > "$tmp/clean"
@@ -131,6 +137,8 @@ check_clean() {
     diff -u <(printf '%s\n' "$@" | sed '/^$/d' | sort) <(sort "$tmp/clean")
 }
 check_clean
+echo staged > "$firefox/browser/ui.js"
+git -C "$firefox" add browser/ui.js
 echo edited > "$firefox/browser/ui.js"
 echo added > "$firefox/browser/new file.js"
 check_clean planux-firefox-dirclean
@@ -147,6 +155,8 @@ tar -xf "$PLANUX_FIREFOX_SNAPSHOT" -C "$tmp/exported"
 [[ -x $tmp/exported/mach && ! -e $tmp/exported/browser/ui.js && ! -e $tmp/exported/obj && ! -e $tmp/exported/unrelated ]]
 cmp "$firefox/browser/config/version_display.txt" "$tmp/exported/browser/config/version_display.txt"
 [[ $(git -C "$tmp" diff --cached --name-only) == unrelated ]]
+[[ $(git -C "$firefox" show :browser/ui.js) == staged ]]
+[[ $(git -C "$firefox" diff --cached --name-only) == browser/ui.js ]]
 check_clean
 echo changed >> "$source_dir/tools/desktop-development.mk"
 check_clean cmake-dirclean qt6base-dirclean qt6declarative-dirclean qt6shadertools-dirclean qt6svg-dirclean qt6wayland-dirclean

@@ -26,3 +26,7 @@
 	path = 3rdparty/placode
 	url = https://github.com/guderianXu/placode.git
 	shallow = true
+[submodule "3rdparty/firefox"]
+	path = 3rdparty/firefox
+	url = https://github.com/guderianXu/plafox.git
+	shallow = true

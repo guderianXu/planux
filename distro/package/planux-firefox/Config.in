@@ -10,5 +10,5 @@ config BR2_PACKAGE_PLANUX_FIREFOX
 	select BR2_PACKAGE_ICU
 	select BR2_PACKAGE_SHARED_MIME_INFO
 	help
-	  Build Mozilla Firefox ESR from 3rdparty/firefox and install it
-	  as the desktop browser. Its user profile lives in the user's home.
+	  Build Firefox ESR from the Plafox submodule in 3rdparty/firefox
+	  and install it as the desktop browser. Profiles live in the user's home.

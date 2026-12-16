@@ -68,7 +68,7 @@ Initialize the pinned sources and build the desktop filesystem before
 creating a bootable UEFI disk image.
 
 ```powershell
-git submodule update --init -- 3rdparty/codex 3rdparty/plaagent 3rdparty/placode 3rdparty/plaos 3rdparty/placv 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
+git submodule update --init -- 3rdparty/codex 3rdparty/plaagent 3rdparty/placode 3rdparty/firefox 3rdparty/plaos 3rdparty/placv 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
 wsl.exe --exec bash /mnt/e/code/planux/distro/build-desktop.sh
 ```
 
@@ -427,8 +427,9 @@ The Linux x86-64 build host needs Python 3, a C++ compiler, pkg-config and
 development headers for X11, libxkbfile, libsecret and Kerberos.
 
 Open **Firefox ESR** from the application launcher or run `firefox`. Firefox
-is the desktop default for web links and HTML files. Edit the browser directly in
-[`3rdparty/firefox`](../3rdparty/firefox/). The desktop build takes a snapshot of
+is the desktop default for web links and HTML files. The private [Plafox repository](https://github.com/guderianXu/plafox)
+is checked out as the [`3rdparty/firefox`](../3rdparty/firefox/) submodule.
+The desktop build takes a snapshot of
 the local Firefox working tree, including uncommitted edits, and compiles it
 against the selected desktop sysroot. See the [Firefox development guide](docs/firefox-development.md)
 for the import baseline and source checks. The

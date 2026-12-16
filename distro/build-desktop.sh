@@ -34,6 +34,14 @@ if ! desktop_ref=$(git -C "${repo_dir}" rev-parse --verify ":${desktop_submodule
   printf 'Initialize the pinned desktop source: git submodule update --init -- %s\n' "${desktop_submodule}" >&2
   exit 1
 fi
+firefox_submodule=3rdparty/firefox
+firefox_checkout="${repo_dir}/${firefox_submodule}"
+if ! firefox_ref=$(git -C "${repo_dir}" rev-parse --verify ":${firefox_submodule}" 2>/dev/null) ||
+    [[ ! -e ${firefox_checkout}/.git ]] ||
+    ! git -C "${firefox_checkout}" cat-file -e "${firefox_ref}:browser/config/version_display.txt" 2>/dev/null; then
+  printf 'Initialize Plafox: git submodule update --init -- %s\n' "${firefox_submodule}" >&2
+  exit 1
+fi
 plaagent_submodule=3rdparty/plaagent
 plaagent_checkout="${repo_dir}/${plaagent_submodule}"
 if ! plaagent_ref=$(git -C "${repo_dir}" rev-parse --verify ":${plaagent_submodule}" 2>/dev/null) ||
