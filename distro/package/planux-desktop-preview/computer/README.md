@@ -6,14 +6,14 @@
 在 Wayland 会话中，Planux Codex 检测到本地服务后默认开启桌面控制。
 在右上角的桌面菜单中选择“关闭控制”后，客户端会记住选择，直到你再次选择“启用控制”。
 切换会重启连接并关闭临时工作区。
-例如“用 $plaos-computer-use 在后台打开 Firefox，访问 about:about 并检查页面标题”。
+例如“用 $plaos-computer-use 在后台打开 Plafox，访问 about:about 并检查页面标题”。
 
 在 Planux 的 Wayland 桌面终端运行 `codex-computer`，可先试一句
-“使用 plaos 工具在临时 Firefox 工作区打开 about:about，截图并告诉我页面内容”。
+“使用 plaos 工具在临时 Plafox 工作区打开 about:about，截图并告诉我页面内容”。
 也可以要求它打开临时便笺。普通 `codex` 不会启用这些工具。启动器只为本次运行传入
 MCP 配置，不修改用户的 Codex 配置或登录信息。
 
-Planux Codex 和 `codex-computer` 默认授权 Plaos 工具操作临时 Firefox 和便笺，
+Planux Codex 和 `codex-computer` 默认授权 Plaos 工具操作临时 Plafox 和便笺，
 无需逐个确认工作区。命令、文件修改和其他服务仍按原有规则审批。
 点击预览、在预览内滚动
 或按“接管”转为人工输入。“暂停”和最小化会停止新的 AI 操作与截图，应用本身继续运行。
@@ -27,7 +27,7 @@ Planux Codex 和 `codex-computer` 默认授权 Plaos 工具操作临时 Firefox 
 不引用 Apple 素材。Plaos 的原生桌面按固定提交打包，因此新增组件与其它 Planux
 桌面适配放在同一目录，通过桌面包加入 Plaos 的 CMake 入口。
 
-1. 先实现每个工作区一个嵌套 Qt Wayland 合成器，专属输出、Seat、选择区和临时 Firefox 配置。
+1. 先实现每个工作区一个嵌套 Qt Wayland 合成器，专属输出、Seat、选择区和临时 Plafox 配置。
    在主显示器上只呈现可操作的缩略视图，复用 WindowControls 和 DesktopInputRouter。
    避免给整个桌面注入事件，也避免要求现有应用能正确处理第二个 Seat。
 2. 本地操作栏拥有授权、暂停、接管、继续和终止权。只向模型返回内部画布，
@@ -45,7 +45,7 @@ Planux Codex 和 `codex-computer` 默认授权 Plaos 工具操作临时 Firefox 
 
 ## 接口与生命周期
 
-`open` 仅接受 `firefox` 或 `notes`，立即给出本进程内不复用的工作区编号。
+`open` 仅接受 `plafox` 或 `notes`，立即给出本进程内不复用的工作区编号。
 `status` 返回授权状态和首帧是否就绪。两个启动器向服务传入 `--auto-approve`。
 单独启动服务且不传此参数时，工作区会等待用户在预览窗选择“允许本次”或“拒绝”。
 授权且首帧就绪后，
@@ -59,5 +59,5 @@ Planux Codex 和 `codex-computer` 默认授权 Plaos 工具操作临时 Firefox 
 `bash distro/tests/plaos-computer.sh /path/to/plaos-computer`。参数也可指向在隔离环境内
 启动目标包的脚本，须转发命令行参数、私有 Weston 套接字和标准输入输出。
 测试覆盖 800×600、1024×768、1280×800，使用真实 Wayland 便笺客户进程。
-另外在无外网的 Weston 会话中验证了 Firefox 与手动便笺并行、Codex App Server
+另外在无外网的 Weston 会话中验证了 Plafox 与手动便笺并行、Codex App Server
 发现工具及收发截图。尚未验证物理机 GPU、在线模型和其它第三方应用。

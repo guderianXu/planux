@@ -1,2 +1,0 @@
-#!/bin/dash
-exec /usr/libexec/planux-app-run firefox /usr/lib/firefox/firefox "$@"

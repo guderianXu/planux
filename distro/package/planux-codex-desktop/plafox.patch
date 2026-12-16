@@ -1,0 +1,80 @@
+--- a/qml/session/BrowserSession.qml
++++ b/qml/session/BrowserSession.qml
+@@ -83,3 +83,3 @@
+                 try { data=JSON.parse(reply.content.find(c=>c.type==="text").text) }
+-                catch (_) { failed("Firefox 响应无效"); return }
++                catch (_) { failed("Plafox 响应无效"); return }
+                 if (reply.isError || data.error) { failed(data.error || "工作区不可用"); return }
+--- a/qml/settings/Preferences.qml
++++ b/qml/settings/Preferences.qml
+@@ -15,3 +15,3 @@
+         {id:"web", label:"网页访问", icon:"globe", detail:"在浏览器里独立使用 Codex。关闭桌面窗口后，网页仍可继续工作。"},
+-        {id:"desktop", label:"桌面控制", icon:"monitor", detail:"让 Codex 在独立的 Plaos 工作区中操作 Firefox 和临时便笺。"},
++        {id:"desktop", label:"桌面控制", icon:"monitor", detail:"让 Codex 在独立的 Plaos 工作区中操作 Plafox 和临时便笺。"},
+         {id:"appearance", label:"外观", icon:"appearance", detail:"选择应用的颜色和字体。更改会立即生效并自动保存。"}
+--- a/qml/workspace/Browser.qml
++++ b/qml/workspace/Browser.qml
+@@ -63,3 +63,3 @@
+                     r.state==="manual" || r.state==="paused" ? "已暂停共享，等待本机交还控制" :
+-                    r.state==="closed" ? "已关闭" : "正在启动 Firefox…"
++                    r.state==="closed" ? "已关闭" : "正在启动 Plafox…"
+             } else {
+@@ -125,3 +125,3 @@
+         RowLayout {
+-            Hint { Layout.fillWidth: true; heading: true; text: "Firefox · Codex" }
++            Hint { Layout.fillWidth: true; heading: true; text: "Plafox · Codex" }
+             Tool { text: panel.expanded?"还原":"展开"; onClicked: panel.expanded=!panel.expanded }
+@@ -204,3 +204,3 @@
+                 onClicked:{
+-                    panel.task("请操作已授权的 plaos Firefox 工作区 "+panel.api.workspace+"，先用 browser_tabs 核对标签，优先使用 browser_snapshot 和 browser_read。我的任务是")
++                    panel.task("请操作已授权的 plaos Plafox 工作区 "+panel.api.workspace+"，先用 browser_tabs 核对标签，优先使用 browser_snapshot 和 browser_read。我的任务是")
+                     if (!panel.docked) panel.close()
+@@ -211,3 +211,3 @@
+     Dialog {
+-        id:endDialog; anchors.centerIn:parent; modal:true; title:"结束共享并关闭 Firefox？"
++        id:endDialog; anchors.centerIn:parent; modal:true; title:"结束共享并关闭 Plafox？"
+         standardButtons:Dialog.Yes|Dialog.No; onAccepted:panel.run("close")
+--- a/qml/workspace/GuestPreview.qml
++++ b/qml/workspace/GuestPreview.qml
+@@ -54,3 +54,3 @@
+             card.epoch=data.epoch
+-            card.appName=data.app==="firefox" ? "Firefox" : "便笺"
++            card.appName=(data.app==="plafox" || data.app==="firefox") ? "Plafox" : "便笺"
+             card.phase=data.state
+--- a/web/app.js
++++ b/web/app.js
+@@ -511,3 +511,3 @@
+   const panes=new Map([[reviewDialog,["修改对比","reviewClose"]],[$("#inlineBrowser"),["浏览器","closePage"]],
+-                       [$("#browserPanel"),["Firefox","hideBrowser"]],[viewer,["图片","dismiss"]]]);
++                       [$("#browserPanel"),["Plafox","hideBrowser"]],[viewer,["图片","dismiss"]]]);
+   const restore=el("button","工作区");
+@@ -2087,3 +2087,3 @@
+         clear();
+-        note.textContent=({pending:"请在主机预览窗允许本次共享",manual:"本机已接管",paused:"已暂停，等待本机交还",closed:"已结束"})[r.state]||"Firefox 正在启动…";
++        note.textContent=({pending:"请在主机预览窗允许本次共享",manual:"本机已接管",paused:"已暂停，等待本机交还",closed:"已结束"})[r.state]||"Plafox 正在启动…";
+         return;
+@@ -2122,3 +2122,3 @@
+     const op=b.dataset.browser;
+-    if (op!=="close" || confirm("结束共享并关闭 Firefox？")) run(op,op==="read"?0:"");
++    if (op!=="close" || confirm("结束共享并关闭 Plafox？")) run(op,op==="read"?0:"");
+   };
+@@ -2138,3 +2138,3 @@
+   $("#handoff").onclick=()=>{
+-    composer.value+=(composer.value?"\n":"")+"请操作已授权的 plaos Firefox 工作区 "+workspace+"，先用 browser_tabs 核对标签，优先使用 browser_snapshot 和 browser_read。我的任务是";
++    composer.value+=(composer.value?"\n":"")+"请操作已授权的 plaos Plafox 工作区 "+workspace+"，先用 browser_tabs 核对标签，优先使用 browser_snapshot 和 browser_read。我的任务是";
+     if (innerWidth<=930 || panel.classList.contains("expanded")) close();
+--- a/web/index.html
++++ b/web/index.html
+@@ -172,5 +172,5 @@
+  </section>
+- <section id="browserPanel" hidden aria-label="Firefox 工作区">
++ <section id="browserPanel" hidden aria-label="Plafox 工作区">
+   <div id="guestSplitter"></div>
+-  <header><strong>Firefox · Codex</strong><button id="expandBrowser">展开</button>
++  <header><strong>Plafox · Codex</strong><button id="expandBrowser">展开</button>
+    <button data-browser="pause">暂停</button><button data-browser="close">结束</button>
+@@ -185,3 +185,3 @@
+   <div id="browserTabs" class="bar"></div>
+-  <div id="guestCanvas"><img hidden alt="Firefox 远程画面" tabindex="0" draggable="false"><pre hidden></pre></div>
++  <div id="guestCanvas"><img hidden alt="Plafox 远程画面" tabindex="0" draggable="false"><pre hidden></pre></div>
+   <form class="bar" id="browserType"><input autocomplete="off" placeholder="向焦点输入文字，登录请在主机接管">

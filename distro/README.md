@@ -69,7 +69,7 @@ creating a bootable UEFI disk image.
 
 ```powershell
 git submodule update --init --recursive -- 3rdparty/plaagent
-git submodule update --init -- 3rdparty/placode 3rdparty/firefox 3rdparty/plaos 3rdparty/placv 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
+git submodule update --init -- 3rdparty/placode 3rdparty/plafox 3rdparty/plaos 3rdparty/placv 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
 wsl.exe --exec bash /mnt/e/code/planux/distro/build-desktop.sh
 ```
 
@@ -411,9 +411,9 @@ do not run the Plaos compositor or its input method.
 
 The desktop follows the [Planux and Plaos window and menu convention](../docs/desktop-conventions.md).
 
-Codex CLI is included in both the command-line and desktop images. Firefox ESR
+Codex CLI is included in both the command-line and desktop images. Plafox
 and Clash Verge Rev are included in the desktop and UEFI images. The pinned
-versions are Codex CLI 0.177.3, Firefox ESR 153.8.0, and Clash Verge Rev 2.5.10.
+versions are Codex CLI 0.177.3, Plafox 153.8.0, and Clash Verge Rev 2.5.10.
 
 Run `btop` in a terminal on either the command-line or desktop system to
 monitor CPU, memory, disks, network activity, processes and supported
@@ -427,25 +427,25 @@ pinned at `3rdparty/placode`, including Simplified Chinese and file icons.
 The Linux x86-64 build host needs Python 3, a C++ compiler, pkg-config and
 development headers for X11, libxkbfile, libsecret and Kerberos.
 
-Open **Firefox ESR** from the application launcher or run `firefox`. Firefox
+Open **Plafox** from the application launcher or run `plafox`. Plafox
 is the desktop default for web links and HTML files. The private [Plafox repository](https://github.com/guderianXu/plafox)
-is checked out as the [`3rdparty/firefox`](../3rdparty/firefox/) submodule.
+is checked out as the [`3rdparty/plafox`](../3rdparty/plafox/) submodule.
 The desktop build takes a snapshot of
-the local Firefox working tree, including uncommitted edits, and compiles it
-against the selected desktop sysroot. See the [Firefox development guide](docs/firefox-development.md)
+the local Plafox working tree, including uncommitted edits, and compiles it
+against the selected desktop sysroot. See the [Plafox development guide](docs/plafox-development.md)
 for the import baseline and source checks. The
 Linux build host needs GCC/G++, GNU ld and the libclang development
 library from LLVM 20, plus Python 3.12, `cbindgen` 0.29.4 or newer, and Node.js. Set
-`PLANUX_FIREFOX_PYTHON` for a different Python 3.12 location,
-`PLANUX_FIREFOX_LLVM_DIR` if LLVM
-is installed outside `/usr/lib/llvm-20`, and `PLANUX_FIREFOX_TOOLS_PATH` for
+`PLANUX_PLAFOX_PYTHON` for a different Python 3.12 location,
+`PLANUX_PLAFOX_LLVM_DIR` if LLVM
+is installed outside `/usr/lib/llvm-20`, and `PLANUX_PLAFOX_TOOLS_PATH` for
 other locations of Node or cbindgen. Buildroot provides Rust, NASM, target
 libraries and target GCC/G++. Rust bindgen uses libclang to parse headers.
-Firefox ESR requires Clang for WASI, so this GCC build disables the extra
+Plafox requires Clang for WASI, so this GCC build disables the extra
 WebAssembly sandbox for Graphite, Ogg, Hunspell, Expat, WOFF2 and SoundTouch.
 These libraries run as native code with reduced isolation.
 The browser receives updates through Planux
-image builds. Right-click Firefox in the Dock to open a new window.
+image builds. Right-click Plafox in the Dock to open a new window.
 
 In the Sway session, click a running application to focus its most recently
 used window. Right-click its icon to select a specific window, hide the app
@@ -520,7 +520,7 @@ and uploads photos only on send. Sent images become part of Codex history.
 
 **桌面控制** starts enabled when the local `plaos` MCP server and Wayland
 are available. plaagent and `codex-computer` automatically approve
-the Plaos tools for temporary Firefox and Notes workspaces. Command and
+the Plaos tools for temporary Plafox and Notes workspaces. Command and
 file approvals are unchanged. Select **关闭控制** to turn it off in the
 desktop client. The client remembers this choice until you select **启用控制**.
 Switching restarts the connection and closes temporary workspaces.
@@ -595,7 +595,7 @@ updating the installed skill.
 
 From a Wayland desktop terminal, run `codex-computer` to start Codex with
 the [Plaos workspace tools](package/planux-desktop-preview/computer/README.md)
-enabled for that invocation. Try asking it to open a temporary Firefox
+enabled for that invocation. Try asking it to open a temporary Plafox
 workspace and show the list at `about:about`, or to type into a temporary
 note. Click the preview to take
 over, then use **交还 AI** to resume. **暂停** blocks new input and screenshots.

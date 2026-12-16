@@ -87,11 +87,11 @@ Rule classify(const Entry &e, const QString &home, qint64 now) {
         return {"junk","旧归档或安装包","请检查是否需要离线留存",1};
     // Only recognized file shapes in known cache trees, never whole browser profiles.
     static const QRegularExpression thumbs(R"(^\.cache/thumbnails/(normal|large|x-large|xx-large)/[0-9a-f]{32}\.png$)");
-    static const QRegularExpression firefox(R"(^\.cache/mozilla/firefox/[^/]+/cache2/entries/[0-9A-Fa-f]{40}$)");
+    static const QRegularExpression plafox(R"(^\.cache/mozilla/firefox/[^/]+/cache2/entries/[0-9A-Fa-f]{40}$)");
     static const QRegularExpression chrome(R"(^\.cache/(chromium|google-chrome|microsoft-edge)/(Default|Profile [0-9]+)/Cache/Cache_Data/[0-9a-f]{16}_[0-9]$)");
     if (thumbs.match(rel).hasMatch()) return {"cache","图片缩略图","浏览时重新生成",0};
-    if (firefox.match(rel).hasMatch() || chrome.match(rel).hasMatch())
-        return {"cache",rel.contains("firefox")?"Firefox 缓存":rel.contains("microsoft-edge")?"Edge 缓存":"Chromium 缓存","请先关闭浏览器，下次访问重新加载",0};
+    if (plafox.match(rel).hasMatch() || chrome.match(rel).hasMatch())
+        return {"cache",rel.contains("firefox")?"Plafox 缓存":rel.contains("microsoft-edge")?"Edge 缓存":"Chromium 缓存","请先关闭浏览器，下次访问重新加载",0};
     if ((rel.startsWith(".cache/") || rel.startsWith(".local/state/") || p.startsWith("/var/log/")
          || p.startsWith("/tmp/") || p.startsWith("/var/tmp/") || p.startsWith("/var/crash/")) && age>7*86400) {
         if (base.endsWith(".tmp")) return {"junk","过期临时文件","请核实程序已停止使用",1};

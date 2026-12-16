@@ -66,13 +66,13 @@ private slots:
         QCOMPARE(dock->property("dockState").toMap().value("marker").toInt(), 2);
     }
 
-    void firefoxWaylandIdentity() {
+    void plafoxWaylandIdentity() {
         ApplicationModel apps;
-        const QString id = "firefox.desktop";
-        QCOMPARE(apps.nameForDesktopId(id), QStringLiteral("Firefox ESR"));
+        const QString id = "plafox.desktop";
+        QCOMPARE(apps.nameForDesktopId(id), QStringLiteral("Plafox"));
         // Plaos forwards the raw Wayland app ID in all four fields. Sway
         // already normalizes it, so a Sway-only test cannot catch a split.
-        const QString profile = "firefox-default";
+        const QString profile = "plafox-default";
         QVariantMap browser{{"appId", profile}, {"desktopId", profile}, {"wmClass", profile},
                             {"gtkApplicationId", profile}, {"token", "browser"}, {"clientPid", 12345},
                             {"mapped", true}, {"role", "toplevel"}, {"managedToplevel", true}};
@@ -86,8 +86,8 @@ private slots:
             QCOMPARE(apps.nativeWindowsForDesktopId(id).value(0).toMap()["token"], browser["token"]);
             if (!minimized) QCOMPARE(apps.activeDesktopId(), id);
         }
-        const QVariantMap second{{"appId", "firefox"}, {"desktopId", "firefox"},
-                                 {"wmClass", "firefox"}, {"token", "second"}};
+        const QVariantMap second{{"appId", "plafox"}, {"desktopId", "plafox"},
+                                 {"wmClass", "plafox"}, {"token", "second"}};
         apps.updateWindowSnapshot({browser, second}, {}, {}, true, {});
         QCOMPARE(apps.runningApplications().size(), 1);
         QCOMPARE(apps.nativeWindowsForDesktopId(id).size(), 2);
@@ -102,7 +102,7 @@ private slots:
     void lastWindowExit() {
         QFETCH(bool, exitFirst);
         ApplicationModel apps;
-        const QString id = "firefox.desktop";
+        const QString id = "plafox.desktop";
         QProcess client;
         client.start("/bin/cat", QStringList{});
         QVERIFY(client.waitForStarted());
@@ -122,7 +122,7 @@ private slots:
         }
         apps.updateWindowSnapshot({}, {}, {}, true, {});
         if (!exitFirst) {
-            QCOMPARE(apps.stateForTitle("Firefox ESR"), QStringLiteral("running-background"));
+            QCOMPARE(apps.stateForTitle("Plafox"), QStringLiteral("running-background"));
             client.closeWriteChannel();
             QVERIFY(client.waitForFinished());
         }
@@ -140,10 +140,10 @@ private slots:
     void dockClicks() {
         QFETCH(QSize, size);
         WindowModel model;
-        const QString id = "firefox.desktop";
+        const QString id = "plafox.desktop";
         // Use normal discovery so process polling observes the last client exit.
         ApplicationModel apps;
-        QCOMPARE(apps.nameForDesktopId(id), QStringLiteral("Firefox ESR"));
+        QCOMPARE(apps.nameForDesktopId(id), QStringLiteral("Plafox"));
         apps.setWindowModel(&model);
         connect(&model, &WindowModel::snapshotReady, &apps, &ApplicationModel::updateWindowSnapshot);
         model.refresh();
@@ -227,13 +227,13 @@ private slots:
         QCOMPARE(model.windows().size(), 1);
         QTRY_VERIFY(!tile(true));
         QProcess second;
-        second.start("foot", {"-a", "firefox", "-T", "Second", "/bin/sleep", "60"});
+        second.start("foot", {"-a", "plafox", "-T", "Second", "/bin/sleep", "60"});
         QTRY_COMPARE(apps.nativeWindowsForDesktopId(id).size(), 2);
         click(tile(false), Qt::RightButton);
         auto *menu = dock->property("menuItem").value<QObject *>();
         QVERIFY(menu);
         QTRY_VERIFY(menu->property("opened").toBool());
-        QCOMPARE(menu->property("caption").toString(), "Firefox ESR");
+        QCOMPARE(menu->property("caption").toString(), "Plafox");
         const auto alpha = menu->property("tintAlpha").toDouble();
         QVERIFY(alpha > 0 && alpha < 1);
         QCOMPARE(menu->property("opacity").toDouble(), 1.0);
@@ -374,7 +374,7 @@ private slots:
             peer->write(frame(2, R"({"success":true})"));
             QTRY_COMPARE(peer->bytesAvailable(), 14);
             QCOMPARE(peer->readAll(), frame(4, {}));
-            const auto tree = frame(4, R"({"type":"root","nodes":[{"type":"con","id":7,"pid":2147483646,"app_id":"firefox","name":"Same"}]})");
+            const auto tree = frame(4, R"({"type":"root","nodes":[{"type":"con","id":7,"pid":2147483646,"app_id":"plafox","name":"Same"}]})");
             peer->write(tree.left(9));
             peer->flush();
             QTest::qWait(10);
@@ -402,9 +402,9 @@ private slots:
 
     void lifecycle() {
         WindowModel model;
-        const QString firefox = "firefox.desktop";
+        const QString plafox = "plafox.desktop";
         ApplicationModel apps(QVariantList{
-            QVariantMap{{"desktopId", firefox}, {"name", "Firefox ESR"}},
+            QVariantMap{{"desktopId", plafox}, {"name", "Plafox"}},
             QVariantMap{{"desktopId", "clash-verge.desktop"}, {"name", "Clash Verge"}}
         }, {});
         apps.setWindowModel(&model);
@@ -422,20 +422,20 @@ private slots:
             process.start("foot", {"-a", id, "-T", title, "/bin/sleep", "60"});
         };
         QProcess browser, second, other;
-        start(browser, "firefox-default", "A");
+        start(browser, "plafox-default", "A");
         QTRY_VERIFY(window("A")["active"].toBool());
         const auto first = window("A");
         QVERIFY(!first["token"].toString().isEmpty());
-        QVERIFY(apps.isRunningDesktopId(firefox));
-        start(second, "firefox", "B");
+        QVERIFY(apps.isRunningDesktopId(plafox));
+        start(second, "plafox", "B");
         QTRY_VERIFY(window("B")["active"].toBool());
-        QCOMPARE(apps.nativeWindowsForDesktopId(firefox).size(), 2);
+        QCOMPARE(apps.nativeWindowsForDesktopId(plafox).size(), 2);
         QCOMPARE(apps.runningApplications().size(), 1);
         start(other, "io.github.clash-verge-rev.clash-verge-rev", "C");
         QTRY_VERIFY(window("C")["active"].toBool());
         QCOMPARE(apps.activeDesktopId(), "clash-verge.desktop");
         QCOMPARE(apps.runningApplications().size(), 2);
-        QVERIFY(apps.openDockApplication(firefox));
+        QVERIFY(apps.openDockApplication(plafox));
         QTRY_VERIFY(window("B")["active"].toBool());
 
         QVERIFY(model.activateWindowRecord(first));
@@ -448,15 +448,15 @@ private slots:
         QCOMPARE(model.windows().size(), 3);
         QVERIFY(model.minimizeWindowRecord(window("B")));
         QTRY_VERIFY(window("B")["minimized"].toBool());
-        QVERIFY(apps.isRunningDesktopId(firefox));
+        QVERIFY(apps.isRunningDesktopId(plafox));
         QVERIFY(apps.activateNativeWindow(first));
         QTRY_VERIFY(window("A")["active"].toBool());
         QVERIFY(!window("A")["minimized"].toBool());
         QVERIFY(window("B")["minimized"].toBool());
         QCOMPARE(window("A")["token"], first["token"]);
-        QVERIFY(apps.hideDockApplication(firefox));
-        QTRY_VERIFY(apps.dockApplicationHidden(firefox));
-        QVERIFY(apps.restoreDockApplication(firefox));
+        QVERIFY(apps.hideDockApplication(plafox));
+        QTRY_VERIFY(apps.dockApplicationHidden(plafox));
+        QVERIFY(apps.restoreDockApplication(plafox));
         QTRY_VERIFY(window("A")["active"].toBool());
         QVERIFY(window("B")["minimized"].toBool());
 

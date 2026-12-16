@@ -1,19 +1,19 @@
 [Desktop Entry]
 Type=Application
-Name=Firefox ESR
+Name=Plafox
 GenericName=Web Browser
 GenericName[zh_CN]=网页浏览器
-Exec=/usr/bin/firefox %u
-TryExec=/usr/bin/firefox
-Icon=firefox
+Exec=/usr/bin/plafox %u
+TryExec=/usr/bin/plafox
+Icon=plafox
 Terminal=false
 Categories=Network;WebBrowser;
 MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
 StartupNotify=true
-StartupWMClass=firefox-default
+StartupWMClass=plafox-default
 Actions=new-window;
 
 [Desktop Action new-window]
 Name=New Window
 Name[zh_CN]=新建窗口
-Exec=/usr/bin/firefox --new-window about:blank
+Exec=/usr/bin/plafox --new-window about:blank

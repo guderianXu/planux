@@ -34,12 +34,12 @@ if ! desktop_ref=$(git -C "${repo_dir}" rev-parse --verify ":${desktop_submodule
   printf 'Initialize the pinned desktop source: git submodule update --init -- %s\n' "${desktop_submodule}" >&2
   exit 1
 fi
-firefox_submodule=3rdparty/firefox
-firefox_checkout="${repo_dir}/${firefox_submodule}"
-if ! firefox_ref=$(git -C "${repo_dir}" rev-parse --verify ":${firefox_submodule}" 2>/dev/null) ||
-    [[ ! -e ${firefox_checkout}/.git ]] ||
-    ! git -C "${firefox_checkout}" cat-file -e "${firefox_ref}:browser/config/version_display.txt" 2>/dev/null; then
-  printf 'Initialize Plafox: git submodule update --init -- %s\n' "${firefox_submodule}" >&2
+plafox_submodule=3rdparty/plafox
+plafox_checkout="${repo_dir}/${plafox_submodule}"
+if ! plafox_ref=$(git -C "${repo_dir}" rev-parse --verify ":${plafox_submodule}" 2>/dev/null) ||
+    [[ ! -e ${plafox_checkout}/.git ]] ||
+    ! git -C "${plafox_checkout}" cat-file -e "${plafox_ref}:browser/branding/plafox/moz.build" 2>/dev/null; then
+  printf 'Initialize Plafox: git submodule update --init -- %s\n' "${plafox_submodule}" >&2
   exit 1
 fi
 plaagent_submodule=3rdparty/plaagent
@@ -145,7 +145,7 @@ required=(BR2_TOOLCHAIN_USES_GLIBC BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAG
     BR2_PACKAGE_PLANUX_GREETER BR2_PACKAGE_PLANUX_DESKTOP_MENU
     BR2_PACKAGE_DOSFSTOOLS_MKFS_FAT BR2_PACKAGE_E2FSPROGS BR2_PACKAGE_EFIBOOTMGR
     BR2_PACKAGE_UTIL_LINUX_UNSHARE BR2_PACKAGE_UTIL_LINUX_BINARIES BR2_PACKAGE_TZDATA
-    BR2_PACKAGE_PLANUX_PLACODE BR2_PACKAGE_PLANUX_CODEX BR2_PACKAGE_PLANUX_CODEX_DESKTOP BR2_PACKAGE_PLANUX_BTOP BR2_PACKAGE_PLANUX_CLASH_VERGE BR2_PACKAGE_PLANUX_FIREFOX
+    BR2_PACKAGE_PLANUX_PLACODE BR2_PACKAGE_PLANUX_CODEX BR2_PACKAGE_PLANUX_CODEX_DESKTOP BR2_PACKAGE_PLANUX_BTOP BR2_PACKAGE_PLANUX_CLASH_VERGE BR2_PACKAGE_PLANUX_PLAFOX
     BR2_PACKAGE_LIBGTK3_X11 BR2_PACKAGE_WEBKITGTK_WAYLAND
     BR2_PACKAGE_WEBKITGTK_HTTPS BR2_PACKAGE_WEBKITGTK_SANDBOX
     BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_RADEONSI

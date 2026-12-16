@@ -112,24 +112,24 @@ echo 'fn main() {}' > "$codex/codex-rs/cli/src/main.rs"
 echo '/target/' > "$codex/.gitignore"
 git -C "$codex" add .
 git -C "$codex" -c user.name=Test -c user.email=test@example.invalid commit -qm fixture
-firefox="$tmp/3rdparty/firefox"
+plafox="$tmp/3rdparty/plafox"
 seed="$tmp/plafox"
 git -C "$tmp" init -q
-mkdir -p "$seed/browser/config" "$seed/toolkit/content"
+mkdir -p "$seed/browser/config" "$seed/browser/branding/plafox" "$seed/toolkit/content"
 git -C "$seed" init -q
 echo '* -text' > "$seed/.gitattributes"
 printf '153.8.0esr\n' > "$seed/browser/config/version_display.txt"
-touch "$seed/toolkit/content/license.html" "$seed/mach"
+touch "$seed/toolkit/content/license.html" "$seed/browser/branding/plafox/moz.build" "$seed/mach"
 chmod +x "$seed/mach"
 echo '/obj/' > "$seed/.gitignore"
 echo original > "$seed/browser/ui.js"
 git -C "$seed" add .
-git -C "$seed" -c user.name=Test -c user.email=test@example.invalid commit -qm firefox
-if bash "$source_dir/package/planux-firefox/snapshot.sh" "$firefox" "$tmp/missing.tar" 2>"$tmp/error"; then exit 1; fi
-grep -Fq 'git submodule update --init -- 3rdparty/firefox' "$tmp/error"
-git -C "$tmp" -c protocol.file.allow=always submodule add -q "$seed" 3rdparty/firefox
+git -C "$seed" -c user.name=Test -c user.email=test@example.invalid commit -qm plafox
+if bash "$source_dir/package/planux-plafox/snapshot.sh" "$plafox" "$tmp/missing.tar" 2>"$tmp/error"; then exit 1; fi
+grep -Fq 'git submodule update --init -- 3rdparty/plafox' "$tmp/error"
+git -C "$tmp" -c protocol.file.allow=always submodule add -q "$seed" 3rdparty/plafox
 git -C "$tmp" -c user.name=Test -c user.email=test@example.invalid commit -qm 'Pin Plafox'
-git -C "$firefox" config core.autocrlf true
+git -C "$plafox" config core.autocrlf true
 refresh_desktop
 check_clean() {
     : > "$tmp/clean"
@@ -137,26 +137,26 @@ check_clean() {
     diff -u <(printf '%s\n' "$@" | sed '/^$/d' | sort) <(sort "$tmp/clean")
 }
 check_clean
-echo staged > "$firefox/browser/ui.js"
-git -C "$firefox" add browser/ui.js
-echo edited > "$firefox/browser/ui.js"
-echo added > "$firefox/browser/new file.js"
-check_clean planux-firefox-dirclean
-[[ $(tar -xOf "$PLANUX_FIREFOX_SNAPSHOT" browser/ui.js) == edited ]]
-[[ $(tar -xOf "$PLANUX_FIREFOX_SNAPSHOT" 'browser/new file.js') == added ]]
-mkdir "$firefox/obj"
-touch "$firefox/obj/ignored" "$tmp/unrelated"
+echo staged > "$plafox/browser/ui.js"
+git -C "$plafox" add browser/ui.js
+echo edited > "$plafox/browser/ui.js"
+echo added > "$plafox/browser/new file.js"
+check_clean planux-plafox-dirclean
+[[ $(tar -xOf "$PLANUX_PLAFOX_SNAPSHOT" browser/ui.js) == edited ]]
+[[ $(tar -xOf "$PLANUX_PLAFOX_SNAPSHOT" 'browser/new file.js') == added ]]
+mkdir "$plafox/obj"
+touch "$plafox/obj/ignored" "$tmp/unrelated"
 git -C "$tmp" add unrelated
 check_clean
-rm "$firefox/browser/ui.js"
-check_clean planux-firefox-dirclean
+rm "$plafox/browser/ui.js"
+check_clean planux-plafox-dirclean
 mkdir "$tmp/exported"
-tar -xf "$PLANUX_FIREFOX_SNAPSHOT" -C "$tmp/exported"
+tar -xf "$PLANUX_PLAFOX_SNAPSHOT" -C "$tmp/exported"
 [[ -x $tmp/exported/mach && ! -e $tmp/exported/browser/ui.js && ! -e $tmp/exported/obj && ! -e $tmp/exported/unrelated ]]
-cmp "$firefox/browser/config/version_display.txt" "$tmp/exported/browser/config/version_display.txt"
+cmp "$plafox/browser/config/version_display.txt" "$tmp/exported/browser/config/version_display.txt"
 [[ $(git -C "$tmp" diff --cached --name-only) == unrelated ]]
-[[ $(git -C "$firefox" show :browser/ui.js) == staged ]]
-[[ $(git -C "$firefox" diff --cached --name-only) == browser/ui.js ]]
+[[ $(git -C "$plafox" show :browser/ui.js) == staged ]]
+[[ $(git -C "$plafox" diff --cached --name-only) == browser/ui.js ]]
 check_clean
 echo changed >> "$source_dir/tools/desktop-development.mk"
 check_clean cmake-dirclean qt6base-dirclean qt6declarative-dirclean qt6shadertools-dirclean qt6svg-dirclean qt6wayland-dirclean
@@ -197,7 +197,7 @@ check_clean planux-placode-dirclean
 echo changed >> "$source_dir/package/planux-placode/placode.desktop"
 check_clean planux-placode-dirclean
 echo changed >> "$source_dir/window-style/generate.py"
-check_clean planux-clash-verge-dirclean planux-desktop-preview-dirclean planux-firefox-dirclean planux-greeter-dirclean qt6wayland-dirclean host-qt6wayland-dirclean
+check_clean planux-clash-verge-dirclean planux-desktop-preview-dirclean planux-plafox-dirclean planux-greeter-dirclean qt6wayland-dirclean host-qt6wayland-dirclean
 echo changed >> "$source_dir/patches-desktop/qt6wayland/test.patch"
 check_clean qt6wayland-dirclean host-qt6wayland-dirclean
 echo changed >> "$source_dir/src/init.c"

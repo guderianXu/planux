@@ -27,7 +27,7 @@ Workspace::Workspace()
     setAcceptHoverEvents(true);
     setAntialiasing(true);
     const auto args = QCoreApplication::arguments();
-    app = args.at(1);
+    app = args.at(1) == "firefox" ? QStringLiteral("plafox") : args.at(1);
     const int fd = args.at(2).toInt();
     if (fd < 3 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || !channel.setSocketDescriptor(fd))
         qFatal("Missing private control socket");
@@ -106,7 +106,7 @@ void Workspace::approve()
         }
     });
     server->create();
-    // Firefox and GTK both bind wl_keyboard for the same client. Match the
+    // Plafox and GTK both bind wl_keyboard for the same client. Match the
     // main compositor's routing so both receive focus and modifier state.
     keyboard = std::make_unique<ClientKeyboard>(server->display());
 
@@ -129,7 +129,7 @@ void Workspace::approve()
     guest.setChildProcessModifier([parent = getpid()]{
         if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(1);
     });
-    if (app == "firefox") {
+    if (app == "plafox") {
         connectBrowser();
         if (mode=="failed") return;
         const QString policy=profileMode();
@@ -147,18 +147,13 @@ void Workspace::approve()
         env.insert("PLANUX_CODEX_BROWSER","1");
         env.insert("HOME", home);
         guest.setProcessEnvironment(env);
-        QFile prefs(":/computer/firefox-prefs.js");
+        QFile prefs(":/computer/plafox-prefs.js");
         QSaveFile out(profile+"/user.js");
         if (!QDir().mkpath(profile) || QFileInfo(profile).isSymLink() ||
             !prefs.open(QIODevice::ReadOnly) || !out.open(QIODevice::WriteOnly) ||
             out.write(prefs.readAll())!=prefs.size() || !out.commit())
             return fail(tr("无法创建浏览器临时配置"));
-        const QString codex="/usr/lib/planux-codex-firefox/firefox";
-        if (QFileInfo(codex).isExecutable()) {
-            env.insert("LD_LIBRARY_PATH","/usr/lib/planux-codex-firefox");
-            guest.setProcessEnvironment(env);
-        }
-        guest.start(QFileInfo(codex).isExecutable() ? codex : QString("/usr/bin/firefox"), {"-no-remote", "-profile", profile, "about:blank"});
+        guest.start(QStringLiteral("/usr/bin/plafox"), {"-no-remote", "-profile", profile, "about:blank"});
     } else {
         guest.start(QCoreApplication::applicationFilePath(), {"--notes"});
     }
@@ -423,8 +418,8 @@ void Workspace::connectBrowser()
 
 void Workspace::sendBrowser(QJsonObject r)
 {
-    if (!extension) return reply({{"error","Firefox bridge starting"}});
-    if (waiting) return reply({{"error","Firefox busy"}});
+    if (!extension) return reply({{"error","Plafox bridge starting"}});
+    if (waiting) return reply({{"error","Plafox busy"}});
     waiting=true;
     controlEpoch=generation;
     r["seq"]=++requestNumber;
@@ -432,7 +427,7 @@ void Workspace::sendBrowser(QJsonObject r)
     QTimer::singleShot(5600,this,[this,n=requestNumber] {
         if (!waiting || n!=requestNumber) return;
         waiting=false;
-        reply({{"error","Firefox response timed out"}});
+        reply({{"error","Plafox response timed out"}});
     });
 }
 

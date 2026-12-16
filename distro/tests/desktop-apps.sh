@@ -79,8 +79,8 @@ print("Plaos Computer Use skill OK")
 PY
 expect_output 'ripgrep' /usr/lib/planux-codex/codex-path/rg --version
 expect_output '1.4.8' btop --version
-expect_output 'Mozilla Firefox 153.8.0esr' firefox --version
-expect_output ': firefox.desktop' gio mime x-scheme-handler/https
+expect_output 'Planux Plafox 153.8.0esr' plafox --version
+expect_output ': plafox.desktop' gio mime x-scheme-handler/https
 expect_output 'Mihomo' verge-mihomo -v
 test -x /usr/bin/clash-verge
 test -r /usr/share/applications/clash-verge.desktop

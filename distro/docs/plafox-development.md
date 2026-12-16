@@ -1,0 +1,67 @@
+# 在 Planux 中开发 Plafox
+
+应用名为 Plafox，桌面文件为 `plafox.desktop`，公开命令为 `/usr/bin/plafox`。
+旧的 `firefox` 命令链接到同一启动脚本。品牌文案与字标位于
+[`browser/branding/plafox`](../../3rdparty/plafox/browser/branding/plafox/)。
+浏览器继续使用原有的 Mozilla 配置和缓存目录，按旧的安装路径识别默认配置。
+站点兼容标识、扩展 ID 和上游发布标签保持不变。
+
+完整源码和浏览器定制由私有仓库 [Plafox](https://github.com/guderianXu/plafox) 维护。
+Planux 通过 [`3rdparty/plafox`](../../3rdparty/plafox/) 子模块固定版本。
+首次检出需要两个仓库的读取权限，在 Planux 根目录执行以下命令。
+
+```bash
+git submodule update --init -- 3rdparty/plafox
+git submodule status -- 3rdparty/plafox
+```
+
+直接在子模块中建立开发分支并修改代码。先提交和推送 Plafox，再在 Planux 中
+用 `git add 3rdparty/plafox` 记录新指针。旧工作区切换到子模块前，先保存
+原目录中的本地修改。清理 Buildroot 缓存不会删除子模块源码。
+
+| 开发内容 | 位置 |
+| --- | --- |
+| 窗口按钮和全屏命令 | `3rdparty/plafox/browser/base/content/titlebar-items.inc.xhtml` |
+| 标签栏与窗口样式 | `3rdparty/plafox/browser/themes/linux/browser.css` |
+| 窗口按钮的英文提示和无障碍标签 | `3rdparty/plafox/browser/locales/en-US/browser/browser.ftl` |
+| 渲染、DOM、JavaScript 引擎 | `3rdparty/plafox/layout/`、`dom/`、`js/src/` |
+| Cargo 构建工具的宿主链接逻辑 | `3rdparty/plafox/build/cargo-linker` |
+| GCC 与 Rust bindgen 适配 | `3rdparty/plafox/build/moz.configure/bindgen.configure`、`config/makefiles/rust.mk`、`third_party/rust/bindgen/` |
+| Planux Codex Browser 内置扩展 | `3rdparty/plafox/browser/extensions/planux/`、`browser/base/content/browser-init.js` |
+| 编译选项、启动器和默认偏好 | `distro/package/planux-plafox/` |
+
+## 构建如何读取修改
+
+桌面构建复制 Plafox 的 Git 索引，在临时副本中导出当前工作树，包含已暂存和未暂存的编辑、
+文件删除以及未被忽略的新文件。Git 中的可执行权限会保留。源码树 ID、
+打包规则或共享窗口样式变化时，构建脚本会让 Plafox 的旧构建缓存失效。
+共享样式只追加到 Buildroot 工作副本。当前版本使用 GCC 和 GNU ld，
+工具链选项和构建检查见 `distro/package/planux-plafox/`。
+
+在 WSL 的 Planux 根目录可以单独检查导出的源码和缓存逻辑。首次导出需要
+数 GiB 临时空间，以下命令不会构建系统镜像。
+
+```bash
+tmp=$(mktemp -d)
+bash distro/package/planux-plafox/snapshot.sh 3rdparty/plafox "$tmp/plafox.tar"
+tar -xOf "$tmp/plafox.tar" browser/config/version_display.txt
+bash distro/tests/desktop-policy.sh
+bash distro/tests/plafox.sh
+bash distro/tests/dock-windows.sh --plafox
+```
+
+可将已生成浏览器资源的 `obj` 目录传给 `distro/tests/plafox.sh`，同时检查
+构建产物中的程序名、窗口标识、网页兼容标识和字标。Dock 单项测试使用模拟启动器，
+实际浏览器窗口和旧用户配置仍需在桌面会话里验证。
+
+## 导入基线
+
+Plafox 的 `firefox-153.8.0esr` 标签对应 Mozilla 的 [Firefox 153.8.0 ESR 源码发行包](https://ftp.mozilla.org/pub/firefox/releases/153.8.0esr/source/firefox-153.8.0esr.source.tar.xz)。
+浅克隆可先运行 `git -C 3rdparty/plafox fetch origin tag firefox-153.8.0esr`，
+再用 `git -C 3rdparty/plafox diff --stat firefox-153.8.0esr HEAD` 查看本地版本的改动。
+导入前已按项目原有的 SHA-512 记录校验。上表中的窗口控件、样式、语言资源
+和 Cargo 链接逻辑已合入源文件，升级时应保留这些修改。原始源码包的校验值为
+
+```text
+b6991b55e4a0bff7320ac5f3db1330ce63e274a9f77c6e7e623713ec05aca8d7433a9acdf3f6e12aa1b2878cd2d2b81e6fe78100a68a5384a2f327e8de5a02ce
+```

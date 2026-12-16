@@ -16,7 +16,7 @@ constexpr quint32 MaxPayload = 16 * 1024 * 1024;
 QString desktopId(QString appId) {
     // Match the .desktop entries installed by Planux, including the alternate
     // Wayland IDs used by the browser profile and the Tauri application.
-    if (appId == "firefox-default" || appId == "firefox-esr") appId = "firefox";
+    if (appId == "plafox-default" || appId == "plafox-esr") appId = "plafox";
     if (appId == "io.github.clash-verge-rev.clash-verge-rev" || appId == "clash-verge-rev")
         appId = "clash-verge";
     if (!appId.isEmpty() && !appId.endsWith(".desktop")) appId += ".desktop";

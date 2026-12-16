@@ -9,7 +9,7 @@ from pathlib import Path
 RUN = "/usr/libexec/planux-app-run"
 APPS = {
     "clash-verge": ("tauri", "/usr/bin/clash-verge"),
-    "firefox": ("firefox", "/usr/lib/firefox/firefox"),
+    "plafox": ("plafox", "/usr/lib/plafox/plafox"),
     "placode": ("placode", "/usr/lib/placode/placode"),
     "plaagent": ("qt", "/usr/libexec/plaagent"),
 }
@@ -39,8 +39,8 @@ def inspect(app):
         return rc or 1
     # Only examine fixed package binaries, never a user-supplied executable.
     env = os.environ.copy()
-    if app == "firefox":
-        env["LD_LIBRARY_PATH"] = "/usr/lib/firefox" + (
+    if app == "plafox":
+        env["LD_LIBRARY_PATH"] = "/usr/lib/plafox" + (
             ":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
     try:
         result = subprocess.run(["/lib64/ld-linux-x86-64.so.2", "--list", path],

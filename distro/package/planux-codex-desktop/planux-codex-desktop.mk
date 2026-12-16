@@ -31,4 +31,10 @@ define PLANUX_CODEX_DESKTOP_APP_MENU
 endef
 PLANUX_CODEX_DESKTOP_POST_RSYNC_HOOKS += PLANUX_CODEX_DESKTOP_APP_MENU
 
+# Only the Planux build uses the system Plafox workspace.
+define PLANUX_CODEX_DESKTOP_PLAFOX
+	patch -d "$(@D)" -p1 --forward --fuzz=0 < $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex-desktop/plafox.patch
+endef
+PLANUX_CODEX_DESKTOP_POST_RSYNC_HOOKS += PLANUX_CODEX_DESKTOP_PLAFOX
+
 $(eval $(cmake-package))

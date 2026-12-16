@@ -4,13 +4,14 @@ set -euo pipefail
 exec </dev/null
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 archive=$(realpath -m "$2")
-if [[ ! -e $1/.git || ! -f $1/mach || ! -f $1/browser/config/version_display.txt || ! -f $1/toolkit/content/license.html ]]; then
-    echo 'Initialize Plafox: git submodule update --init -- 3rdparty/firefox' >&2
+if [[ ! -e $1/.git || ! -f $1/mach || ! -f $1/browser/branding/plafox/moz.build ||
+      ! -f $1/browser/config/version_display.txt || ! -f $1/toolkit/content/license.html ]]; then
+    echo 'Initialize Plafox: git submodule update --init -- 3rdparty/plafox' >&2
     exit 1
 fi
 cd "$1"
 [[ -z $(git rev-parse --show-prefix) ]] || { echo 'Expected a Plafox repository root.' >&2; exit 1; }
-scratch=$(mktemp -d "$(git rev-parse --absolute-git-dir)/planux-firefox.XXXXXXXX")
+scratch=$(mktemp -d "$(git rev-parse --absolute-git-dir)/planux-plafox.XXXXXXXX")
 trap 'rm -rf -- "$scratch"; rm -f -- "$archive.tmp.$$"' EXIT
 # Git uses the index timestamp to recheck same-size edits made during staging.
 cp --preserve=timestamps "$(git rev-parse --git-path index)" "$scratch/index"
@@ -26,7 +27,7 @@ if [[ $PWD == /mnt/[a-z]/* && -x $windows_git && -n ${WSL_INTEROP:-} ]]; then
     export WSLENV="GIT_INDEX_FILE/p:GIT_OBJECT_DIRECTORY/p:GIT_ALTERNATE_OBJECT_DIRECTORIES/p${WSLENV:+:$WSLENV}"
 fi
 if [[ -n $("$git_cmd" ls-files --unmerged) ]]; then
-    echo 'Resolve merge conflicts in 3rdparty/firefox before building.' >&2
+    echo 'Resolve merge conflicts in 3rdparty/plafox before building.' >&2
     exit 1
 fi
 "$git_cmd" -c core.longpaths=true add -A -- .

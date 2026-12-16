@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Firefox native messaging transport restricted to this guest's private runtime."""
+"""Plafox native messaging transport restricted to this guest's private runtime."""
 import json
 import os
 import socket

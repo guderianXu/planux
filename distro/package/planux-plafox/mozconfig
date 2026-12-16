@@ -1,21 +1,23 @@
-# Firefox ESR desktop build using the selected Planux sysroot.
+# Plafox desktop build using the selected Planux sysroot.
 mk_add_options MOZ_OBJDIR="$MOZ_OBJDIR"
-export CC="$PLANUX_FIREFOX_CC"
-export CXX="$PLANUX_FIREFOX_CXX"
+export CC="$PLANUX_PLAFOX_CC"
+export CXX="$PLANUX_PLAFOX_CXX"
 export HOST_CC=gcc
 export HOST_CXX=g++
 
 ac_add_options --enable-application=browser
 ac_add_options --enable-default-toolkit=cairo-gtk3-wayland
 ac_add_options --host=x86_64-pc-linux-gnu
-ac_add_options --target="$PLANUX_FIREFOX_RUST_TARGET"
+ac_add_options --target="$PLANUX_PLAFOX_RUST_TARGET"
 ac_add_options --prefix=/usr
 ac_add_options --enable-linker=bfd
-ac_add_options --with-bindgen-gcc-resource-dir="${PLANUX_FIREFOX_GCC_RESOURCE_DIR:-$PLANUX_FIREFOX_LLVM_DIR/lib/clang/20}"
-ac_add_options --with-libclang-path="$PLANUX_FIREFOX_LLVM_DIR/lib"
+ac_add_options --with-bindgen-gcc-resource-dir="${PLANUX_PLAFOX_GCC_RESOURCE_DIR:-$PLANUX_PLAFOX_LLVM_DIR/lib/clang/20}"
+ac_add_options --with-libclang-path="$PLANUX_PLAFOX_LLVM_DIR/lib"
 # This ESR only supports Clang for WASI. Use native libraries with GCC.
 ac_add_options --without-wasm-sandboxed-libraries
-ac_add_options --enable-official-branding
+ac_add_options --with-branding=browser/branding/plafox
+ac_add_options --with-app-basename=Plafox
+export MOZ_APP_REMOTINGNAME=plafox-default
 ac_add_options --enable-release
 ac_add_options --enable-optimize
 ac_add_options --enable-audio-backends=alsa

@@ -32,11 +32,11 @@ refresh_base() {
 }
 
 refresh_desktop() {
-  local style qt packages package recipe features development symbol firefox_tree
+  local style qt packages package recipe features development symbol plafox_tree
   refresh_base
-  export PLANUX_FIREFOX_SNAPSHOT="$output_dir/planux-firefox-source.tar"
-  firefox_tree=$(bash "$source_dir/package/planux-firefox/snapshot.sh" \
-    "$source_dir/../3rdparty/firefox" "$PLANUX_FIREFOX_SNAPSHOT") || return 1
+  export PLANUX_PLAFOX_SNAPSHOT="$output_dir/planux-plafox-source.tar"
+  plafox_tree=$(bash "$source_dir/package/planux-plafox/snapshot.sh" \
+    "$source_dir/../3rdparty/plafox" "$PLANUX_PLAFOX_SNAPSHOT") || return 1
   refresh_package tzdata "$(grep '^BR2_TARGET_\(LOCALTIME\|TZ_\)' "$output_dir/.config")"
   style=$(input_digest "$source_dir/window-style")
   qt=$(grep -E '^BR2_PACKAGE_QT6(BASE|WAYLAND)' "$output_dir/.config")
@@ -49,7 +49,7 @@ refresh_desktop() {
   for package in qt6declarative qt6shadertools qt6svg; do
     refresh_package "$package" "$development" "$qt"
   done
-  packages=(planux-clash-verge planux-desktop-preview planux-portal planux-codex-desktop planux-placode planux-firefox planux-librime planux-rime-data
+  packages=(planux-clash-verge planux-desktop-preview planux-portal planux-codex-desktop planux-placode planux-plafox planux-librime planux-rime-data
             planux-session planux-greeter planux-desktop-menu planux-cjk-font planux-inter planux-player
             planux-nvidia planux-cuda planux-ninja python-nvidia-ml-py python-nvitop)
   if grep -qx 'BR2_PACKAGE_PLANUX_SWAY=y' "$output_dir/.config"; then
@@ -77,7 +77,7 @@ refresh_desktop() {
       planux-player) refresh_package "$package" "$recipe" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-greeter) refresh_package "$package" "$recipe" "$style" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-Intro.svg")" ;;
-      planux-firefox) refresh_package "$package" "$recipe" "$style" "$firefox_tree" ;;
+      planux-plafox) refresh_package "$package" "$recipe" "$style" "$plafox_tree" ;;
       planux-placode) refresh_package "$package" "$recipe" "$placode_ref" ;;
       *) refresh_package "$package" "$recipe" ;;
     esac

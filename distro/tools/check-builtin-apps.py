@@ -117,11 +117,11 @@ def main():
             "/usr/share/rime-data/pinyin_simp.schema.yaml": False,
             "/usr/share/rime-data/pinyin_simp.dict.yaml": False,
             "/usr/bin/clash-verge": True,
-            "/usr/bin/firefox": True,
-            "/usr/lib/firefox/firefox": True,
-            "/usr/lib/firefox/libxul.so": False,
-            "/usr/lib/firefox/browser/omni.ja": False,
-            "/usr/share/applications/firefox.desktop": False,
+            "/usr/bin/plafox": True,
+            "/usr/lib/plafox/plafox": True,
+            "/usr/lib/plafox/libxul.so": False,
+            "/usr/lib/plafox/browser/omni.ja": False,
+            "/usr/share/applications/plafox.desktop": False,
             "/etc/xdg/mimeapps.list": False,
             "/usr/bin/verge-mihomo": True,
             "/usr/bin/verge-mihomo-alpha": True,
@@ -227,7 +227,7 @@ def main():
         if not args.codex_only:
             elf_paths.extend(["/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/libexec/planux-codex"])
             elf_paths.extend(["/opt/planux-gcc/bin/gcc", "/opt/planux-gcc/bin/g++"])
-            elf_paths.extend(["/usr/lib/placode/placode", "/usr/lib/firefox/firefox", "/usr/bin/clash-verge", "/usr/bin/jq"])
+            elf_paths.extend(["/usr/lib/placode/placode", "/usr/lib/plafox/plafox", "/usr/bin/clash-verge", "/usr/bin/jq"])
         for path in elf_paths:
             binary = Path(directory) / Path(path).name
             subprocess.run(
@@ -243,7 +243,7 @@ def main():
         raise SystemExit("Built-in applications check failed:\n" + "\n".join(failures))
     applications = ["Codex CLI", "btop"]
     if not args.codex_only:
-        applications.extend(["Placode", "Planux Codex", "Firefox ESR", "Clash Verge", "Mihomo", "nvitop"])
+        applications.extend(["Placode", "Planux Codex", "Plafox", "Clash Verge", "Mihomo", "nvitop"])
     print("Built-in applications present: " + ", ".join(applications))
 
 

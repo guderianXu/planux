@@ -10,9 +10,9 @@ for script in planux-app-run planux-app-watch planux-runtime; do
     sed -e "s|/usr/share/planux/runtime|$tmp/runtime|g" -e "s@/usr/libexec/@$tmp/@g" -e "s@/usr/lib/plaos-wsl/gpu@$tmp/gpu@g" \
         "$src/package/planux-desktop-preview/qt-render/$script" > "$script"
 done
-for wrapper in clash-verge/planux-clash-verge placode/placode firefox/firefox; do
+for wrapper in clash-verge/planux-clash-verge placode/placode plafox/plafox; do
     sed -e "s|/usr/share/planux/runtime|$tmp/runtime|g" -e "s@/usr/libexec/@$tmp/@g" -e "s@/usr/bin/clash-verge@$tmp/app@g" \
-        -e "s@/usr/lib/placode/placode@$tmp/app@g" -e "s@/usr/lib/firefox/firefox@$tmp/app@g" \
+        -e "s@/usr/lib/placode/placode@$tmp/app@g" -e "s@/usr/lib/plafox/plafox@$tmp/app@g" \
         "$src/package/planux-$wrapper" > "${wrapper##*/}"
 done
 mkdir gpu
@@ -40,7 +40,7 @@ if mode == "late":
     os.kill(os.getpid(), signal.SIGABRT)
 time.sleep(1.1)
 APP
-chmod +x planux-* placode firefox app client
+chmod +x planux-* placode plafox app client
 base=(env -i PLANUX_DESKTOP=plaos PATH=/usr/bin:/bin DISPLAY=:1 WAYLAND_DISPLAY=wayland-test)
 run=("$tmp/planux-app-run")
 wsl=(PLANUX_DESKTOP=plaos-wsl LD_LIBRARY_PATH=/usr/lib/plaos-wsl:/opt/lib)
@@ -50,8 +50,8 @@ actual=$("${base[@]}" "${wsl[@]}" PLANUX_APP_DISPLAY=wayland ./planux-clash-verg
 [[ $actual == "$tmp/gpu:/usr/lib/wsl/lib:/opt/lib|wayland||
 1|||$tmp/gpu/50_mesa.json
 $want" ]]
-actual=$("${base[@]}" PLANUX_APP_DISPLAY=xwayland ./firefox "${args[@]}")
-[[ $actual == "/usr/lib/firefox|x11||0
+actual=$("${base[@]}" PLANUX_APP_DISPLAY=xwayland ./plafox "${args[@]}")
+[[ $actual == "/usr/lib/plafox|x11||0
 |||
 $want" ]]
 actual=$("${base[@]}" PLANUX_APP_DISPLAY=xwayland PLANUX_APP_RENDERER=software ./placode "${args[@]}")

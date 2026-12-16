@@ -14,7 +14,7 @@ Window {
     title: "Plaos · " + appName + " · " + workspaceNumber
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
     color: "transparent"
-    readonly property string appName: guest.application === "firefox" ? "Firefox" : "便笺"
+    readonly property string appName: guest.application === "plafox" ? "Plafox" : "便笺"
     readonly property bool pending: guest.state === "pending"
     readonly property bool running: guest.state === "running"
     readonly property bool manual: guest.state === "manual"
@@ -128,7 +128,7 @@ Window {
                     wrapMode: Text.Wrap
                     color: "#596478"
                     text: root.failed ? guest.problem : root.pending && guest.shared
-                        ? "允许本次会话的桌面端、已授权网页和 AI 共同查看并操作 Firefox？\n"+
+                        ? "允许本次会话的桌面端、已授权网页和 AI 共同查看并操作 Plafox？\n"+
                           (guest.profileMode==="temporary" ? "临时配置，关闭后清除。" : (guest.profileMode==="personal" ? "个人配置" : "项目配置")+"会保留登录和下载。")+
                           " 页面内容可发送给模型。登录时请先接管。"
                         : root.pending

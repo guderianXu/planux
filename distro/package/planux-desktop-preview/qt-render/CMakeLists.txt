@@ -12,4 +12,4 @@ install(TARGETS planux-qt-probe-vulkan planux-qt-probe-egl RUNTIME DESTINATION l
 install(PROGRAMS planux-qt-run planux-app-run planux-app-watch DESTINATION libexec)
 install(PROGRAMS planux-runtime DESTINATION bin)
 install(FILES qt.conf gtk.conf webkitgtk.conf electron.conf DESTINATION share/planux/runtime/defaults)
-install(FILES clash-verge.conf firefox.conf placode.conf plaagent.conf DESTINATION share/planux/runtime/applications)
+install(FILES clash-verge.conf plafox.conf placode.conf plaagent.conf DESTINATION share/planux/runtime/applications)

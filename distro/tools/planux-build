@@ -8,10 +8,10 @@ cache=${PLANUX_CACHE_DIR:-$HOME/.cache/planux-dist}
 version=2026.08.1
 br="$cache/buildroot-$version"
 archive="$cache/downloads/buildroot-$version.tar.xz"
-export PLANUX_FIREFOX_LLVM_DIR=/usr
-export PLANUX_FIREFOX_GCC_RESOURCE_DIR=/usr/local/cuda/host/lib/clang/22
-export PLANUX_FIREFOX_PYTHON=/usr/bin/python3.12
-export PLANUX_FIREFOX_TOOLS_PATH=/usr/local/bin:/usr/bin:/bin
+export PLANUX_PLAFOX_LLVM_DIR=/usr
+export PLANUX_PLAFOX_GCC_RESOURCE_DIR=/usr/local/cuda/host/lib/clang/22
+export PLANUX_PLAFOX_PYTHON=/usr/bin/python3.12
+export PLANUX_PLAFOX_TOOLS_PATH=/usr/local/bin:/usr/bin:/bin
 case ${1:-check} in
  desktop|uefi) target=$1;shift;exec bash "distro/build-$target.sh" "$@" ;;
  check) ;;
@@ -24,9 +24,9 @@ done
 for py in python3 python3.12; do
  "$py" -c 'import bz2, lzma, sqlite3, ssl, ctypes, xml.etree.ElementTree; ctypes.CDLL("libclang.so")'
 done
-test -f "$PLANUX_FIREFOX_GCC_RESOURCE_DIR/include/stddef.h"
+test -f "$PLANUX_PLAFOX_GCC_RESOURCE_DIR/include/stddef.h"
 git rev-parse --short HEAD
-for project in plaos plaagent placode placv firefox clash-verge-rev open-gpu-kernel-modules; do
+for project in plaos plaagent placode placv plafox clash-verge-rev open-gpu-kernel-modules; do
  git -C "3rdparty/$project" cat-file -e "$(git rev-parse ":3rdparty/$project")^{commit}"
 done
 agent_ref=$(git rev-parse :3rdparty/plaagent)

@@ -8,7 +8,7 @@ working directory, PID and exit status. It does not modify the desktop session.
   The wrapper delegates to /usr/libexec/planux-app-run qt.
 - For other applications use /usr/libexec/planux-app-run TOOLKIT /absolute/program
   followed by the original arguments. Supported profiles are gtk, webkitgtk,
-  tauri, electron, firefox and placode. The last two handle private libraries
+  tauri, electron, plafox and placode. The last two handle private libraries
   and editor CLI arguments respectively.
 - The Clash Verge desktop entry uses the tauri wrapper. Starting the upstream
   /usr/bin/clash-verge ELF directly bypasses the wrapper.
@@ -30,7 +30,7 @@ Use PLANUX_QT_TRACE=1 for the selected Qt backend and probe details.
 Other profiles use toolkit defaults in auto mode. Software mode requests Mesa
 software rendering, disables Electron GPU acceleration and disables WebKitGTK
 compositing in the relevant profiles. OpenGL configures the WSLg Mesa environment
-when available and requests ANGLE GL in Electron. GTK 3, WebKitGTK and Firefox
+when available and requests ANGLE GL in Electron. GTK 3, WebKitGTK and Plafox
 control their own compositor. A driver setting cannot guarantee their backend.
 Explicit Vulkan requests outside Qt Wayland return 69. Invalid options return 64.
 On WSLg the non-Qt profiles remove the shell's private Qt directory and share
@@ -60,7 +60,7 @@ These use fixtures. Verify actual devices and rendered windows separately.
 
 The desktop installs profiles under /usr/share/planux/runtime. The runner
 reads defaults/FAMILY.conf then applications/BASENAME.conf, then applies
-per-invocation settings. The family is qt, gtk (including Firefox), electron
+per-invocation settings. The family is qt, gtk (including Plafox), electron
 (including Placode) or webkitgtk (including Tauri). BASENAME comes from the
 real executable, for example clash-verge or plaagent. Use one exact key=value
 pair per line. Empty lines and lines starting with # are ignored. Unknown
@@ -84,7 +84,7 @@ and retries require explicit watcher arguments and a cooperating program.
 Doctor checks local display sockets, probes hardware on Wayland and checks
 the four bundled apps. A missing app, bad profile, unresolved ELF dependency
 or no reachable display returns nonzero. Software fallback is a warning.
-Inspect accepts clash-verge, firefox, placode or plaagent. It reports requested
+Inspect accepts clash-verge, plafox, placode or plaagent. It reports requested
 settings and checks startup dependencies with the system loader. This cannot
 detect optional plugins loaded later or prove a window appeared.
 GPU runs both probes and succeeds if at least one passes. The WSLg session

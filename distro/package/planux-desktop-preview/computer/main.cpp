@@ -77,7 +77,8 @@ int main(int argc, char **argv)
     if (argc < 2) return 2;
     const bool notes = QByteArray(argv[1]) == "--notes";
     const bool autoApprove = argc == 5 && QByteArray(argv[4]) == "--auto-approve";
-    if (!notes && ((argc != 4 && !autoApprove) || (QByteArray(argv[1]) != "firefox"
+    if (!notes && ((argc != 4 && !autoApprove) || (QByteArray(argv[1]) != "plafox"
+                              && QByteArray(argv[1]) != "firefox"
                               && QByteArray(argv[1]) != "notes"))) return 2;
     const auto parent = getppid();
     if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() != parent) return 1;

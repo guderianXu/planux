@@ -32,7 +32,7 @@
 
 ## 一次完整操作
 
-在访达右键项目文件夹，选择「使用 PlaAgent 打开」。PlaAgent 激活项目并恢复该项目的新对话草稿。接着在 Placode 选中一个函数，选择「发送给 PlaAgent 分析…」，在目标会话中补一句问题，再按发送。需要验证页面时，AI 在独立工作区打开临时 Firefox。用户可以继续编辑代码。
+在访达右键项目文件夹，选择「使用 PlaAgent 打开」。PlaAgent 激活项目并恢复该项目的新对话草稿。接着在 Placode 选中一个函数，选择「发送给 PlaAgent 分析…」，在目标会话中补一句问题，再按发送。需要验证页面时，AI 在独立工作区打开临时 Plafox。用户可以继续编辑代码。
 
 如果此时另一个项目正在等待审批，Dock 角标显示 **2**，旁边有一个 **!**。点顶栏状态按钮看到下图。点击「查看请求」进入对应会话，核对操作范围后再批准。任务完成后，点击通知直接查看该轮回复。
 
@@ -75,7 +75,7 @@
 | [FinderMenuContext.qml](../3rdparty/plaos/linux-desktop/qml/MacosDesktop/FinderMenuContext.qml)、[Placode 扩展](../3rdparty/placode/extensions) | 访达按当前选择发布命令。Placode 使用内置扩展注册编辑器操作，避免修改编辑器内核。 |
 | [Dock.qml](../3rdparty/plaos/linux-desktop/qml/MacosDesktop/Dock.qml)、[TopBar.qml](../3rdparty/plaos/linux-desktop/qml/MacosDesktop/TopBar.qml)、[应用生命周期](application-lifecycle.md) | Shell 订阅同一状态模型，按应用身份关联。后台服务不冒充窗口，不更改 ApplicationModel 对运行、退出、无响应的判断。 |
 | [通知服务](../3rdparty/plaos/linux-desktop/src/linux_adapters/notification_service.cpp)、[截图接入](../distro/package/planux-desktop-preview/0100-wsl-clipboard.patch) | 复用 Notify、替换 ID、ActionInvoked 和已有截图结果。截图在进入剪贴板前取得当前结果，不读取用户之后复制的内容。 |
-| [桌面控制约定](../distro/package/planux-desktop-preview/computer/skills/plaos-computer-use/SKILL.md) | 首版沿用临时 Firefox 和便笺、单服务最多三个工作区的约束。编号只在当前连接有效。工作区不继承主浏览器登录态。 |
+| [桌面控制约定](../distro/package/planux-desktop-preview/computer/skills/plaos-computer-use/SKILL.md) | 首版沿用临时 Plafox 和便笺、单服务最多三个工作区的约束。编号只在当前连接有效。工作区不继承主浏览器登录态。 |
 
 ## 数据流与权限
 

@@ -1,5 +1,5 @@
-config BR2_PACKAGE_PLANUX_FIREFOX
-	bool "Firefox ESR"
+config BR2_PACKAGE_PLANUX_PLAFOX
+	bool "Plafox"
 	depends on BR2_x86_64
 	depends on BR2_TOOLCHAIN_USES_GLIBC
 	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
@@ -10,5 +10,5 @@ config BR2_PACKAGE_PLANUX_FIREFOX
 	select BR2_PACKAGE_ICU
 	select BR2_PACKAGE_SHARED_MIME_INFO
 	help
-	  Build Firefox ESR from the Plafox submodule in 3rdparty/firefox
+	  Build Plafox from the source submodule in 3rdparty/plafox
 	  and install it as the desktop browser. Profiles live in the user's home.

@@ -20,7 +20,7 @@ POINT = {"x": {"type": "integer", "minimum": 0, "maximum": 1439},
 ACTIONS = {
     "open": ("Open a temporary Wayland workspace. Check status until running and ready. "
              "If pending, wait for local approval. Never operate the preview controls.",
-             {"app": {"type": "string", "enum": ["firefox", "notes"]}}),
+             {"app": {"type": "string", "enum": ["plafox", "notes", "firefox"]}}),
     "status": ("Read workspace state. If manual or paused, wait for the user.", {}),
     "screenshot": ("Read the approved 1024x640 guest canvas. Use before input and to verify results.", {}),
     "click": ("Click within the guest. Coordinates are screenshot pixels.",
@@ -41,7 +41,7 @@ ACTIONS = {
 TEXT = {"type":"string", "minLength":1, "maxLength":4096}
 HASH = {"type":"string", "minLength":64, "maxLength":64, "pattern":"^[a-f0-9]{64}$"}
 ACTIONS.update({
-    "browser_open": ("Internal UI only. Join a shared Firefox workspace after local approval.",
+    "browser_open": ("Internal UI only. Join a shared Plafox workspace after local approval.",
                      {"room": HASH, "project": HASH, "profile":{"type":"string","enum":["temporary","personal","project"]}}),
     "browser_view": ("UI preview, only returns changed frames.", {"frame":{"type":"integer","minimum":-1}}),
     "browser_resize": ("Resize the controlled guest.", {"width":{"type":"integer","minimum":720,"maximum":1440},
@@ -219,7 +219,7 @@ def shared(index,args):
         listener.bind(path)
         listener.listen(4)
         listener.settimeout(1)
-        session=Session("firefox",index,args)
+        session=Session("plafox",index,args)
         session.listener=listener
         threading.Thread(target=serve,args=(session,listener),daemon=True).start()
         return session
@@ -248,7 +248,7 @@ def execute(name, args):
             sessions[index]=shared(index,args)
             rooms[args["room"]]=index
         else:
-            sessions[index] = Session(args["app"], index)
+            sessions[index] = Session("plafox" if args["app"] == "firefox" else args["app"], index)
     else:
         index = args["workspace"]
     if index not in sessions:

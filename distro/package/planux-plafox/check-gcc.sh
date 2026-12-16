@@ -5,7 +5,7 @@ config=$1/config/autoconf.mk
 value() { sed -n "s/^$1 = //p" "$config"; }
 require() {
     if ! "$@"; then
-        echo "Unexpected Firefox toolchain in $config ($*)" >&2
+        echo "Unexpected Plafox toolchain in $config ($*)" >&2
         exit 1
     fi
 }

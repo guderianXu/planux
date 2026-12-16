@@ -1,0 +1,2 @@
+#!/bin/dash
+exec /usr/libexec/planux-app-run plafox /usr/lib/plafox/plafox "$@"
