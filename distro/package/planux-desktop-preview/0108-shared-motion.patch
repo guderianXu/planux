@@ -1,0 +1,1563 @@
+Subject: [PATCH] Share motion tokens and retarget desktop transitions
+
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -440,6 +440,7 @@
+         qml/MacosDesktop/TypographyTokens.qml
+         qml/MacosDesktop/MaterialTokens.qml
+         qml/MacosDesktop/MotionTokens.qml
++        qml/MacosDesktop/MotionPopup.qml
+         qml/MacosDesktop/ThemeTokens.qml
+         qml/MacosDesktop/SettingsLayout.qml
+         qml/MacosDesktop/DockPreviewState.qml
+--- a/linux-desktop/compositor/compositor_control.cpp
++++ b/linux-desktop/compositor/compositor_control.cpp
+@@ -607,6 +607,8 @@
+         const bool ok = command == QStringLiteral("setOutputGeometry")
+             ? m_registry->setOutputGeometry(rect, &reason)
+             : m_registry->setWorkAreaGeometry(rect, &reason, fullscreenMenuTopInset);
++        if (ok && command == QStringLiteral("setWorkAreaGeometry") && object.value("reduceMotion").isBool())
++            m_registry->setReduceMotion(object.value("reduceMotion").toBool());
+         reply(socket, id, ok, ok ? QString() : reason);
+         return;
+     }
+--- a/linux-desktop/compositor/compositor_registry.cpp
++++ b/linux-desktop/compositor/compositor_registry.cpp
+@@ -857,6 +857,8 @@
+         quint64(qHash(window->lifecycleToken())), quint64(qMax<qint64>(0, window->clientPid())));
+     window->setOutputGeometry(m_outputGeometry);
+     m_liveWindows.append(window);
++    window->setReduceMotion(m_reduceMotion);
++    connect(this, &CompositorRegistry::reduceMotionChanged, window, &CompositorWindow::setReduceMotion);
+     connect(window, &CompositorWindow::moveStarted, this, [this, window] { beginWindowMove(window); });
+     if (window->mapped()) m_overviewMappedOrder.insert(window->lifecycleToken(), ++m_nextOverviewMappedOrder);
+     connect(window, &CompositorWindow::snapshotInvalidated, this, &CompositorRegistry::handleWindowChanged);
+@@ -1300,6 +1302,19 @@
+     }
+ }
+ 
++void CompositorRegistry::setReduceMotion(bool reduced)
++{
++    if (m_reduceMotion == reduced) return;
++    m_reduceMotion = reduced;
++    emit reduceMotionChanged(reduced);
++    if (!reduced) return;
++    if (m_spaceTransitionRunning && !m_spaceGestureActive)
++        MotionSpring::settle(m_spaceMotion, m_spaceTransitionTargetIndex);
++    if (m_overviewMotion.running && !m_overviewGestureActive)
++        m_overviewMotion.remaining = 0;
++    advancePresentation();
++}
++
+ void CompositorRegistry::finishSpaceTransition()
+ {
+     m_spaceVisualIndex = m_spaceTransitionTargetIndex;
+@@ -1346,7 +1361,8 @@
+         MotionSpring::seed(m_spaceMotion, m_spaceVisualIndex, 0.0, 0.0,
+                            qMax(0, m_spaces.size() - 1));
+     MotionSpring::retarget(m_spaceMotion, newIndex, 0.0,
+-                           qMax(0, m_spaces.size() - 1));
++                           qMax(0, m_spaces.size() - 1), m_reduceMotion ? 0 : PlanuxFrame::spaceDuration);
++    if (m_reduceMotion) m_spaceVisualIndex = newIndex;
+     m_spaceTransitionTimer.start();
+ 
+     beginStateTransaction();
+@@ -1378,6 +1394,11 @@
+     emit spacesChanged();
+     rebuildSnapshot();
+     endStateTransaction();
++    if (m_reduceMotion) {
++        finishSpaceTransition();
++        rebuildSnapshot();
++        return true;
++    }
+     schedulePresentation();
+     m_lastPresentationMs = m_presentationClock.elapsed();
+     m_spaceTransitionTimer.start();
+@@ -1401,7 +1422,6 @@
+         ? static_cast<qreal>(now - m_lastPresentationMs) / 1000.0 : 0.0;
+     m_lastPresentationMs = now;
+     if (!qIsFinite(elapsed) || elapsed < 0.0) elapsed = 0.0;
+-    elapsed = qMin(elapsed, MotionSpring::kMaxEvaluationSeconds);
+     if (m_spaceTransitionRunning && !m_spaceGestureActive) {
+         if (spaceIndex(m_spaceTransitionToSpace) < 0) {
+             MotionSpring::seed(m_spaceMotion, m_spaceVisualIndex, 0.0,
+@@ -1540,7 +1560,8 @@
+     m_spaceTransitionProgress = 0;
+     MotionSpring::seed(m_spaceMotion, m_spaceVisualIndex, 0.0, 0.0,
+                        qMax(0, m_spaces.size() - 1));
+-    MotionSpring::retarget(m_spaceMotion, index, 0.0, qMax(0, m_spaces.size() - 1));
++    MotionSpring::retarget(m_spaceMotion, index, 0.0, qMax(0, m_spaces.size() - 1),
++                           m_reduceMotion ? 0 : PlanuxFrame::spaceDuration);
+     m_lastPresentationMs = m_presentationClock.elapsed();
+     if (commit) {
+         beginStateTransaction();
+@@ -1551,7 +1572,7 @@
+         rebuildSnapshot();
+         endStateTransaction();
+     }
+-    if (qAbs(m_spaceVisualIndex - index) < 0.00001) {
++    if (m_reduceMotion || qAbs(m_spaceVisualIndex - index) < 0.00001) {
+         finishSpaceTransition();
+         rebuildSnapshot();
+     } else {
+@@ -1602,7 +1623,8 @@
+     m_overviewVisible = visible;
+     m_overviewExitPending = !visible;
+     const qreal target = visible ? 1.0 : 0.0;
+-    MotionSpring::retarget(m_overviewMotion, target, 0.0, 1.0);
++    MotionSpring::retarget(m_overviewMotion, target, 0.0, 1.0,
++                           m_reduceMotion ? 0 : PlanuxFrame::overviewDuration);
+     m_lastPresentationMs = m_presentationClock.elapsed();
+     if (!m_overviewMotion.running) {
+         m_overviewProgress = target;
+--- a/linux-desktop/compositor/compositor_registry.h
++++ b/linux-desktop/compositor/compositor_registry.h
+@@ -37,6 +37,7 @@
+     Q_PROPERTY(QRect outputGeometry READ outputGeometry NOTIFY outputGeometryChanged)
+     Q_PROPERTY(QRect workAreaGeometry READ workAreaGeometry NOTIFY spacesChanged)
+     Q_PROPERTY(QRect snapPreview READ snapPreview NOTIFY snapPreviewChanged)
++    Q_PROPERTY(bool reduceMotion READ reduceMotion NOTIFY reduceMotionChanged)
+     Q_PROPERTY(int fullscreenMenuTopInset READ fullscreenMenuTopInset NOTIFY spacesChanged)
+     Q_PROPERTY(QVariantList spaces READ spaces NOTIFY spacesChanged)
+     Q_PROPERTY(QString currentSpaceId READ currentSpaceId NOTIFY spacesChanged)
+@@ -134,6 +135,8 @@
+     void trackWindowMove(const QMouseEvent *event, int hostInset);
+     void cancelWindowMove();
+     QRect snapPreview() const { return m_snapPreview; }
++    bool reduceMotion() const { return m_reduceMotion; }
++    void setReduceMotion(bool reduced);
+     Q_INVOKABLE bool moveDecoratedWindow(QObject *object, int x, int y);
+     /** Apply a step of a compositor edge drag to a live ordinary window.
+      * @param object The current window model with compositor resize grips.
+@@ -281,6 +284,7 @@
+ 
+ signals:
+     void snapPreviewChanged();
++    void reduceMotionChanged(bool reduced);
+     void securityIsolationChanged();
+     void windowTransition(const QVariantMap &record);
+     /** Owner-thread publication for the control transport. Empty changes require
+@@ -411,6 +415,7 @@
+     std::optional<QPoint> m_movePress;
+     QRect m_moveOrigin;
+     QRect m_snapPreview;
++    bool m_reduceMotion = false;
+     QRect m_outputGeometry{0, 0, 1280, 800};
+     QRect m_workAreaGeometry{0, 0, 1280, 800};
+     int m_fullscreenMenuTopInset = 0;
+--- a/linux-desktop/compositor/compositor_window.cpp
++++ b/linux-desktop/compositor/compositor_window.cpp
+@@ -82,6 +82,19 @@
+     refreshFromToplevel();
+ }
+ 
++void CompositorWindow::updateMapped(bool mapped)
++{
++    if (mapped && !m_mapped) m_revealClock.start();
++    m_mapped = mapped;
++}
++
++int CompositorWindow::revealElapsedMs() const
++{
++    if (!m_mapped || !m_revealClock.isValid() || m_ownedShellFrame || m_minimized || m_fullscreen
++        || (!serverDecorated() && !clientTitleFrame())) return PlanuxFrame::windowOpenDuration;
++    return int(qMin<qint64>(m_revealClock.elapsed(), PlanuxFrame::windowOpenDuration));
++}
++
+ void CompositorWindow::attachX11Surface(QWaylandSurface *surface, const QRect &geometry,
+                                         const QString &title, const QString &appId, bool decorated, bool managed)
+ {
+@@ -93,10 +106,10 @@
+     m_appId = appId;
+     setNormalGeometry(geometry);
+     refreshResourceIdentity();
+-    m_mapped = surface->hasContent();
++    updateMapped(surface->hasContent());
+     connect(surface, &QWaylandSurface::hasContentChanged, this, [this] {
+         if (!m_x11Surface) return;
+-        m_mapped = m_x11Surface->hasContent();
++        updateMapped(m_x11Surface->hasContent());
+         publishChange();
+     });
+     connect(surface, &QWaylandSurface::surfaceDestroyed,
+@@ -225,7 +238,7 @@
+                 }
+             }
+         }
+-        m_mapped = m_xdgSurface->surface() && m_xdgSurface->surface()->hasContent();
++        updateMapped(m_xdgSurface->surface() && m_xdgSurface->surface()->hasContent());
+     }
+     publishChange();
+ }
+@@ -417,11 +430,20 @@
+     publishChange();
+ }
+ 
++void CompositorWindow::setReduceMotion(bool reduced)
++{
++    m_reduceMotion = reduced;
++    if (reduced && m_animationRunning) advanceAnimation();
++}
++
+ void CompositorWindow::startAnimationClock()
+ {
+     const bool genie = m_animationGenie && m_genieDockGeometry.isValid();
+-    m_animationDurationMs = genie
+-        ? qMax(32, qRound(460 * qAbs(m_animationTo - m_animationFrom))) : 180;
++    m_animationDurationMs = qRound(PlanuxFrame::minimizeDuration * qAbs(m_animationTo - m_animationFrom));
++    if (m_reduceMotion || !m_animationDurationMs) {
++        advanceAnimation();
++        return;
++    }
+     const auto *screen = QGuiApplication::primaryScreen();
+     const qreal refreshRate = screen ? screen->refreshRate() : 60.0;
+     m_animationTimer.setInterval(genie ? qRound(1000.0 / qBound(30.0, refreshRate, 240.0)) : 16);
+@@ -462,7 +484,7 @@
+     m_animationRunning = true;
+     m_minimized = true;
+     startAnimationClock();
+-    publishChange();
++    if (m_animationRunning) publishChange();
+ }
+ 
+ void CompositorWindow::startRestoreAnimation(const QRect &targetGeometry)
+@@ -489,19 +511,23 @@
+     m_animationRunning = true;
+     m_minimized = false;
+     startAnimationClock();
+-    publishChange();
++    if (m_animationRunning) publishChange();
+ }
+ 
+ void CompositorWindow::advanceAnimation()
+ {
+-    const qreal linear = qMin<qreal>(1.0, qreal(m_animationClock.elapsed()) / m_animationDurationMs);
++    const qreal linear = m_reduceMotion || !m_animationDurationMs ? 1.0
++        : qMin<qreal>(1.0, qreal(m_animationClock.elapsed()) / m_animationDurationMs);
+     const bool genie = m_animationGenie && m_genieDockGeometry.isValid();
+-    const qreal eased = genie ? linear : linear * linear * (3.0 - 2.0 * linear);
++    static const QEasingCurve scaleCurve(PlanuxFrame::symmetricCurve);
++    static const QEasingCurve meshCurve(PlanuxFrame::meshCurve);
++    const qreal eased = (genie ? meshCurve : scaleCurve).valueForProgress(linear);
+     m_animationProgress = m_animationFrom + (m_animationTo - m_animationFrom) * eased;
+ 
+     if (m_genieDockClock.isValid()) {
+-        const qreal t = qMin<qreal>(1.0, m_genieDockClock.elapsed() / 75.0);
+-        const qreal u = t * t * (3.0 - 2.0 * t);
++        const qreal t = m_reduceMotion ? 1.0 : qMin<qreal>(1.0,
++            qreal(m_genieDockClock.elapsed()) / PlanuxFrame::dockRetargetDuration);
++        const qreal u = scaleCurve.valueForProgress(t);
+         const auto mix = [u](int from, int to) { return qRound(from + (to - from) * u); };
+         const QRect &from = m_genieDockFrom;
+         const QRect &to = m_animationTargetGeometry;
+--- a/linux-desktop/compositor/compositor_window.h
++++ b/linux-desktop/compositor/compositor_window.h
+@@ -132,6 +132,7 @@
+     bool interactiveGeometryAllowed() const { return m_interactiveGeometryAllowed; }
+     bool closing() const { return m_closing; }
+     bool mapped() const { return m_mapped; }
++    Q_INVOKABLE int revealElapsedMs() const;
+     bool animationGenie() const { return m_animationGenie; }
+     bool animationRunning() const { return m_animationRunning; }
+     qreal animationProgress() const { return m_animationProgress; }
+@@ -228,6 +229,7 @@
+     void setStackingOrder(int order);
+     void setInteractiveGeometryAllowed(bool allowed);
+     void startMinimizeAnimation();
++    void setReduceMotion(bool reduced);
+     void startRestoreAnimation(const QRect &targetGeometry);
+     void requestClose();
+     /** Send current policy/geometry on the owner thread. No parameters/return;
+@@ -318,6 +320,8 @@
+     int m_normalGeometryUpdateBudget = 0;
+     bool m_closing = false;
+     bool m_mapped = false;
++    QElapsedTimer m_revealClock;
++    void updateMapped(bool mapped);
+     bool m_animationGenie = true;
+     bool m_animationRunning = false;
+     qreal m_animationProgress = 1.0;
+@@ -349,7 +353,8 @@
+     QRect m_genieDockFrom;
+     QElapsedTimer m_genieDockClock;
+     QString m_genieDockEdge;
+-    int m_animationDurationMs = 180;
++    int m_animationDurationMs = 0;
++    bool m_reduceMotion = false;
+     bool m_x11 = false;
+     bool m_x11Decorated = true;
+     bool m_x11Managed = false;
+--- a/linux-desktop/compositor/motion_helper.cpp
++++ b/linux-desktop/compositor/motion_helper.cpp
+@@ -26,7 +26,7 @@
+ }
+ 
+ void MotionSpring::retarget(MotionSpringState &state, qreal target,
+-                            qreal lowerBound, qreal upperBound)
++                            qreal lowerBound, qreal upperBound, int durationMs)
+ {
+     if (!qIsFinite(lowerBound) || !qIsFinite(upperBound) || lowerBound > upperBound) {
+         settle(state, 0.0);
+@@ -38,6 +38,12 @@
+     state.velocity = qIsFinite(state.velocity)
+         ? qBound(-kVelocityLimit, state.velocity, kVelocityLimit) : 0.0;
+     state.target = clampFinite(target, state.position, lowerBound, upperBound);
++    if (durationMs <= 0) {
++        settle(state, state.target);
++        return;
++    }
++    state.remaining = durationMs / 1000.0;
++    state.frequency = PlanuxFrame::springResponse / state.remaining;
+     state.running = qAbs(state.target - state.position) > kPositionTolerance
+         || qAbs(state.velocity) > kVelocityTolerance;
+     if (!state.running) settle(state, state.target);
+@@ -47,9 +53,14 @@
+ {
+     if (!state.running) return false;
+     if (!qIsFinite(elapsedSeconds) || elapsedSeconds < 0.0) elapsedSeconds = 0.0;
++    state.remaining -= elapsedSeconds;
++    if (state.remaining <= 1e-9) {
++        settle(state, state.target);
++        return false;
++    }
+     elapsedSeconds = qMin(elapsedSeconds, kMaxEvaluationSeconds);
+ 
+-    const qreal omega = kAngularFrequency;
++    const qreal omega = state.frequency;
+     const qreal x0 = state.position - state.target;
+     const qreal v0 = state.velocity;
+     const qreal e = qExp(-omega * elapsedSeconds);
+@@ -69,6 +80,7 @@
+ {
+     state.target = clampFinite(target, state.position, state.lowerBound, state.upperBound);
+     state.position = state.target;
++    state.remaining = 0.0;
+     state.velocity = 0.0;
+     state.running = false;
+ }
+--- a/linux-desktop/compositor/motion_helper.h
++++ b/linux-desktop/compositor/motion_helper.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <QtGlobal>
++#include "../planuxwindowstyle.h"
+ 
+ struct MotionSpringState {
+     qreal position = 0.0;
+@@ -9,6 +10,8 @@
+     qreal lowerBound = 0.0;
+     qreal upperBound = 1.0;
+     bool running = false;
++    qreal remaining = 0.0;
++    qreal frequency = 0.0;
+ };
+ 
+ // Critically damped analytical presentation motion. Constants are Linux tuning,
+@@ -16,16 +19,15 @@
+ class MotionSpring final
+ {
+ public:
+-    static constexpr qreal kAngularFrequency = 18.0;
+-    static constexpr qreal kVelocityLimit = 12.0;
+-    static constexpr qreal kPositionTolerance = 0.0005;
+-    static constexpr qreal kVelocityTolerance = 0.01;
+-    static constexpr qreal kMaxEvaluationSeconds = 0.25;
++    static constexpr qreal kVelocityLimit = PlanuxFrame::springVelocityLimit;
++    static constexpr qreal kPositionTolerance = PlanuxFrame::springPositionTolerance;
++    static constexpr qreal kVelocityTolerance = PlanuxFrame::springVelocityTolerance;
++    static constexpr qreal kMaxEvaluationSeconds = PlanuxFrame::springMaxStep;
+ 
+     static void seed(MotionSpringState &state, qreal position, qreal velocity,
+                      qreal lowerBound, qreal upperBound);
+     static void retarget(MotionSpringState &state, qreal target,
+-                         qreal lowerBound, qreal upperBound);
++                         qreal lowerBound, qreal upperBound, int durationMs = PlanuxFrame::spaceDuration);
+     static bool advance(MotionSpringState &state, qreal elapsedSeconds);
+     static void settle(MotionSpringState &state, qreal target);
+     static qreal clampFinite(qreal value, qreal fallback, qreal lower, qreal upper);
+--- a/linux-desktop/compositor/qml/CompositorScene.qml
++++ b/linux-desktop/compositor/qml/CompositorScene.qml
+@@ -12,7 +12,7 @@
+     Binding {
+         target: WindowStyle
+         property: "reduceMotion"
+-        value: Application.styleHints.accessibility.motionPreference === Qt.MotionPreference.ReducedMotion
++        value: WindowStyle.platformReducedMotion || !!(scene.registry && scene.registry.reduceMotion)
+     }
+     readonly property var localWindows: typeof compositorSceneWindows !== "undefined"
+                                         ? compositorSceneWindows : (registry ? registry.windowObjects : [])
+--- a/linux-desktop/compositor/qml/CompositorWindowItem.qml
++++ b/linux-desktop/compositor/qml/CompositorWindowItem.qml
+@@ -239,7 +239,10 @@
+     onYChanged: { root.scheduleInteractiveGeometrySync(); root.scheduleAuthoritativePresentation() }
+     onWidthChanged: { root.scheduleInteractiveGeometrySync(); root.scheduleAuthoritativePresentation() }
+     onHeightChanged: { root.scheduleInteractiveGeometrySync(); root.scheduleAuthoritativePresentation() }
+-    Component.onCompleted: if (!replica) initializationTimer.start()
++    Component.onCompleted: {
++        if (!replica) initializationTimer.start()
++        revealSurface()
++    }
+     // Desktop is the bottom layer, normal windows retain their independent
+     // stacking order, and panels are above normal windows.  Activation does
+     // not renumber normal windows.
+@@ -251,22 +254,46 @@
+     readonly property bool genieActive: retainedForAnimation && windowObject
+         && windowObject.animationGenie && windowObject.genieDockGeometry.width > 0
+         && windowObject.genieWindowGeometry.width > 0
+-    readonly property bool fullscreenMode: !!windowObject && windowObject.fullscreen
+-    property real modeOpacity: 1
+-    onFullscreenModeChanged: {
+-        if (geometrySyncReady && interactive && !retainedForSpaceTransition && !WindowStyle.reduceMotion)
+-            fullscreenFade.restart()
++    readonly property bool surfaceMapped: !!windowObject && windowObject.mapped
++    property real revealOpacity: 1
++    onSurfaceMappedChanged: revealSurface()
++    function revealSurface() {
++        if (!surfaceFade) return
++        surfaceFade.stop()
++        revealOpacity = 1
++        if (!surfaceMapped || WindowStyle.reduceMotion || !windowObject.revealElapsedMs) return
++        const elapsed = windowObject.revealElapsedMs()
++        if (elapsed >= WindowStyle.windowOpenDuration) return
++        surfaceFade.from = elapsed / WindowStyle.windowOpenDuration
++        surfaceFade.duration = WindowStyle.windowOpenDuration - elapsed
++        surfaceFade.start()
+     }
+     NumberAnimation {
+-        id: fullscreenFade
++        id: surfaceFade
+         target: root
+-        property: "modeOpacity"
+-        from: 0.76
++        property: "revealOpacity"
+         to: 1
+-        duration: WindowStyle.reduceMotion ? 0 : WindowStyle.fullscreenDuration
+-        easing.type: Easing.OutCubic
++        easing.type: WindowStyle.enterCurve
++    }
++    readonly property bool fullscreenMode: !!windowObject && windowObject.fullscreen
++    property real fullscreenProgress: fullscreenMode ? 1 : 0
++    readonly property real modeOpacity: 1 - 0.24 * Math.sin(Math.PI * fullscreenProgress)
++    Behavior on fullscreenProgress {
++        enabled: (root.replica || root.geometrySyncReady) && !root.retainedForSpaceTransition && !WindowStyle.reduceMotion
++        NumberAnimation {
++            id: fullscreenFade
++            duration: WindowStyle.fullscreenDuration
++            easing.type: WindowStyle.symmetricCurve
++        }
++    }
++    Connections {
++        target: WindowStyle
++        function onReduceMotionChanged() {
++            if (WindowStyle.reduceMotion && fullscreenFade.running) fullscreenFade.complete()
++            if (WindowStyle.reduceMotion && surfaceFade.running) surfaceFade.complete()
++        }
+     }
+-    readonly property real windowPresentationOpacity: modeOpacity * (genieActive
++    readonly property real windowPresentationOpacity: revealOpacity * modeOpacity * (genieActive
+         ? Math.min(1, presentationProgress / 0.12) : presentationProgress) * overviewPresentationOpacity
+     layer.enabled: root.genieActive
+     layer.smooth: true
+@@ -299,7 +326,7 @@
+         border.color: Application.styleHints.colorScheme === Qt.Dark ? "white" : "black"
+         opacity: root.windowObject && root.windowObject.active
+             ? WindowStyle.borderAlpha : WindowStyle.inactiveBorderAlpha
+-        Behavior on opacity { NumberAnimation { duration: WindowStyle.transition; easing.type: Easing.OutCubic } }
++        Behavior on opacity { NumberAnimation { duration: WindowStyle.transition; easing.type: WindowStyle.enterCurve } }
+     }
+     WindowShadow {
+         anchors.fill: parent
+@@ -307,7 +334,7 @@
+         visible: root.framed && !root.genieActive
+         strength: root.windowObject && root.windowObject.active
+                   ? WindowStyle.shadowAlpha : WindowStyle.inactiveShadowAlpha
+-        Behavior on strength { NumberAnimation { duration: WindowStyle.transition; easing.type: Easing.OutCubic } }
++        Behavior on strength { NumberAnimation { duration: WindowStyle.transition; easing.type: WindowStyle.enterCurve } }
+     }
+ 
+     transform: Scale {
+@@ -361,7 +388,7 @@
+         z: 100
+         color: "#1e2230"
+         opacity: root.windowObject && root.windowObject.sheetBlocked ? 0.19 : 0
+-        Behavior on opacity { NumberAnimation { duration: 135; easing.type: Easing.OutCubic } }
++        Behavior on opacity { NumberAnimation { duration: WindowStyle.contextMenuDuration; easing.type: WindowStyle.enterCurve } }
+         MouseArea {
+             anchors.fill: parent
+             enabled: !!root.windowObject && root.windowObject.sheetBlocked
+--- a/linux-desktop/compositor/qml/SystemTitleBar.qml
++++ b/linux-desktop/compositor/qml/SystemTitleBar.qml
+@@ -19,7 +19,7 @@
+         elide: Text.ElideRight
+         color: bar.dark ? WindowStyle.textDark : WindowStyle.textLight
+         opacity: bar.windowObject.active ? 1 : WindowStyle.inactiveTitle
+-        Behavior on opacity { NumberAnimation { duration: WindowStyle.transition; easing.type: Easing.OutCubic } }
++        Behavior on opacity { NumberAnimation { duration: WindowStyle.transition; easing.type: WindowStyle.enterCurve } }
+         font.pixelSize: WindowStyle.titleSize
+         font.weight: WindowStyle.titleWeight
+         text: bar.windowObject.title
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -57,7 +57,21 @@
+     onRuntimeServiceSnapshotChanged: {
+         const preferences = runtimeServiceSnapshot.accessibility || ({})
+         ThemeTokens.reduceTransparency = preferences.reduceTransparency === true
+-        WindowStyle.reduceMotion = preferences.reduceMotion === true
++        WindowStyle.reduceMotion = preferences.reduceMotion === true || WindowStyle.platformReducedMotion
++    }
++    Connections {
++        target: WindowStyle
++        function onPlatformReducedMotionChanged() {
++            WindowStyle.reduceMotion = WindowStyle.platformReducedMotion
++                || (root.runtimeServiceSnapshot.accessibility || {}).reduceMotion === true
++        }
++        function onReduceMotionChanged() { stableWorkAreaTimer.restart() }
++    }
++    Binding {
++        target: typeof windowTransitions !== "undefined" ? windowTransitions : null
++        property: "enabled"
++        when: !!target && WindowStyle.reduceMotion
++        value: false
+     }
+     property var widgetDataSnapshot: ({})
+     property var widgetsBackend: typeof widgetModel !== "undefined" ? widgetModel : null
+@@ -701,12 +715,14 @@
+         // The fullscreen band survives hidden menu content and Shell refresh.
+         // Autohide selects chrome visibility, never the client's render area.
+         var fullscreenMenuTopInset = root.previewCoversMenu ? 0 : Math.max(0, Math.round(topBar.nominalHeight))
+-        var next = {x:x, y:y, width:width, height:height, fullscreenMenuTopInset:fullscreenMenuTopInset}
++        var next = {x:x, y:y, width:width, height:height, fullscreenMenuTopInset:fullscreenMenuTopInset,
++                    reduceMotion: WindowStyle.reduceMotion}
+         var previous = root.lastPublishedWorkArea || ({})
+         if (previous.x === next.x && previous.y === next.y && previous.width === next.width && previous.height === next.height
+-                && previous.fullscreenMenuTopInset === next.fullscreenMenuTopInset) return
++                && previous.fullscreenMenuTopInset === next.fullscreenMenuTopInset
++                && previous.reduceMotion === next.reduceMotion) return
+         root.lastPublishedWorkArea = next
+-        shellController.setWorkAreaGeometry(x, y, width, height, fullscreenMenuTopInset)
++        shellController.setWorkAreaGeometry(x, y, width, height, fullscreenMenuTopInset, next.reduceMotion)
+     }
+ 
+     Timer {
+@@ -1572,7 +1588,7 @@
+         onTriggered: loginItemsStartup.start()
+     }
+ 
+-    Popup {
++    MotionPopup {
+         id: dockWindowPicker
+         objectName: "dockAppWindowPicker"
+         parent: root.waylandMode ? waylandPanel.contentItem : Overlay.overlay
+@@ -1655,7 +1671,7 @@
+         }
+     }
+ 
+-    Popup {
++    MotionPopup {
+         id: dockQuitFallback
+         objectName: "dockQuitFallback"
+         parent: root.waylandMode ? waylandPanel.contentItem : Overlay.overlay
+--- a/linux-desktop/qml/MacosDesktop/AppWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/AppWindow.qml
+@@ -10,6 +10,38 @@
+     readonly property bool swayManaged: typeof windowModel !== "undefined" && windowModel.swaySession === true
+     property Window parentWindow: null
+     property bool fixtureVisible: false
++    property bool dismissingFixture: false
++    property real fixtureProgress: 0
++    Binding { target: window.contentItem; property: "opacity"; value: window.fixtureProgress }
++    Binding { target: window.contentItem; property: "enabled"; value: !window.dismissingFixture }
++    NumberAnimation {
++        id: fixtureFade
++        target: window
++        property: "fixtureProgress"
++        onFinished: if (window.dismissingFixture) window.finishFixtureClose()
++    }
++    function fadeFixture(showing) {
++        fixtureFade.stop()
++        dismissingFixture = !showing
++        const duration = showing ? WindowStyle.windowOpenDuration : WindowStyle.windowCloseDuration
++        const goal = showing ? 1 : 0
++        const remaining = WindowStyle.remaining(duration, fixtureProgress, goal)
++        if (!remaining || !visible || visibility === Window.Minimized) {
++            fixtureProgress = goal
++            if (!showing) finishFixtureClose()
++            return
++        }
++        fixtureFade.to = goal
++        fixtureFade.duration = remaining
++        fixtureFade.easing.type = showing ? WindowStyle.enterCurve : WindowStyle.exitCurve
++        fixtureFade.start()
++    }
++    Connections {
++        target: WindowStyle
++        function onReduceMotionChanged() {
++            if (WindowStyle.reduceMotion && fixtureFade.running) fixtureFade.complete()
++        }
++    }
+     property bool modalDimmed: false
+     readonly property bool compositorControlled: typeof compositorControlledWindows !== "undefined" && compositorControlledWindows === true
+     readonly property var compositorShell: compositorControlled && typeof waylandShell !== "undefined" ? waylandShell : null
+@@ -154,6 +186,12 @@
+         function onChanged() { window.compositorStateRevision++ }
+     }
+     onVisibleChanged: {
++        if (visible) fadeFixture(true)
++        else {
++            fixtureFade.stop()
++            fixtureProgress = 0
++            if (dismissingFixture) finishFixtureClose()
++        }
+         if (compositorControlled) {
+             configureCompositorNormalSurface()
+             if (visible && fixtureVisible)
+@@ -197,6 +235,7 @@
+     }
+ 
+     function showFixture(kind) {
++        if (dismissingFixture) fadeFixture(true)
+         // showNormal/requestActivate alone cannot take a hidden Wayland
+         // surface out of Sway's scratchpad. Keep Qt's local restore below.
+         if (fixtureVisible && swayManaged)
+@@ -255,10 +294,16 @@
+     }
+ 
+     function closeFixture() {
++        if (dismissingFixture || !fixtureVisible) return
+         settingsPlacementTimer.stop()
+         compositorActivationTimer.stop()
+-        closingFixture()
+         if(transitionController)transitionController.cancel(window)
++        fadeFixture(false)
++    }
++
++    function finishFixtureClose() {
++        dismissingFixture = false
++        closingFixture()
+         fixtureVisible = false
+         visible = false
+     }
+--- a/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
++++ b/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
+@@ -1,11 +1,12 @@
+ // Linux adaptation: geometry and compact interaction metrics are product choices;
+ // native Apps geometry/animation was not recovered in this evidence round.
+ import QtQuick
++import MacosDesktop.WindowControls
+ import QtQuick.Controls
+ import QtQuick.Layouts
+ import MacosDesktop 1.0
+ 
+-Popup {
++MotionPopup {
+     id: popup
+     objectName: "applicationsPopup"
+     width: Math.min(800, Math.max(520, parent ? parent.width - 32 : 760))
+@@ -13,9 +14,7 @@
+     anchors.centerIn: parent
+     modal: true
+     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+-    // Linux adaptation: short opacity transition; native animation timing is unknown.
+-    enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 140 } }
+-    exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 140 } }
++    showDuration: WindowStyle.launcherDuration
+     property var shellRoot: null
+     property var finderWindow: null
+     property var settingsWindow: null
+--- a/linux-desktop/qml/MacosDesktop/BrightnessOsd.qml
++++ b/linux-desktop/qml/MacosDesktop/BrightnessOsd.qml
+@@ -2,6 +2,7 @@
+ // sun.min/sun.max getters. Geometry, anchor, material and timing below are
+ // independent Linux adaptations; the native default variant remains unobserved.
+ import QtQuick
++import MacosDesktop.WindowControls
+ 
+ Item {
+     id: osd
+@@ -106,13 +107,13 @@
+     }
+     ParallelAnimation {
+         id: showAnimation
+-        NumberAnimation { target: osd; property: "opacity"; to: 1; duration: 140; easing.type: Easing.OutCubic }
+-        NumberAnimation { target: osd; property: "scale"; to: 1; duration: 180; easing.type: Easing.OutCubic }
++        NumberAnimation { target: osd; property: "opacity"; to: 1; duration: WindowStyle.menuDuration; easing.type: WindowStyle.enterCurve }
++        NumberAnimation { target: osd; property: "scale"; to: 1; duration: WindowStyle.menuDuration; easing.type: WindowStyle.enterCurve }
+     }
+     ParallelAnimation {
+         id: hideAnimation
+-        NumberAnimation { target: osd; property: "opacity"; to: 0; duration: 220; easing.type: Easing.InCubic }
+-        NumberAnimation { target: osd; property: "scale"; to: 0.96; duration: 220; easing.type: Easing.InCubic }
++        NumberAnimation { target: osd; property: "opacity"; to: 0; duration: WindowStyle.menuDuration; easing.type: WindowStyle.exitCurve }
++        NumberAnimation { target: osd; property: "scale"; to: 0.96; duration: WindowStyle.menuDuration; easing.type: WindowStyle.exitCurve }
+     }
+ 
+     Rectangle {
+--- a/linux-desktop/qml/MacosDesktop/BuiltinAppMenu.qml
++++ b/linux-desktop/qml/MacosDesktop/BuiltinAppMenu.qml
+@@ -3,7 +3,7 @@
+ import QtQuick.Controls
+ import MacosDesktop 1.0
+ 
+-Popup {
++MotionPopup {
+     id: menu
+     objectName: "builtinAppMenu"
+     property var actions: []
+--- a/linux-desktop/qml/MacosDesktop/ControlCenterScene.qml
++++ b/linux-desktop/qml/MacosDesktop/ControlCenterScene.qml
+@@ -63,7 +63,7 @@
+     }
+ 
+     Behavior on panelOpacity {
+-        NumberAnimation { duration: 360; easing.type: Easing.OutCubic }
++        NumberAnimation { duration: WindowStyle.controlCenterDuration; easing.type: WindowStyle.enterCurve }
+     }
+ 
+     // The 656x967 CGWindow is a host with transparent padding. The visible
+--- a/linux-desktop/qml/MacosDesktop/ControlCenterWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/ControlCenterWindow.qml
+@@ -1,5 +1,6 @@
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ import QtQuick.Window
+ import MacosDesktop 1.0
+ 
+@@ -7,7 +8,6 @@
+     id: panel
+     GeometryTokens { id: geometryTokens }
+     MaterialTokens { id: materialTokens }
+-    MotionTokens { id: motionTokens }
+     objectName: "controlCenterWindow"
+     property string fixtureState: "closed"
+     property var fixtureModules: []
+@@ -49,7 +49,7 @@
+         onTriggered: { panel.fixtureState = "closed"; panel.visible = false }
+     }
+     Behavior on opacity {
+-        NumberAnimation { duration: motionTokens.interpolatingSpringResponse * 1000; easing.type: Easing.OutCubic }
++        NumberAnimation { duration: WindowStyle.controlCenterDuration; easing.type: WindowStyle.enterCurve }
+     }
+     ControlCenterScene {
+         id: controlScene
+--- a/linux-desktop/qml/MacosDesktop/DesktopContextMenu.qml
++++ b/linux-desktop/qml/MacosDesktop/DesktopContextMenu.qml
+@@ -1,5 +1,6 @@
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ import QtQuick.Window
+ import MacosDesktop 1.0
+ 
+@@ -43,7 +44,15 @@
+     signal selectionRequested(var entry)
+     readonly property rect inputRect: opened ? Qt.rect(x, y, width, height) : Qt.rect(0, 0, 0, 0)
+ 
+-    visible: opened
++    visible: opened || opacity > 0
++    enabled: opened
++    opacity: opened ? 1 : 0
++    Behavior on opacity {
++        NumberAnimation {
++            duration: WindowStyle.contextMenuDuration
++            easing.type: menu.opened ? WindowStyle.enterCurve : WindowStyle.exitCurve
++        }
++    }
+     FontMetrics { id: metrics; font.pixelSize: 14 }
+     width: {
+         if (!dockStyle) return 236
+--- a/linux-desktop/qml/MacosDesktop/DesktopDockSettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/DesktopDockSettingsPane.qml
+@@ -12,6 +12,7 @@
+ // though the current macOS frame places it outside the first viewport.
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ import MacosDesktop 1.0
+ 
+ Item {
+@@ -542,7 +543,7 @@
+                                 property real displayedCenter: page.sliderCenter("magnification", width)
+                                 Behavior on displayedCenter {
+                                     enabled: !magnificationMouse.pressed || page.sliderCenter("magnification", magnificationTrackArea.width) <= page.sliderThumbDiameter / 2 + page.magnificationOffGap(magnificationTrackArea.width) + 0.01
+-                                    NumberAnimation { objectName: "magnificationDetentAnimation"; duration: 120; easing.type: Easing.OutCubic }
++                                    NumberAnimation { objectName: "magnificationDetentAnimation"; duration: WindowStyle.pressDuration; easing.type: WindowStyle.enterCurve }
+                                 }
+                                 Rectangle {
+                                     id: magnificationTrack
+@@ -605,7 +606,7 @@
+                                     objectName: "magnificationOffLabel"
+                                     anchors.left: parent.left; text: "关闭"; font.pixelSize: 10
+                                     color: page.previewDockValue("magnificationOn", true) ? ThemeTokens.mutedText : ThemeTokens.textStrong
+-                                    Behavior on color { ColorAnimation { duration: 120 } }
++                                    Behavior on color { ColorAnimation { duration: WindowStyle.pressDuration; easing.type: WindowStyle.feedbackCurve } }
+                                 }
+                                 Text {
+                                     objectName: "magnificationSmallLabel"
+@@ -613,7 +614,7 @@
+                                     text: "小"; font.pixelSize: 10
+                                     color: ThemeTokens.mutedText
+                                     opacity: page.previewDockValue("magnificationOn", true) ? 1 : 0.55
+-                                    Behavior on opacity { NumberAnimation { duration: 120 } }
++                                    Behavior on opacity { NumberAnimation { duration: WindowStyle.pressDuration; easing.type: WindowStyle.feedbackCurve } }
+                                 }
+                                 Text { anchors.right: parent.right; text: "大"; color: ThemeTokens.mutedText; font.pixelSize: 10 }
+                             }
+--- a/linux-desktop/qml/MacosDesktop/Dock.qml
++++ b/linux-desktop/qml/MacosDesktop/Dock.qml
+@@ -1,5 +1,6 @@
+ // qmllint disable unqualified Quick.layout-positioning
+ import QtQuick
++import MacosDesktop.WindowControls
+ import QtQuick.Window
+ import "DockApplicationActions.js" as ApplicationActions
+ import "DockDropPolicy.js" as DockDropPolicy
+@@ -231,7 +232,8 @@
+     property var leavingKeys: []
+     property int leavingDivider: -1
+     property real exitProgress: 0
+-    readonly property bool reduceExitMotion: resolvedDockValue("reduceMotion", false) === true
++    property bool shrinkingSlots: false
++    readonly property bool reduceExitMotion: WindowStyle.reduceMotion || resolvedDockValue("reduceMotion", false) === true
+     readonly property real slotCollapse: {
+         var t = Math.max(0, (exitProgress - 0.14) / 0.86)
+         return t * t * (3 - 2 * t)
+@@ -240,15 +242,29 @@
+         id: exitAnimation
+         target: dock
+         property: "exitProgress"
+-        from: 0; to: 1; duration: 255
++        easing.type: WindowStyle.symmetricCurve
+         onFinished: dock.finishExit()
+     }
++    function animateSlots(shrinking) {
++        exitAnimation.stop()
++        shrinkingSlots = shrinking
++        const goal = shrinking ? 1 : 0
++        const remaining = WindowStyle.remaining(WindowStyle.dockItemDuration, exitProgress, goal)
++        if (reduceExitMotion || !remaining) {
++            finishExit()
++            return
++        }
++        exitAnimation.from = exitProgress
++        exitAnimation.to = goal
++        exitAnimation.duration = remaining
++        exitAnimation.start()
++    }
+     function finishExit() {
+         exitAnimation.stop()
+         // Commit just this batch. A second quit during the animation gets
+         // its own transition when we reconcile with the latest application list.
+-        var remaining = managedItems.filter((row, i) =>
+-            i !== leavingDivider && !leavingKeys.includes(row.key))
++        var remaining = shrinkingSlots ? managedItems.filter((row, i) =>
++            i !== leavingDivider && !leavingKeys.includes(row.key)) : managedItems
+         leavingKeys = []
+         leavingDivider = -1
+         exitProgress = 0
+@@ -256,7 +272,12 @@
+         managedItems = remaining
+         refreshManagedItems()
+     }
+-    onReduceExitMotionChanged: if (reduceExitMotion && leavingKeys.length) finishExit()
++    onReduceExitMotionChanged: {
++        if (!reduceExitMotion) return
++        if (leavingKeys.length) finishExit()
++        if (autoHideRamp && autoHideRamp.running) autoHideRamp.complete()
++        if (fishRamp && fishRamp.running) fishRamp.complete()
++    }
+     function refreshManagedItems() {
+         if (draggedDockKey) return
+         var next = computedDockItems
+@@ -285,21 +306,31 @@
+         if (leavingKeys.length) {
+             // Retain the current animation across unrelated model updates.
+             // A relaunch cancels removal. Never commit a stale model snapshot.
+-            if (!leavingKeys.some(key => rows.some(row => row.key === key))) return
+-            exitAnimation.stop()
+-            leavingKeys = []
+-            leavingDivider = -1
+-            exitProgress = 0
++            const allGone = !leavingKeys.some(key => rows.some(row => row.key === key))
++            if (shrinkingSlots !== allGone) animateSlots(allGone)
++            return
+         }
+         if (identity === managedItemsIdentity) return
+         if (!reduceExitMotion && managedDock && visible && hideProgress < 1) {
+-            var gone = managedItems.filter(old => old.transientApp
++            var gone = managedItems.filter(old => old.key
+                 && !rows.some(row => row.key === old.key))
+             if (gone.length) {
+-                if (!rows.some(row => row.transientApp))
++                if (managedItems.some(row => row.transientApp) && !rows.some(row => row.transientApp))
+                     leavingDivider = managedItems.findIndex(row => row.divider === true)
+                 leavingKeys = gone.map(row => row.key)
+-                exitAnimation.start()
++                animateSlots(true)
++                return
++            }
++            const added = rows.filter(row => row.key
++                && !managedItems.some(old => old.key === row.key))
++            if (added.length && managedItems.length) {
++                if (rows.some(row => row.transientApp) && !managedItems.some(row => row.transientApp))
++                    leavingDivider = rows.findIndex(row => row.divider === true)
++                leavingKeys = added.map(row => row.key)
++                exitProgress = 1
++                managedItemsIdentity = identity
++                managedItems = rows
++                animateSlots(false)
+                 return
+             }
+         }
+@@ -1106,7 +1137,7 @@
+         autoHideRamp.stop()
+         hideTarget = target
+         revealed = !hidden
+-        if (Math.abs(start - target) < 0.000001) {
++        if (reduceExitMotion || Math.abs(start - target) < 0.000001) {
+             hideProgress = target
+             return
+         }
+@@ -1163,6 +1194,11 @@
+         var target = active ? magnificationSize : tileSize
+         var unchangedTarget = Math.abs(fishTarget - target) < 0.001
+         fishTarget = target
++        if (reduceExitMotion) {
++            fishRamp.stop()
++            fishAnimationValue = target
++            return
++        }
+         if (unchangedTarget && fishRamp.running) return
+         if (Math.abs(fishAnimationValue - target) < 0.001) return
+         fishRamp.stop()
+@@ -1783,7 +1819,7 @@
+         objectName: "fishRampTelemetry"
+         target: dock
+         property: "fishAnimationValue"
+-        easing.type: Easing.InOutSine
++        easing.type: WindowStyle.symmetricCurve
+     }
+ 
+     Timer {
+@@ -1803,7 +1839,7 @@
+         objectName: "dockAutoHideRamp"
+         target: dock
+         property: "hideProgress"
+-        easing.type: Easing.InOutSine // Linux choice; native float helper unknown
++        easing.type: WindowStyle.symmetricCurve // Linux choice; native float helper unknown
+         // The reveal changes the visible hit bounds under a stationary cursor.
+         onFinished: if (dock.hideTarget === 0) dock.requestPointerFrame()
+     }
+--- a/linux-desktop/qml/MacosDesktop/DockStackPreview.qml
++++ b/linux-desktop/qml/MacosDesktop/DockStackPreview.qml
+@@ -1,5 +1,6 @@
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ 
+ // Evidence-backed DockStack boundary from 26A434:
+ // DOCKStackGridAnimator starts expanded layers at opacity 0 and scale
+@@ -183,9 +184,9 @@
+     }
+ 
+     Behavior on opacity {
+-        NumberAnimation { duration: preview.reduceMotion ? 0 : 180; easing.type: Easing.InOutSine }
++        NumberAnimation { duration: preview.reduceMotion ? 0 : WindowStyle.dockStackDuration; easing.type: WindowStyle.symmetricCurve }
+     }
+     Behavior on scale {
+-        NumberAnimation { duration: preview.reduceMotion ? 0 : 180; easing.type: Easing.InOutSine }
++        NumberAnimation { duration: preview.reduceMotion ? 0 : WindowStyle.dockStackDuration; easing.type: WindowStyle.symmetricCurve }
+     }
+ }
+--- a/linux-desktop/qml/MacosDesktop/DockTile.qml
++++ b/linux-desktop/qml/MacosDesktop/DockTile.qml
+@@ -1,5 +1,6 @@
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ 
+ Item {
+     id: tile
+@@ -10,11 +11,19 @@
+     property real collapse: 0
+     property bool launching: false
+     property real launchLift: 0
+-    onLaunchingChanged: if (launching) launchBounce.restart()
++    onLaunchingChanged: if (launching && !WindowStyle.reduceMotion) launchBounce.restart()
++    Connections {
++        target: WindowStyle
++        function onReduceMotionChanged() {
++            if (!WindowStyle.reduceMotion) return
++            launchBounce.stop()
++            tile.launchLift = 0
++        }
++    }
+     SequentialAnimation {
+         id: launchBounce
+-        NumberAnimation { target: tile; property: "launchLift"; to: Math.min(12, tile.tileSize * 0.2); duration: 105; easing.type: Easing.OutQuad }
+-        NumberAnimation { target: tile; property: "launchLift"; to: 0; duration: 145; easing.type: Easing.InQuad }
++        NumberAnimation { target: tile; property: "launchLift"; to: Math.min(12, tile.tileSize * 0.2); duration: WindowStyle.dockLiftDuration; easing.type: WindowStyle.feedbackCurve }
++        NumberAnimation { target: tile; property: "launchLift"; to: 0; duration: WindowStyle.dockDropDuration; easing.type: WindowStyle.returnCurve }
+     }
+     Accessible.role: Accessible.Button
+     Accessible.name: title
+@@ -173,7 +182,7 @@
+             opacity: tile.running ? (tile.focused ? 1.0 : 0.88) : 0
+             Behavior on opacity {
+                 enabled: !!tile.dockOwner && !tile.dockOwner.reduceExitMotion
+-                NumberAnimation { duration: 145; easing.type: Easing.OutQuad }
++                NumberAnimation { duration: WindowStyle.dockDropDuration; easing.type: WindowStyle.feedbackCurve }
+             }
+         }
+         Text {
+@@ -195,7 +204,7 @@
+             objectName: "dockTileArtwork"
+             opacity: tile.contextSelected ? 0.74 : 1
+             scale: pointer.pressed && !pointer.contextPress && !pointer.suppressClick ? 0.94 : 1
+-            Behavior on scale { NumberAnimation { duration: tile.dockOwner && tile.dockOwner.resolvedDockValue("reduceMotion", false) ? 0 : 85; easing.type: Easing.OutQuad } }
++            Behavior on scale { NumberAnimation { duration: tile.dockOwner && tile.dockOwner.resolvedDockValue("reduceMotion", false) ? 0 : WindowStyle.pressDuration; easing.type: WindowStyle.feedbackCurve } }
+             readonly property bool hasOpticalBounds: Number(tile.opticalMetrics.width || 0) > 0
+             width: hasOpticalBounds ? Number(tile.opticalMetrics.sourceWidth) * tile.artworkScale : tile.artworkSpan
+             height: hasOpticalBounds ? Number(tile.opticalMetrics.sourceHeight) * tile.artworkScale : tile.artworkSpan
+--- a/linux-desktop/qml/MacosDesktop/FinderContent.qml
++++ b/linux-desktop/qml/MacosDesktop/FinderContent.qml
+@@ -1,5 +1,6 @@
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ import QtQuick.Window
+ import QtQuick.Controls
+ import QtCore as Core
+@@ -1211,7 +1212,7 @@
+         parent: content
+         anchors.centerIn: parent
+     }
+-    Popup {
++    MotionPopup {
+         id: quickLook
+         objectName: "finderQuickLook"
+         property var details: ({})
+@@ -1229,8 +1230,8 @@
+         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+         Overlay.modal: Rectangle { color: ThemeTokens.isDark ? "#66060911" : "#410f1726" }
+         background: Rectangle { radius: 14; color: ThemeTokens.windowBackground; border.color: ThemeTokens.border }
+-        enter: Transition { NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 115 } }
+-        exit: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 85 } }
++        showDuration: WindowStyle.windowOpenDuration
++        hideDuration: WindowStyle.windowCloseDuration
+         onClosed: {
+             details = ({})
+             expanded = false
+--- a/linux-desktop/qml/MacosDesktop/FinderFileChooser.qml
++++ b/linux-desktop/qml/MacosDesktop/FinderFileChooser.qml
+@@ -1,6 +1,7 @@
+ // qmllint disable unqualified
+ pragma ComponentBehavior: Bound
+ import QtQuick
++import MacosDesktop.WindowControls
+ import QtQuick.Window
+ import QtQuick.Layouts
+ import QtQuick.Controls as Controls
+@@ -21,11 +22,28 @@
+     readonly property bool icons: mode === "icon"
+     property bool attached: false
+     property bool dismissing: false
++    readonly property int dismissalDuration: dismissing ? revealFade.duration : 0
+     property real revealProgress: 1
+-    onAttachedChanged: if (attached) appear.start()
+-    onDismissingChanged: if (dismissing) { appear.stop(); disappear.start() }
+-    NumberAnimation { id: appear; target: chooser; property: "revealProgress"; from: 0; to: 1; duration: 190; easing.type: Easing.OutCubic }
+-    NumberAnimation { id: disappear; target: chooser; property: "revealProgress"; to: 0; duration: 125; easing.type: Easing.InCubic }
++    onAttachedChanged: if (attached && !dismissing) {
++        revealProgress = 0
++        reveal(true)
++    }
++    onDismissingChanged: reveal(!dismissing)
++    function reveal(showing) {
++        revealFade.stop()
++        revealFade.to = showing ? 1 : 0
++        const duration = showing ? WindowStyle.windowOpenDuration : WindowStyle.windowCloseDuration
++        revealFade.duration = WindowStyle.remaining(duration, revealProgress, revealFade.to)
++        revealFade.easing.type = showing ? WindowStyle.enterCurve : WindowStyle.exitCurve
++        revealFade.start()
++    }
++    NumberAnimation { id: revealFade; target: chooser; property: "revealProgress" }
++    Connections {
++        target: WindowStyle
++        function onReduceMotionChanged() {
++            if (WindowStyle.reduceMotion && revealFade.running) revealFade.complete()
++        }
++    }
+     readonly property bool locked: dismissing || request.busy || request.overwrite
+     property string columnRoot: ""
+     property int filterRevision: 0
+--- a/linux-desktop/qml/MacosDesktop/FocusSettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/FocusSettingsPane.qml
+@@ -1,5 +1,6 @@
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ import MacosDesktop 1.0
+ 
+ Item {
+@@ -72,7 +73,7 @@
+                     Keys.onSpacePressed: if (actionable) focusPane.setFocusEnabled(!focusPane.doNotDisturb)
+                     Keys.onReturnPressed: if (actionable) focusPane.setFocusEnabled(!focusPane.doNotDisturb)
+                     Rectangle { anchors.fill: parent; radius: 11; color: focusPane.doNotDisturb ? ThemeTokens.accent : ThemeTokens.switchOff }
+-                    Rectangle { width: 18; height: 18; radius: 9; y: 2; x: focusPane.doNotDisturb ? 16 : 2; color: ThemeTokens.switchThumb; Behavior on x { NumberAnimation { duration: 140 } } }
++                    Rectangle { width: 18; height: 18; radius: 9; y: 2; x: focusPane.doNotDisturb ? 16 : 2; color: ThemeTokens.switchThumb; Behavior on x { NumberAnimation { duration: WindowStyle.pressDuration; easing.type: WindowStyle.feedbackCurve } } }
+                     MouseArea { anchors.fill: parent; enabled: modeToggle.actionable; acceptedButtons: Qt.AllButtons
+                         onClicked: function(mouse) {
+                             if (focusPane.inputHandler ? focusPane.inputHandler.isPrimaryButton(mouse.button) : mouse.button === Qt.LeftButton)
+--- /dev/null
++++ b/linux-desktop/qml/MacosDesktop/MotionPopup.qml
+@@ -0,0 +1,26 @@
++import QtQuick
++import QtQuick.Controls
++import MacosDesktop.WindowControls
++
++Popup {
++    id: popup
++    property int showDuration: WindowStyle.menuDuration
++    property int hideDuration: showDuration
++    opacity: 0
++    enter: Transition {
++        NumberAnimation {
++            property: "opacity"
++            to: 1
++            duration: WindowStyle.remaining(popup.showDuration, popup.opacity, 1)
++            easing.type: WindowStyle.enterCurve
++        }
++    }
++    exit: Transition {
++        NumberAnimation {
++            property: "opacity"
++            to: 0
++            duration: WindowStyle.remaining(popup.hideDuration, popup.opacity, 0)
++            easing.type: WindowStyle.exitCurve
++        }
++    }
++}
+--- a/linux-desktop/qml/MacosDesktop/MotionTokens.qml
++++ b/linux-desktop/qml/MacosDesktop/MotionTokens.qml
+@@ -1,11 +1,12 @@
+ // qmllint disable unqualified
+ import QtQml
++import MacosDesktop.WindowControls
+ 
+ QtObject {
+     readonly property string evidenceId: "cc-motion-26A434"
+-    readonly property real interpolatingSpringResponse: 0.25
+-    readonly property real springResponse: 0.2
+-    readonly property real auxiliaryResponse: 0.5
+-    readonly property real auxiliaryDamping: 0.85
++    readonly property real interpolatingSpringResponse: WindowStyle.controlCenterDuration / 1000
++    readonly property real springResponse: WindowStyle.controlSpringResponse
++    readonly property real auxiliaryResponse: WindowStyle.auxiliaryResponse
++    readonly property real auxiliaryDamping: WindowStyle.auxiliaryDamping
+     readonly property int sampleRate: 60
+ }
+--- a/linux-desktop/qml/MacosDesktop/SearchField.qml
++++ b/linux-desktop/qml/MacosDesktop/SearchField.qml
+@@ -1,5 +1,6 @@
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ import MacosDesktop 1.0
+ 
+ Item {
+@@ -14,8 +15,8 @@
+         color: ThemeTokens.surfacePressed
+         border.color: ThemeTokens.border
+         border.width: 1
+-        Behavior on color { ColorAnimation { duration: ThemeTokens.transitionDuration; easing.type: Easing.InOutQuad } }
+-        Behavior on border.color { ColorAnimation { duration: ThemeTokens.transitionDuration; easing.type: Easing.InOutQuad } }
++        Behavior on color { ColorAnimation { duration: ThemeTokens.transitionDuration; easing.type: WindowStyle.symmetricCurve } }
++        Behavior on border.color { ColorAnimation { duration: ThemeTokens.transitionDuration; easing.type: WindowStyle.symmetricCurve } }
+     }
+     SettingsSymbol {
+         name: "search"
+--- a/linux-desktop/qml/MacosDesktop/SettingsControl.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsControl.qml
+@@ -1,5 +1,6 @@
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ import MacosDesktop 1.0
+ 
+ Item {
+@@ -46,7 +47,7 @@
+         Rectangle {
+             width: 16; height: 16; radius: 8; y: 2; x: control.value ? 18 : 2
+             color: ThemeTokens.switchThumb
+-            Behavior on x { NumberAnimation { duration: ThemeTokens.transitionDuration; easing.type: Easing.OutCubic } }
++            Behavior on x { NumberAnimation { duration: ThemeTokens.transitionDuration; easing.type: WindowStyle.enterCurve } }
+         }
+     }
+     MouseArea {
+--- a/linux-desktop/qml/MacosDesktop/SettingsSection.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsSection.qml
+@@ -1,5 +1,6 @@
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ import QtQuick.Window
+ import QtQuick.Controls as QQC
+ import MacosDesktop 1.0
+@@ -124,7 +125,7 @@
+                         width: 36; height: 20; radius: 10
+                         color: row.enabledState ? ThemeTokens.accent : ThemeTokens.switchOff
+                         opacity: row.writable ? 1 : 0.55; visible: row.hasToggle
+-                        Rectangle { width: 16; height: 16; radius: 8; y: 2; x: row.enabledState ? 18 : 2; color: ThemeTokens.switchThumb; Behavior on x { NumberAnimation { duration: 140 } } }
++                        Rectangle { width: 16; height: 16; radius: 8; y: 2; x: row.enabledState ? 18 : 2; color: ThemeTokens.switchThumb; Behavior on x { NumberAnimation { duration: WindowStyle.pressDuration; easing.type: WindowStyle.feedbackCurve } } }
+                         MouseArea {
+                             anchors.fill: parent; acceptedButtons: Qt.LeftButton | Qt.RightButton; enabled: row.writable
+                             onClicked: function(mouse) { if (!section.primary(mouse.button)) return; var next = !row.enabledState; if (section.applyToggle(modelData, next)) row.enabledState = next }
+--- a/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
+@@ -1,5 +1,6 @@
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ import MacosDesktop 1.0
+ 
+ Item {
+@@ -147,7 +148,7 @@
+     Rectangle {
+         anchors.fill: parent
+         color: ThemeTokens.sidebarBackground
+-        Behavior on color { ColorAnimation { duration: ThemeTokens.transitionDuration; easing.type: Easing.InOutQuad } }
++        Behavior on color { ColorAnimation { duration: ThemeTokens.transitionDuration; easing.type: WindowStyle.symmetricCurve } }
+     }
+     SearchField {
+         id: sidebarSearch
+--- a/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
+@@ -253,7 +253,7 @@
+                 anchors.top: parent.top
+                 anchors.bottom: parent.bottom
+                 color: ThemeTokens.windowBackground
+-                Behavior on color { ColorAnimation { duration: ThemeTokens.transitionDuration; easing.type: Easing.InOutQuad } }
++                Behavior on color { ColorAnimation { duration: ThemeTokens.transitionDuration; easing.type: WindowStyle.symmetricCurve } }
+             }
+             SettingsSidebar {
+                 id: sidebar
+--- a/linux-desktop/qml/MacosDesktop/StatusNotifierTray.qml
++++ b/linux-desktop/qml/MacosDesktop/StatusNotifierTray.qml
+@@ -1,4 +1,5 @@
+ import QtQuick
++import MacosDesktop.WindowControls
+ import QtQuick.Controls
+ 
+ Item {
+@@ -64,10 +65,11 @@
+                     id: pulse
+                     property real opacity: 1
+                     SequentialAnimation on opacity {
+-                        running: iconDelegate.status === "NeedsAttention"
++                        running: !WindowStyle.reduceMotion && iconDelegate.status === "NeedsAttention"
++                        onStopped: pulse.opacity = 1
+                         loops: Animation.Infinite
+-                        NumberAnimation { to: 0.45; duration: 550 }
+-                        NumberAnimation { to: 1; duration: 550 }
++                        NumberAnimation { to: 0.45; duration: WindowStyle.attentionDuration }
++                        NumberAnimation { to: 1; duration: WindowStyle.attentionDuration }
+                     }
+                 }
+                 HoverHandler { id: pointer }
+--- a/linux-desktop/qml/MacosDesktop/ThemeTokens.qml
++++ b/linux-desktop/qml/MacosDesktop/ThemeTokens.qml
+@@ -2,6 +2,7 @@
+ // qmllint disable unqualified
+ import QtQml
+ import QtQuick
++import MacosDesktop.WindowControls
+ 
+ QtObject {
+     id: theme
+@@ -77,7 +78,7 @@
+     readonly property color switchThumb: theme.isDark ? "#f2f2f7" : "#ffffff"
+     readonly property color shadow: theme.isDark ? "#99000000" : "#26000000"
+     readonly property color dimOverlay: "#66000000"
+-    readonly property int transitionDuration: 180
++    readonly property int transitionDuration: WindowStyle.pressDuration
+ 
+     function setMode(value) {
+         if (value === "auto") value = "system"
+--- a/linux-desktop/qml/MacosDesktop/TopBar.qml
++++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+@@ -549,7 +549,7 @@
+     readonly property bool materialFallback: bar.reduceTransparency || GraphicsInfo.api === GraphicsInfo.Software
+     property bool menuBarVisible: !bar.autoHide || bar.revealHold || bar.inputMenuOpen || bar.controlCenterOpen || bar.activeRightPopup !== ""
+     property real chromeOpacity: bar.menuBarVisible ? 1 : 0
+-    Behavior on chromeOpacity { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
++    Behavior on chromeOpacity { NumberAnimation { duration: WindowStyle.menuDuration; easing.type: WindowStyle.enterCurve } }
+     property bool controlCenterOpen: false
+     property string activeRightPopup: ""
+     property bool revealHold: false
+@@ -593,7 +593,7 @@
+     }
+     height: bar.fullscreenBand ? bar.fullscreenBandHeight : bar.menuBarVisible ? bar.nominalHeight : 2
+     opacity: bar.fullscreenBand ? 1 : bar.chromeOpacity
+-    Behavior on height { enabled: !bar.fullscreenBand; NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
++    Behavior on height { enabled: !bar.fullscreenBand; NumberAnimation { duration: WindowStyle.menuDuration; easing.type: WindowStyle.enterCurve } }
+ 
+     function moduleMode(moduleID) {
+         var values = bar.menuState.moduleVisibility || ({})
+@@ -1011,7 +1011,7 @@
+         target: bar.applicationMenu
+         function onMenuClosed() { if (applicationPopup.visible) applicationPopup.close() }
+     }
+-    Popup {
++    MotionPopup {
+         id: applicationPopup
+         objectName: "exportedApplicationMenu"
+         parent: bar.panelWindow ? bar.panelWindow.contentItem : bar
+@@ -1037,7 +1037,7 @@
+         }
+     }
+ 
+-    Popup {
++    MotionPopup {
+         id: sessionMenu
+         objectName: "appleSessionMenu"
+         parent: bar.panelWindow ? bar.panelWindow.contentItem : bar
+--- a/linux-desktop/qml/MacosDesktop/WifiSettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/WifiSettingsPane.qml
+@@ -1,5 +1,6 @@
+ // qmllint disable unqualified
+ import QtQuick
++import MacosDesktop.WindowControls
+ import QtQuick.Window
+ import MacosDesktop 1.0
+ 
+@@ -431,7 +432,7 @@
+                         Accessible.onToggleAction: toggle()
+                         Keys.onSpacePressed: toggle()
+                         Rectangle { anchors.fill: parent; radius: 10; color: wifiService && wifiService.wifiEnabled ? ThemeTokens.accent : ThemeTokens.switchOff; border.width: wifiToggle.activeFocus ? 2 : 0; border.color: ThemeTokens.textStrong }
+-                        Rectangle { width: 26; height: 16; radius: 8; y: 2; x: wifiService && wifiService.wifiEnabled ? 16 : 2; color: ThemeTokens.switchThumb; Behavior on x { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } } }
++                        Rectangle { width: 26; height: 16; radius: 8; y: 2; x: wifiService && wifiService.wifiEnabled ? 16 : 2; color: ThemeTokens.switchThumb; Behavior on x { NumberAnimation { duration: WindowStyle.pressDuration; easing.type: WindowStyle.enterCurve } } }
+                         MouseArea { anchors.fill: parent; acceptedButtons: Qt.LeftButton | Qt.RightButton; onClicked: function(mouse) { if (wifiPane.primary(mouse.button)) wifiToggle.toggle() } }
+                     }
+                 }
+@@ -492,7 +493,11 @@
+                             model: 8
+                             Rectangle { x: 6; y: 0; width: 2; height: 4; radius: 1; color: ThemeTokens.mutedText; opacity: (index + 1) / 8; transform: Rotation { origin.x: 1; origin.y: 7; angle: index * 45 } }
+                         }
+-                        RotationAnimation on rotation { from: 0; to: 360; duration: 800; loops: Animation.Infinite; running: wifiScanIndicator.visible && wifiPane.visible }
++                        RotationAnimation on rotation {
++                            from: 0; to: 360; duration: WindowStyle.scanDuration
++                            loops: Animation.Infinite
++                            running: !WindowStyle.reduceMotion && wifiScanIndicator.visible && wifiPane.visible
++                        }
+                     }
+                 }
+                 Rectangle {
+--- a/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
++++ b/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
+@@ -1,4 +1,5 @@
+ import QtQuick
++import MacosDesktop.WindowControls
+ 
+ StatusPopupFrame {
+     id: popup
+@@ -82,7 +83,7 @@
+                 Accessible.checkable: true
+                 Accessible.checked: wifiService && wifiService.available && wifiService.wifiEnabled
+                 Rectangle { anchors.fill: parent; radius: 13; color: radioSwitch.Accessible.checked ? ThemeTokens.accent : ThemeTokens.switchOff }
+-                Rectangle { width: 22; height: 22; radius: 11; y: 2; x: radioSwitch.Accessible.checked ? 18 : 2; color: ThemeTokens.switchThumb; Behavior on x { NumberAnimation { duration: 130 } } }
++                Rectangle { width: 22; height: 22; radius: 11; y: 2; x: radioSwitch.Accessible.checked ? 18 : 2; color: ThemeTokens.switchThumb; Behavior on x { NumberAnimation { duration: WindowStyle.pressDuration; easing.type: WindowStyle.feedbackCurve } } }
+                 TapHandler {
+                     enabled: wifiService && wifiService.available && !wifiService.busy
+                     acceptedButtons: Qt.LeftButton
+--- a/linux-desktop/qml/MacosDesktop/WindowFrame.qml
++++ b/linux-desktop/qml/MacosDesktop/WindowFrame.qml
+@@ -26,7 +26,7 @@
+     property real emphasis: frameActive ? 1 : 0
+     Behavior on emphasis {
+         enabled: !WindowStyle.reduceMotion && !frame.flushEdges
+-        NumberAnimation { duration: WindowStyle.transition; easing.type: Easing.OutCubic }
++        NumberAnimation { duration: WindowStyle.transition; easing.type: WindowStyle.enterCurve }
+     }
+     function strength(inactive, active) { return inactive + (active - inactive) * emphasis }
+     property real trafficLightsCenterY: titleBarHeight / 2
+@@ -79,7 +79,7 @@
+         bottomLeftRadius: frame.cornerRadius
+         bottomRightRadius: frame.cornerRadius
+         color: ThemeTokens.windowBackground
+-        Behavior on color { ColorAnimation { duration: WindowStyle.transition; easing.type: Easing.OutCubic } }
++        Behavior on color { ColorAnimation { duration: WindowStyle.transition; easing.type: WindowStyle.enterCurve } }
+     }
+     Rectangle {
+         objectName: "windowToolbarMaterial"
+@@ -92,7 +92,7 @@
+         topLeftRadius: frame.cornerRadius
+         topRightRadius: frame.cornerRadius
+         border.width: 0
+-        Behavior on color { ColorAnimation { duration: WindowStyle.transition; easing.type: Easing.OutCubic } }
++        Behavior on color { ColorAnimation { duration: WindowStyle.transition; easing.type: WindowStyle.enterCurve } }
+     }
+     Row {
+         id: trafficRow
+--- a/linux-desktop/qml/MacosDesktop/qmldir
++++ b/linux-desktop/qml/MacosDesktop/qmldir
+@@ -3,6 +3,7 @@
+ TypographyTokens 1.0 TypographyTokens.qml
+ MaterialTokens 1.0 MaterialTokens.qml
+ MotionTokens 1.0 MotionTokens.qml
++MotionPopup 1.0 MotionPopup.qml
+ singleton ThemeTokens 1.0 ThemeTokens.qml
+ singleton SettingsLayout 1.0 SettingsLayout.qml
+ DockPreviewState 1.0 DockPreviewState.qml
+--- a/linux-desktop/qml/shared/WindowControls.qml
++++ b/linux-desktop/qml/shared/WindowControls.qml
+@@ -71,10 +71,10 @@
+                 opacity: controls.frameActive || controls.hoveredButton >= 0 || button.activeFocus
+                          ? 1 : WindowStyle.inactiveControls
+                 Behavior on opacity {
+-                    NumberAnimation { duration: WindowStyle.transition; easing.type: Easing.OutCubic }
++                    NumberAnimation { duration: WindowStyle.transition; easing.type: WindowStyle.enterCurve }
+                 }
+                 Behavior on color {
+-                    ColorAnimation { duration: WindowStyle.reduceMotion ? 0 : WindowStyle.pressDuration; easing.type: Easing.OutCubic }
++                    ColorAnimation { duration: WindowStyle.pressDuration; easing.type: WindowStyle.enterCurve }
+                 }
+                 radius: width / 2
+                 antialiasing: true
+--- a/linux-desktop/src/applications/qt_compositor_backend.cpp
++++ b/linux-desktop/src/applications/qt_compositor_backend.cpp
+@@ -1263,15 +1263,17 @@
+ }
+ 
+ bool QtCompositorBackend::setWorkAreaGeometry(int x, int y, int width, int height,
+-                                                int fullscreenMenuTopInset)
++                                                int fullscreenMenuTopInset, bool reduceMotion)
+ {
+     const QRect geometry(x, y, width, height);
+     if (width <= 0 || height <= 0 || fullscreenMenuTopInset < 0) return false;
+     if (geometry == m_workAreaRequested
+         && fullscreenMenuTopInset == m_fullscreenMenuTopInsetRequested
++        && reduceMotion == m_reduceMotionRequested
+         && m_workAreaRevision != 0) { retryPending(); return true; }
+     m_workAreaRequested = geometry;
+     m_fullscreenMenuTopInsetRequested = fullscreenMenuTopInset;
++    m_reduceMotionRequested = reduceMotion;
+     ++m_workAreaRevision;
+     m_workAreaPending = true;
+     m_workAreaRejected = false;
+@@ -1344,7 +1346,8 @@
+         && (!m_workAreaRejected || m_workAreaRejectedSnapshot < m_snapshotSerial)) {
+         sendCommand(QStringLiteral("setWorkAreaGeometry"),
+                     {{QStringLiteral("geometry"), rectObject(QRectF(m_workAreaRequested))},
+-                     {QStringLiteral("fullscreenMenuTopInset"), m_fullscreenMenuTopInsetRequested}},
++                     {QStringLiteral("fullscreenMenuTopInset"), m_fullscreenMenuTopInsetRequested},
++                     {QStringLiteral("reduceMotion"), m_reduceMotionRequested}},
+                     QStringLiteral("compositor work area request failed"), nullptr, {}, {}, BindingAction::None,
+                     false, {}, 0, true, m_workAreaRequested, m_workAreaRevision, false, {}, {}, {});
+     }
+--- a/linux-desktop/src/applications/qt_compositor_backend.h
++++ b/linux-desktop/src/applications/qt_compositor_backend.h
+@@ -88,7 +88,7 @@
+                        const QString &edge, const QString &outputId);
+     bool setOutputGeometry(int x, int y, int width, int height);
+     Q_INVOKABLE bool setWorkAreaGeometry(int x, int y, int width, int height,
+-                                         int fullscreenMenuTopInset = 0);
++                                         int fullscreenMenuTopInset = 0, bool reduceMotion = false);
+     QString inputSource() const { return m_inputSource; }
+     QString activeWallpaper() const { return m_activeWallpaper; }
+     Q_INVOKABLE void setWslWallpaper(const QString &id);
+@@ -259,6 +259,7 @@
+     int m_fullscreenMenuTopInset=0;
+     QRect m_workAreaRequested;
+     int m_fullscreenMenuTopInsetRequested = 0;
++    bool m_reduceMotionRequested = false;
+     quint64 m_workAreaRevision = 0;
+     quint64 m_workAreaAppliedRevision = 0;
+     bool m_workAreaPending = false;
+--- a/linux-desktop/src/finder/file_chooser_portal.cpp
++++ b/linux-desktop/src/finder/file_chooser_portal.cpp
+@@ -601,7 +601,8 @@
+         window->setProperty("dismissing", true);
+         // A portal Close or a lost caller can still dispose of this request
+         // immediately. Never deliver a late result to a reused request path.
+-        QTimer::singleShot(145, request, [this, key, request, response, results] {
++        const int duration = window->property("dismissalDuration").toInt();
++        QTimer::singleShot(duration, Qt::PreciseTimer, request, [this, key, request, response, results] {
+             const auto current = m_pending.value(key);
+             if (current && current->controller == request) finish(key, response, results);
+         });
+--- a/linux-desktop/src/wayland_shell.cpp
++++ b/linux-desktop/src/wayland_shell.cpp
+@@ -359,10 +359,10 @@
+ }
+ 
+ bool WaylandShell::setWorkAreaGeometry(int x, int y, int width, int height,
+-                                        int fullscreenMenuTopInset)
++                                        int fullscreenMenuTopInset, bool reduceMotion)
+ {
+     return m_qtCompositor
+-        && m_qtCompositor->setWorkAreaGeometry(x, y, width, height, fullscreenMenuTopInset);
++        && m_qtCompositor->setWorkAreaGeometry(x, y, width, height, fullscreenMenuTopInset, reduceMotion);
+ }
+ 
+ bool WaylandShell::switchSpace(const QString &spaceId)
+--- a/linux-desktop/src/wayland_shell.h
++++ b/linux-desktop/src/wayland_shell.h
+@@ -71,7 +71,7 @@
+     Q_INVOKABLE bool requestDesktopRefresh();
+ #ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
+     Q_INVOKABLE bool setWorkAreaGeometry(int x, int y, int width, int height,
+-                                         int fullscreenMenuTopInset = 0);
++                                         int fullscreenMenuTopInset = 0, bool reduceMotion = false);
+     Q_INVOKABLE bool switchSpace(const QString &spaceId);
+     Q_INVOKABLE bool switchSpaceRelative(int delta);
+     Q_INVOKABLE bool toggleOverview();
+--- a/linux-desktop/src/window_transition.cpp
++++ b/linux-desktop/src/window_transition.cpp
+@@ -121,7 +121,7 @@
+  bool originalTransparent=false,originalNoFocus=false,normalKnown=false; quint64 generation=0;
+  QVariantAnimation animation; QMetaObject::Connection firstFrame; InputShape originalInputShape;
+  WindowTransitionEntry(WindowTransitions*o,QQuickWindow*w):QObject(o),owner(o),source(w) {
+-  animation.setParent(this);animation.setEasingCurve(QEasingCurve::Linear);
++  animation.setParent(this);animation.setEasingCurve(PlanuxFrame::meshCurve);
+   connect(&animation,&QVariantAnimation::valueChanged,this,[this](const QVariant&v){progress=v.toReal();if(mesh)mesh->setProgress(progress);owner->changed();});
+   connect(&animation,&QVariantAnimation::finished,this,[this]{complete(generation);});
+   observeGeometry();
+@@ -243,7 +243,19 @@
+ WindowTransitions::WindowTransitions(QObject*p):QObject(p) {}
+ WindowTransitions::~WindowTransitions(){auto list=m_entries.values();m_entries.clear();for(auto e:list){e->cancel();delete e;}}
+ bool WindowTransitions::active() const {for(auto e:m_entries)if(e->active)return true;return false;}
+-void WindowTransitions::setEnabled(bool b){if(m_enabled==b)return;m_enabled=b;emit enabledChanged();}
++void WindowTransitions::setEnabled(bool enabled)
++{
++ if(m_enabled==enabled)return;
++ m_enabled=enabled;
++ if(!enabled){
++  const auto windows=m_entries.keys();
++  for(auto *window:windows){
++   auto *current=m_entries.value(window);
++   if(current&&current->active)current->nativeFallback(current->goal==1,"animation disabled");
++  }
++ }
++ emit enabledChanged();
++}
+ void WindowTransitions::setDurationMs(int ms){ms=std::clamp(ms,1,5000);if(ms==m_durationMs)return;m_durationMs=ms;emit durationMsChanged();}
+ void WindowTransitions::changed(){emit activeChanged();emit stateChanged();}
+ WindowTransitionEntry*WindowTransitions::entry(QQuickWindow*w){
+--- a/linux-desktop/src/window_transition.h
++++ b/linux-desktop/src/window_transition.h
+@@ -1,4 +1,5 @@
+ #pragma once
++#include "../planuxwindowstyle.h"
+ #include <QObject>
+ #include <QPointer>
+ #include <QRectF>
+@@ -39,5 +40,5 @@
+  void changed();
+  QHash<QQuickWindow*,WindowTransitionEntry*> m_entries;
+  bool m_enabled=true;
+- int m_durationMs=500;
++ int m_durationMs=PlanuxFrame::minimizeDuration;
+ };

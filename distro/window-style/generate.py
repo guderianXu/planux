@@ -6,19 +6,36 @@ from string import Template
 
 
 def render(target, values):
+    motion = json.loads(Path(__file__).with_name("motion.json").read_text(encoding="utf-8"))
+    durations = motion["durations"]
+    if not all(type(value) is int and value > 0 for value in durations.values()):
+        raise ValueError("Motion durations must be positive integer milliseconds")
+    values = {**values, **durations}
     if target == "qml":
         yield "pragma Singleton\nimport QtQuick\n\nQtObject {"
         for key, value in values.items():
             kind = {int: "int", float: "real", str: "color"}[type(value)]
-            yield f"    readonly property {kind} {key}: {json.dumps(value)}"
-        yield "    property bool reduceMotion: false"
-        yield "    readonly property int transition: reduceMotion ? 0 : focusDuration"
+            prefix = "reduceMotion ? 0 : " if key in durations else ""
+            yield f"    readonly property {kind} {key}: {prefix}{json.dumps(value)}"
+        for key, curve in motion["curves"].items():
+            yield f"    readonly property int {key}: Easing.{curve}"
+        for key, value in motion["spring"].items():
+            yield f"    readonly property real {key}: {value}"
+        yield "    readonly property bool platformReducedMotion: !!Application.styleHints.accessibility"
+        yield "        && Application.styleHints.accessibility.motionPreference === Qt.MotionPreference.ReducedMotion"
+        yield "    property bool reduceMotion: platformReducedMotion"
+        yield "    readonly property int transition: focusDuration"
+        yield "    function remaining(duration, start, end) {"
+        yield "        return reduceMotion ? 0 : Math.round(duration * Math.min(1, Math.abs(end - start)))"
+        yield "    }"
         yield "}"
     elif target == "cpp":
-        yield "#pragma once\nnamespace PlanuxFrame {"
-        for key, value in values.items():
+        yield "#pragma once\n#include <QEasingCurve>\nnamespace PlanuxFrame {"
+        for key, value in {**values, **motion["spring"]}.items():
             literal = value.replace("#", "0x") if isinstance(value, str) else value
             yield f"inline constexpr auto {key} = {literal};"
+        for key, curve in motion["curves"].items():
+            yield f"inline constexpr auto {key} = QEasingCurve::{curve};"
         yield "}"
     elif target in ("gtk", "gtk-dark"):
         # GTK 3's title button box adds its own spacing between hit areas.
@@ -37,6 +54,10 @@ def render(target, values):
                 "px" if isinstance(value, int) and key != "titleWeight" else "")
             yield f"  --planux-{key}: {value}{unit};"
         yield "}"
+        yield "@media (prefers-reduced-motion: reduce) { :root {"
+        for key in durations:
+            yield f"  --planux-{key}: 0ms;"
+        yield "} }"
 
 
 if __name__ == "__main__":

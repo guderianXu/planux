@@ -1,0 +1,208 @@
+Subject: [PATCH] Compose outer frames for clients that own only their title bar
+
+--- a/linux-desktop/compositor/compositor_window.cpp
++++ b/linux-desktop/compositor/compositor_window.cpp
+@@ -119,8 +119,18 @@
+     handleSurfaceDestroyed();
+ }
+ 
++// Opt in only main windows that paint a title bar but no outer decoration.
++// Other CSD clients may already include transparent shadow margins.
++bool CompositorWindow::clientTitleFrame() const
++{
++    if (!m_toplevel || m_x11 || m_attachedSheet || !m_shellRole.isEmpty() || parentToplevel())
++        return false;
++    return m_appId == QStringLiteral("clash-verge");
++}
++
+ bool CompositorWindow::serverDecorated() const
+ {
++    if (clientTitleFrame()) return false;
+     return !m_attachedSheet && m_shellRole.isEmpty() && (m_x11 ? m_x11Decorated
+         : m_toplevel && m_toplevel->decorationMode() == QWaylandXdgToplevel::ServerSideDecoration);
+ }
+@@ -679,6 +689,7 @@
+     result.insert(QStringLiteral("applicationMenu"), m_applicationMenu);
+     result.insert(QStringLiteral("role"), QStringLiteral("toplevel"));
+     result.insert(QStringLiteral("managedToplevel"), !m_x11 || m_x11Managed);
++    if (clientTitleFrame()) result.insert(QStringLiteral("clientOuterFrame"), !m_fullscreen && !m_maximized);
+     result.insert(QStringLiteral("shellRole"), m_shellRole.isEmpty() ? QVariant() : QVariant(m_shellRole));
+     result.insert(QStringLiteral("spaceId"), m_spaceId);
+     result.insert(QStringLiteral("visibleOnCurrentSpace"), m_visibleOnCurrentSpace);
+--- a/linux-desktop/compositor/compositor_window.h
++++ b/linux-desktop/compositor/compositor_window.h
+@@ -48,6 +48,7 @@
+     Q_PROPERTY(QString genieDockEdge READ genieDockEdge NOTIFY stateChanged)
+     Q_PROPERTY(bool sheetBlocked READ sheetBlocked NOTIFY sheetBlockedChanged)
+     Q_PROPERTY(QString shellRole READ shellRole NOTIFY stateChanged)
++    Q_PROPERTY(bool clientTitleFrame READ clientTitleFrame NOTIFY stateChanged)
+     Q_PROPERTY(bool serverDecorated READ serverDecorated NOTIFY stateChanged)
+     Q_PROPERTY(bool serverResizeFrame READ serverResizeFrame NOTIFY stateChanged)
+     Q_PROPERTY(bool fullscreenControlsAllowed READ fullscreenControlsAllowed NOTIFY stateChanged)
+@@ -152,6 +153,7 @@
+     /** Return whether the owned Shell registered this window's frame.
+      * Owner thread only. No parameters, mutation, I/O or exceptions. */
+     bool ownedShellFrame() const { return m_ownedShellFrame; }
++    bool clientTitleFrame() const;
+     bool serverDecorated() const;
+     /** Return whether the compositor supplies resize grips for this frame.
+      * Uses cached decoration and Shell role state on the compositor thread.
+--- a/linux-desktop/compositor/compositor_scene.cpp
++++ b/linux-desktop/compositor/compositor_scene.cpp
+@@ -65,7 +65,8 @@
+         }
+     }
+     const auto offset = w->spaceTransitionVisible() ? w->spaceTransitionOffset() : 0;
+-    return OutputBindings::visible(area,bounds,title,title ? PlanuxFrame::shadowExtent : 0,offset)
++    const bool shadow = title || (w->clientTitleFrame() && !w->maximized() && !w->fullscreen());
++    return OutputBindings::visible(area,bounds,title,shadow ? PlanuxFrame::shadowExtent : 0,offset)
+         || registry->hasSurfaceChildren(w);
+ }
+ 
+--- a/linux-desktop/compositor/compositor_surface_item.h
++++ b/linux-desktop/compositor/compositor_surface_item.h
+@@ -18,6 +18,7 @@
+ {
+     Q_OBJECT
+     Q_PROPERTY(QVariantList inputMask READ inputMask WRITE setInputMask NOTIFY inputMaskChanged)
++    Q_PROPERTY(bool roundedFrame READ roundedFrame WRITE setRoundedFrame NOTIFY roundedFrameChanged)
+     Q_PROPERTY(bool panelSurface READ panelSurface WRITE setPanelSurface NOTIFY panelSurfaceChanged)
+ 
+   public:
+@@ -38,17 +39,23 @@
+     void setInputMask(const QVariantList &mask);
+     bool panelSurface() const { return m_panelSurface; }
+     void setPanelSurface(bool panel);
++    bool roundedFrame() const { return m_roundedFrame; }
++    void setRoundedFrame(bool enabled) {
++        if (m_roundedFrame == enabled) return;
++        m_roundedFrame = enabled;
++        update();
++        emit roundedFrameChanged();
++    }
+ 
+   signals:
+     void inputMaskChanged();
+     void panelSurfaceChanged();
++    void roundedFrameChanged();
+     void primaryPress();
+     void pointerInteractionEnded();
+ 
+   protected:
+-#ifdef MACOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
+     QSGNode *updatePaintNode(QSGNode *, UpdatePaintNodeData *) override;
+-#endif
+     bool contains(const QPointF &point) const override;
+     void wheelEvent(QWheelEvent *event) override;
+     void mousePressEvent(QMouseEvent *event) override;
+@@ -57,6 +64,8 @@
+     void mouseUngrabEvent() override;
+ 
+   private:
++    bool m_roundedFrame = false;
++    QSGNode *updateSurfaceNode(QSGNode *, UpdatePaintNodeData *);
+     void claimToplevelStatePolicy();
+     bool acceptsPoint(const QPointF &point, bool includeHoverOnly = true) const;
+ #ifdef MACOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
+--- a/linux-desktop/compositor/compositor_surface_item.cpp
++++ b/linux-desktop/compositor/compositor_surface_item.cpp
+@@ -1,5 +1,7 @@
+ #include "compositor_surface_item.h"
+ #include "client_pointer.h"
++#include "../planuxwindowstyle.h"
++#include <QtQuick/private/qquickclipnode_p.h>
+ #include "xwayland_drag_bridge.h"
+ 
+ #include <QMouseEvent>
+@@ -15,6 +17,45 @@
+ #include <QWaylandSurface>
+ #endif
+ 
++namespace {
++// Only mask the submitted buffer. Qt Wayland parents popup items under the
++// surface, so setting Item.clip here would cut off menus outside its bounds.
++class SurfaceFrameClip final : public QQuickDefaultClipNode {
++public:
++    explicit SurfaceFrameClip(const QRectF &rect) : QQuickDefaultClipNode(rect) {
++        setRadius(PlanuxFrame::radius);
++    }
++};
++}
++
++QSGNode *CompositorSurfaceItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *data)
++{
++    auto *frame = dynamic_cast<SurfaceFrameClip *>(old);
++    if (m_roundedFrame != bool(frame)) {
++        delete old;
++        old = nullptr;
++        frame = nullptr;
++    }
++    if (!m_roundedFrame) return updateSurfaceNode(old, data);
++    auto *content = updateSurfaceNode(frame ? frame->firstChild() : nullptr, data);
++    if (!content) {
++        delete frame;
++        return nullptr;
++    }
++    if (!frame) frame = new SurfaceFrameClip(boundingRect());
++    if (frame->rect() != boundingRect()) frame->setRect(boundingRect());
++    frame->update();
++    if (!content->parent()) frame->appendChildNode(content);
++    return frame;
++}
++
++#ifndef MACOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
++QSGNode *CompositorSurfaceItem::updateSurfaceNode(QSGNode *old, UpdatePaintNodeData *data)
++{
++    return QWaylandQuickShellSurfaceItem::updatePaintNode(old, data);
++}
++#endif
++
+ CompositorSurfaceItem::CompositorSurfaceItem(QQuickItem *parent) : QWaylandQuickShellSurfaceItem(parent)
+ {
+     setFocusOnClick(false);
+@@ -344,7 +385,7 @@
+         return m_gpuProvider;
+     return QWaylandQuickShellSurfaceItem::textureProvider();
+ }
+-QSGNode *CompositorSurfaceItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *data)
++QSGNode *CompositorSurfaceItem::updateSurfaceNode(QSGNode *old, UpdatePaintNodeData *data)
+ {
+     const auto ref = view()->currentBuffer();
+     const auto *marker = dynamic_cast<DirectScanout::Marker *>(old);
+--- a/linux-desktop/compositor/qml/CompositorWindowItem.qml
++++ b/linux-desktop/compositor/qml/CompositorWindowItem.qml
+@@ -272,11 +272,24 @@
+         vertexShader: "qrc:/shaders/dock-genie.vert.qsb"
+     }
+     opacity: windowPresentationOpacity
+-    // CSD clients already own their shadows. Keep popup surfaces unmasked.
++    readonly property bool frameClient: !!windowObject && windowObject.clientTitleFrame
++        && !windowObject.maximized && !windowObject.fullscreen
++    Rectangle {
++        anchors.fill: parent
++        z: 1
++        visible: root.frameClient
++        color: "transparent"
++        radius: WindowStyle.radius
++        border.width: WindowStyle.border
++        border.color: Application.styleHints.colorScheme === Qt.Dark ? "white" : "black"
++        opacity: root.windowObject && root.windowObject.active
++            ? WindowStyle.borderAlpha : WindowStyle.inactiveBorderAlpha
++        Behavior on opacity { NumberAnimation { duration: WindowStyle.transition; easing.type: Easing.OutCubic } }
++    }
+     WindowShadow {
+         anchors.fill: parent
+         z: -1
+-        visible: root.titleBarHeight > 0 && !root.genieActive && root.windowObject
++        visible: (root.titleBarHeight > 0 || root.frameClient) && !root.genieActive && root.windowObject
+                  && !root.windowObject.maximized && !root.windowObject.fullscreen
+         strength: root.windowObject && root.windowObject.active
+                   ? WindowStyle.shadowAlpha : WindowStyle.inactiveShadowAlpha
+@@ -345,6 +358,7 @@
+ 
+     CompositorSurfaceItem {
+         id: surfaceItem
++        roundedFrame: root.frameClient
+         anchors.fill: parent
+         anchors.topMargin: root.titleBarHeight
+         // A secondary scene needs a view, never another XDG integration,

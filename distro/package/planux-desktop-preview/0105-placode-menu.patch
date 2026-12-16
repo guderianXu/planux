@@ -1,0 +1,103 @@
+Subject: [PATCH] Accept foreground PlaCode menus on native Wayland
+
+--- a/linux-desktop/src/global_menu.cpp
++++ b/linux-desktop/src/global_menu.cpp
+@@ -6,6 +6,7 @@
+ #include "gtk_menu_source.h"
+ #include "x11_menu_probe.h"
+ #include "steam_menu_shortcuts.h"
++#include "placode_menu.h"
+ #include <QDBusError>
+ #include <QDBusPendingCallWatcher>
+ #include <QDBusPendingReply>
+@@ -21,6 +22,11 @@
+     : QObject(parent), m_bus(std::move(bus)), m_gtk(new GtkMenuSource(this)),
+       m_x11Probe(new X11MenuProbe(std::move(probeExecutable), probeTimeoutMs, this))
+ {
++    m_placode = new PlacodeMenu(this);
++    m_placode->publish = [this](const QVariantList &rows) {
++        if (qEnvironmentVariableIsSet("PLANUX_MENU_TRACE")) qInfo() << "Placode layout" << rows.size();
++        publishTree(rows);
++    };
+     m_steamShortcuts = new SteamMenuShortcuts(this);
+     connect(m_steamShortcuts, &SteamMenuShortcuts::finished, this,
+         [this](bool dispatched, const QString &error) {
+@@ -72,6 +78,7 @@
+ QString GlobalMenuModel::menuOrigin() const
+ {
+     if (!available()) return {};
++    if (m_placode->active()) return QStringLiteral("placode");
+     if (m_steamFallback) return QStringLiteral("steam-shortcuts");
+     return m_owner.isEmpty() ? QStringLiteral("gtk") : QStringLiteral("dbusmenu");
+ }
+@@ -90,6 +97,7 @@
+     const bool identityChanged = window.value("token") != m_window.value("token")
+         || window.value("x11Window") != m_window.value("x11Window")
+         || window.value("windowId") != m_window.value("windowId")
++        || window.value("clientPid") != m_window.value("clientPid")
+         || window.value("appId") != m_window.value("appId")
+         || window.value("wmClass") != m_window.value("wmClass")
+         || window.value("wmInstance") != m_window.value("wmInstance")
+@@ -99,6 +107,7 @@
+     if (identityChanged || window.isEmpty()) {
+         resetEndpoint();
+         if (!guard || m_window != window) return;
++        m_placode->focus(window);
+         discover();
+     }
+     if (guard && m_window == window) emit windowChanged();
+@@ -114,6 +123,7 @@
+     m_x11Probe->cancel();
+     m_lookupPending = false; m_busy = false; m_layoutDirty = false;
+     m_owner.clear(); m_path.clear(); m_tree.clear(); m_titles.clear(); m_error.clear();
++    m_placode->reset();
+     m_steamFallback = false;
+     m_steamShortcuts->clear();
+     m_gtk->clear();
+@@ -300,7 +310,9 @@
+     for (const auto &column : m_columns) for (const auto &v : column.toList()) shown |= v.toMap().value("id").toInt() == id;
+     if (!shown) return;
+     QPointer<GlobalMenuModel> guard(this);
+-    if (m_steamFallback) {
++    if (m_placode->active()) {
++        m_placode->trigger(id);
++    } else if (m_steamFallback) {
+         if (!m_steamShortcuts->trigger(id)) {
+             m_error = m_steamShortcuts->lastError();
+             emit changed();
+--- a/linux-desktop/src/global_menu.h
++++ b/linux-desktop/src/global_menu.h
+@@ -13,6 +13,7 @@
+ class GtkMenuSource;
+ class X11MenuProbe;
+ class SteamMenuShortcuts;
++class PlacodeMenu;
+ 
+ // Separate from StatusNotifierModel: tray menus are not application menubars.
+ // menuOrigin distinguishes live application exports from desktop shortcuts.
+@@ -139,6 +140,7 @@
+     QTimer m_discovery;
+     GtkMenuSource *m_gtk = nullptr;
+     X11MenuProbe *m_x11Probe = nullptr;
++    PlacodeMenu *m_placode;
+     SteamMenuShortcuts *m_steamShortcuts = nullptr;
+     bool m_steamFallback = false;
+     DiscoveryState m_state = Inactive;
+--- a/linux-desktop/src/global_menu_discovery.cpp
++++ b/linux-desktop/src/global_menu_discovery.cpp
+@@ -3,6 +3,7 @@
+ #include "x11_menu_probe.h"
+ #include "gtk_menu_source.h"
+ #include <QPointer>
++#include "placode_menu.h"
+ #include <QDBusError>
+ #include <QDBusPendingCallWatcher>
+ #include <QDBusPendingReply>
+@@ -23,6 +24,7 @@
+         }
+         return;
+     }
++    if (m_placode->active()) return;
+     if (!xid()) {
+         if (publishSteamShortcuts()) return;
+         if (m_state != Inactive && m_state != NoEndpoint) { m_state = NoEndpoint; emit changed(); }

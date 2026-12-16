@@ -14,9 +14,13 @@ expect_output() {
 }
 
 expect_output 'codex-cli 0.177.3' codex --version
-test -x /usr/bin/planux-codex
-test -x /usr/libexec/planux-codex
+test -x /usr/bin/plaagent
+test -x /usr/libexec/plaagent
 test -x /usr/libexec/planux-qt-run
+test -x /usr/libexec/planux-app-run
+test -x /usr/libexec/planux-app-watch
+test -x /usr/bin/planux-runtime
+test -r /usr/share/planux/runtime/applications/clash-verge.conf
 test -r /usr/lib/qt6/plugins/platformthemes/libqxdgdesktopportal.so
 test -r /usr/share/dbus-1/services/org.freedesktop.portal.Desktop.service
 test -r /usr/share/xdg-desktop-portal/portals/macoslinux-filechooser.portal
@@ -34,8 +38,8 @@ if [ "${XDG_CURRENT_DESKTOP:-}" = MacOSLinux ] && [ -n "${DBUS_SESSION_BUS_ADDRE
     version=${version#*uint32 }
     test "${version%%>*}" -ge 3
 fi
-test -r /usr/share/applications/planux-codex.desktop
-test -r /usr/share/icons/hicolor/scalable/apps/planux-codex.svg
+test -r /usr/share/applications/plaagent.desktop
+test -r /usr/share/icons/hicolor/scalable/apps/plaagent.svg
 test -x /usr/libexec/plaos-computer-view
 test -x /usr/libexec/plaos-computer
 expect_output '/usr/libexec/plaos-computer' codex-computer mcp list

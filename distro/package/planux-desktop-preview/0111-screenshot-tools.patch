@@ -1,0 +1,1742 @@
+--- /dev/null
++++ b/linux-desktop/compositor/screenshot_processing.h
+@@ -0,0 +1,100 @@
++#pragma once
++#include <QImage>
++#include <QColorSpace>
++#include <cstring>
++#include <QPainter>
++#include <QProcess>
++#include <QTemporaryFile>
++#include <QStandardPaths>
++#include <algorithm>
++#include <memory>
++
++namespace ScreenshotProcessing
++{
++constexpr qsizetype budget = 256 * 1024 * 1024;
++inline bool fits(QSize size)
++{
++    return !size.isEmpty() && qint64(size.width()) * size.height() <= budget / 4;
++}
++
++// Match a suffix to a prefix. Reject blank, periodic and ambiguous matches.
++// Use sparse columns for the search and verify whole rows before committing.
++inline QImage appendPage(const QImage &previous, const QImage &page)
++{
++    const int w = page.width(), h = page.height();
++    if (w < 16 || h < 40 || previous.width() != w || previous.height() < h || previous.format() != page.format()
++        || page.depth() != 32)
++        return { };
++    const int base = previous.height() - h;
++    auto score = [&](int shift, int dx, int dy) {
++        qint64 sum = 0, count = 0;
++        for (int y = 0; y < h - shift; y += dy) {
++            const auto *a = reinterpret_cast<const QRgb *>(previous.constScanLine(base + y + shift));
++            const auto *b = reinterpret_cast<const QRgb *>(page.constScanLine(y));
++            for (int x = dx / 2; x < w; x += dx) {
++                sum += qAbs(qRed(a[x]) - qRed(b[x])) + qAbs(qGreen(a[x]) - qGreen(b[x]))
++                    + qAbs(qBlue(a[x]) - qBlue(b[x]));
++                ++count;
++            }
++        }
++        return double(sum) / (3 * count);
++    };
++    int best = 0;
++    double first = 256, second = 256;
++    for (int shift = 0; shift <= h * 4 / 5; ++shift) {
++        const double error = score(shift, std::max(1, w / 64), std::max(1, (h - shift) / 64));
++        if (error < first) {
++            second = first;
++            first = error;
++            best = shift;
++        } else
++            second = std::min(second, error);
++    }
++    const QSize size(w, previous.height() + best);
++    if (!best || first > 4 || second < first + 0.15 || !fits(size) || score(best, 1, 1) > 4)
++        return { };
++    QImage result(size, page.format());
++    if (result.isNull())
++        return { };
++    result.setColorSpace(previous.colorSpace());
++    const auto bytes = qsizetype(w) * 4;
++    for (int y = 0; y < previous.height(); ++y)
++        memcpy(result.scanLine(y), previous.constScanLine(y), bytes);
++    for (int y = 0; y < best; ++y)
++        memcpy(result.scanLine(previous.height() + y), page.constScanLine(h - best + y), bytes);
++    return result;
++}
++
++inline QByteArray recognize(const QByteArray &png)
++{
++    QProcess reader;
++    reader.setProgram(QStringLiteral("tesseract"));
++    reader.setArguments({ "stdin", "stdout", "-l", "chi_sim+eng" });
++    reader.start();
++    if (!reader.waitForStarted(3000) || reader.write(png) != png.size())
++        return { };
++    reader.closeWriteChannel();
++    if (!reader.waitForFinished(30000)) {
++        reader.kill();
++        reader.waitForFinished();
++        return { };
++    }
++    if (reader.exitStatus() != QProcess::NormalExit || reader.exitCode())
++        return { };
++    return reader.readAllStandardOutput().trimmed();
++}
++
++// The worker owns file I/O. The GUI checks the session again before spawning.
++inline std::shared_ptr<QTemporaryFile> agentInput(const QByteArray &png)
++{
++    const auto runtime = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
++    if (runtime.isEmpty())
++        return { };
++    auto file = std::make_shared<QTemporaryFile>(runtime + "/plaagent-share-XXXXXX");
++    if (!file->open() || file->write(png) != png.size() || !file->flush())
++        return { };
++    file->close();
++    file->moveToThread(nullptr);
++    return file;
++}
++}
+--- a/linux-desktop/compositor/screenshot_selection_overlay.h
++++ b/linux-desktop/compositor/screenshot_selection_overlay.h
+@@ -1,6 +1,8 @@
+ #pragma once
+ 
+ #include <QImage>
++#include <QElapsedTimer>
++#include <QColor>
+ #include <QPointer>
+ #include <QList>
+ #include <QQuickPaintedItem>
+@@ -34,12 +36,19 @@
+      * @return No value; replacing it does not start capture. */
+     void setCaptureRequest(CaptureRequest request);
+ 
++    // Only fall back to launching PlaAgent when no running service accepted the call.
++    using AgentReply = std::function<void(bool)>;
++    using AgentPublish = std::function<void(const QString &, AgentReply, std::function<bool()>)>;
++    using WindowList = std::function<QList<QRect>()>;
++    void setWindowList(WindowList windows) { m_windows = std::move(windows); }
++    void setTextPublisher(ClipboardPublish publish) { m_publishText = std::move(publish); }
++    void resetSession();
++    void setAgentPublisher(AgentPublish publish) { m_publishAgent=std::move(publish); }
+     /** Set the GUI-thread publisher for the worker-encoded screenshot PNG.
+      * publish returns true when the session clipboard accepted the image,
+      * not when a client pasted it. Empty disables publication. No I/O or
+      * return value here. Cancellation/teardown discards outstanding replies.
+      * The publisher must not throw and may cancel or destroy the overlay. */
+-    void setAgentPublisher(ClipboardPublish publish) { m_publishAgent=std::move(publish); }
+     void setClipboardPublisher(ClipboardPublish publish);
+ 
+     /** Start one local screenshot from the existing screenshot shortcut.
+@@ -55,7 +64,7 @@
+     void cancel();
+ 
+     /** Whether this instance owns a capture or selection interaction.
+-     * @return True while capture, selection, encoding or file save is pending.
++     * @return True while capture, selection, or encoding is pending.
+      * File saving after encoding releases the keyboard and pointer.
+      * @note Read on the GUI thread; no I/O. */
+     bool isActive() const;
+@@ -82,23 +91,50 @@
+     void mouseUngrabEvent() override;
+     bool eventFilter(QObject *watched, QEvent *event) override;
+ 
++public:
++    enum class Action { Region, Rectangle, Line, Ellipse, Arrow, Mask, Mosaic, Text, Color, Stroke,
++                        Undo, Redo, Scroll, Ocr, Pin, Copy, Agent, Save, Cancel, Count };
++    QRectF toolbarButton(Action action) const;
++    bool isSelecting() const { return m_phase == Phase::Selecting; }
++    int pendingWrites() const { return m_writes; }
+ private:
+-    enum class Phase { Idle, Capturing, Selecting, Preparing, Toast };
+-    enum class Action { Region, Rectangle, Line, Ellipse, Arrow, Mask, Undo, Redo, Copy, Agent, Save, Cancel, Count };
++    enum class Phase { Idle, Capturing, Selecting, Preparing, Scrolling, Toast };
++    enum class Output { Both, File, Copy, Agent, Ocr, Pin };
++    enum class Drag { New, Move, Resize };
++
+     struct Annotation {
+         Action shape;
+         QPointF start;
+         QPointF end;
++        QColor color;
++        int stroke;
++        QString text;
+     };
+ 
+     void showToast(const QString &message);
+     bool hasSelection() const;
+     void clearSelection();
+     void updateDrag(const QPointF &position);
+-    void saveScreenshot(bool copyOnly = false, bool agent = false);
++    void saveScreenshot(Output output = Output::Both);
++    void retry(const QString &reason);
++    void commitText();
++    void startScroll();
++    void nextPage();
++    void finishScroll();
++    void previewImage(const QImage &image);
++    void showHistory();
++    bool remember(const QImage &image);
++    void setPinned(const QImage &image);
++    void syncReplicas();
++    void releaseTextFocus();
++    Qt::Edges edgesAt(QPointF point) const;
++    void highlightWindow(QPointF point);
++    void paintExtras(QPainter &painter) const;
++    void beginWrite(const QByteArray &png, const QImage &image, bool copied);
++    void inputMethodEvent(QInputMethodEvent *event) override;
++    QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
+     void resizeToWindow();
+     QRectF toolbar() const;
+-    QRectF toolbarButton(Action action) const;
+     std::optional<Action> toolbarActionAt(const QPointF &position) const;
+     void setHoveredAction(std::optional<Action> action);
+     void activateAction(Action action);
+@@ -106,12 +142,33 @@
+     static void paintGuide(QPainter &painter, const QRectF &screen, bool preparing);
+     static void drawActionIcon(QPainter &painter, Action action, const QPointF &center, const QColor &ink);
+     static void paintAnnotations(QPainter &painter, const QRectF &selection,
+-                                 const QList<Annotation> &annotations, const Annotation *draft = nullptr);
++                                 const QList<Annotation> &annotations, const QImage &source, QRectF canvas, const Annotation *draft = nullptr);
+ 
+     QQuickWindow *m_window;
+     ScreenshotFrozenFrame *m_frozen;
+     CaptureRequest m_capture;
+-    ClipboardPublish m_publishClipboard, m_publishAgent;
++    ClipboardPublish m_publishClipboard, m_publishText;
++    AgentPublish m_publishAgent;
++    WindowList m_windows;
++    QPointer<QQuickItem> m_previousFocus;
++    bool m_liveFrame = false;
++    QList<QRect> m_targets;
++    QPointer<QQuickPaintedItem> m_pin;
++    QList<QImage> m_history;
++    int m_historyIndex = -1;
++    QImage m_stitched;
++    QRect m_page;
++    QRectF m_original, m_canvas;
++    QPointF m_pointer;
++    Qt::Edges m_edges;
++    Drag m_drag = Drag::New;
++    bool m_windowMode = false, m_appending = false;
++    int m_color = 0, m_stroke = 3;
++    QString m_preedit;
++    QElapsedTimer m_timer;
++    quint64 m_session = 0;
++    int m_writes = 0;
++    qsizetype m_queued = 0;
+     QList<QPointer<QQuickPaintedItem>> m_replicas;
+     void update() {
+         QQuickPaintedItem::update();
+@@ -130,9 +187,9 @@
+     std::optional<Action> m_hoveredAction;
+     std::optional<Action> m_pressedAction;
+     quint64 m_generation = 0;
+-    bool m_copyWhenCaptured = false;
++    Output m_pending = Output::Both;
+     bool m_confirmWhenCaptured = false;
+     bool m_dragging = false;
+-    bool m_preparingImage = false;
+-    bool m_writingFile = false;
++    int m_preparingImages = 0;
++
+ };
+--- a/linux-desktop/compositor/screenshot_selection_overlay.cpp
++++ b/linux-desktop/compositor/screenshot_selection_overlay.cpp
+@@ -4,7 +4,14 @@
+ #include "screenshot_selection_geometry.h"
+ #include "retained_clipboard.h"
+ 
++#include "screenshot_processing.h"
+ #include <QEvent>
++#include <QGuiApplication>
++#include <QInputMethod>
++#include <QInputMethodEvent>
++#include <QWheelEvent>
++#include <QLoggingCategory>
++#include <QTextBoundaryFinder>
+ #include <QFileInfo>
+ #include <QFontMetrics>
+ #include <QFutureWatcher>
+@@ -22,6 +29,8 @@
+ #include <array>
+ 
+ namespace {
++Q_LOGGING_CATEGORY(shotLog, "planux.screenshot", QtWarningMsg)
++const QColor palette[] = {QColor("#ff453a"), QColor("#ffd60a"), QColor("#30d158"), QColor("#64d2ff"), Qt::white, Qt::black};
+ constexpr int maxAnnotations = 256;
+ const QColor panelFill(25, 30, 40, 246);
+ const QColor panelBorder(255, 255, 255, 42);
+@@ -43,7 +52,9 @@
+ 
+ struct PreparedScreenshot {
+     QByteArray png;
+-    QImage fileFallback;
++    QImage image;
++    QByteArray text;
++    std::shared_ptr<QTemporaryFile> input;
+ };
+ }
+ 
+@@ -55,17 +66,19 @@
+         setZ(-1);
+         setVisible(false);
+     }
+-    void setFrame(QImage frame)
++    void setFrame(QImage frame, QRectF canvas = {})
+     {
++        m_canvas = canvas;
+         m_frame = std::move(frame);
+         setVisible(!m_frame.isNull());
+         update();
+     }
+     void paint(QPainter *painter) override
+     {
+-        if (!m_frame.isNull()) painter->drawImage(boundingRect(), m_frame);
++        if (!m_frame.isNull()) painter->drawImage(m_canvas.isEmpty() ? boundingRect() : m_canvas, m_frame);
+     }
+ private:
++    QRectF m_canvas;
+     QImage m_frame;
+ };
+ 
+@@ -101,41 +114,51 @@
+ void ScreenshotSelectionOverlay::resizeToWindow()
+ {
+     if (isActive()) cancel();
++    if (m_pin) { m_pin->setVisible(false); m_pin->deleteLater(); m_pin=nullptr; }
+     setSize(m_window->size());
+     m_frozen->setSize(m_window->size());
+ }
+ 
+ bool ScreenshotSelectionOverlay::isActive() const
+ {
+-    return m_phase == Phase::Capturing || m_phase == Phase::Selecting || m_phase == Phase::Preparing || m_writingFile;
++    return m_phase == Phase::Capturing || m_phase == Phase::Selecting || m_phase == Phase::Preparing || m_phase == Phase::Scrolling;
+ }
+ 
+ bool ScreenshotSelectionOverlay::start()
+ {
+-    if (isActive() || m_preparingImage) return false;
++    if (isActive() || m_preparingImages >= 2) return false;
+     m_toastTimer.stop();
+     m_message.clear();
+     clearSelection();
+     m_confirmWhenCaptured = false;
+-    m_copyWhenCaptured = false;
++    m_pending = Output::Both;
++    m_timer.start();
++    m_pointer = m_window->mapFromGlobal(QCursor::pos());
++    setVisible(false);
++    m_historyIndex = -1;
++    m_canvas = boundingRect();
++    m_liveFrame = true;
++    m_targets = m_windows ? m_windows() : QList<QRect>();
+     m_phase = Phase::Capturing;
+     // A Vulkan readback can finish after the user has already pressed Enter.
+     m_window->installEventFilter(this);
+     const quint64 generation = ++m_generation;
+     const bool accepted = m_capture && m_capture([self=QPointer<ScreenshotSelectionOverlay>(this), generation](QImage frame) {
+         if (!self || self->m_generation != generation || self->m_phase != Phase::Capturing) return;
+-        if (frame.isNull() || frame.width() > 8192 || frame.height() > 8192
++        if (frame.isNull() || !ScreenshotProcessing::fits(frame.size())
+             || frame.sizeInBytes() > 256 * 1024 * 1024) {
+             self->showToast(QStringLiteral("无法截图，请稍后重试"));
+             return;
+         }
++        qCDebug(shotLog) << "capture ms" << self->m_timer.elapsed();
+         self->m_frame = std::move(frame);
+         self->m_frozen->setFrame(self->m_frame);
+         self->m_phase = Phase::Selecting;
++        self->setAcceptHoverEvents(true);
+         self->setAcceptedMouseButtons(Qt::AllButtons);
+         self->setVisible(true);
+         self->update();
+-        if (self->m_confirmWhenCaptured) self->saveScreenshot(self->m_copyWhenCaptured);
++        if (self->m_confirmWhenCaptured) self->saveScreenshot(self->m_pending);
+     });
+     if (!accepted && m_phase == Phase::Capturing)
+         showToast(QStringLiteral("当前无法截图，请稍后重试"));
+@@ -146,10 +169,12 @@
+ {
+     ++m_generation;
+     clearSelection();
++    m_stitched = {};
+     m_frame = {};
+     m_frozen->setFrame({});
+     m_window->removeEventFilter(this);
+     m_phase = Phase::Idle;
++    m_appending = false;
+     m_toastTimer.stop();
+     m_message.clear();
+     setVisible(false);
+@@ -159,10 +184,12 @@
+ {
+     ++m_generation;
+     clearSelection();
++    m_stitched = {};
+     m_frame = {};
+     m_frozen->setFrame({});
+     m_window->removeEventFilter(this);
+     m_phase = Phase::Toast;
++    setAcceptHoverEvents(false);
+     m_message = message;
+     setAcceptedMouseButtons(Qt::NoButton);
+     setVisible(true);
+@@ -172,8 +199,9 @@
+ 
+ QRectF ScreenshotSelectionOverlay::toolbar() const
+ {
+-    const qreal width = std::clamp(this->width() - 16, 16.0, 512.0);
+-    constexpr qreal height = 52;
++    const qreal width = std::clamp(this->width() - 16, 16.0, 816.0);
++    const int columns = std::max(1, int((width-16)/34));
++    const qreal height = 12 + 40 * ((int(Action::Count)+columns)/columns);
+     const qreal x = std::clamp(m_selection.center().x() - width / 2, 8.0,
+                                std::max(8.0, this->width() - width - 8));
+     const qreal above = m_selection.top() - height - 10;
+@@ -186,17 +214,21 @@
+ QRectF ScreenshotSelectionOverlay::toolbarButton(Action action) const
+ {
+     const auto bar = toolbar();
+-    const auto slotWidth = (bar.width() - 16) / (int(Action::Count) + 1);
+-    const auto slot = int(action) + (action > Action::Save ? 1 : 0);
+-    const auto cells = action == Action::Save ? 2 : 1;
+-    return {bar.x() + 8 + slot * slotWidth, bar.y() + 8,
+-            std::max(0.0, cells * slotWidth - 3), 36};
++    const int slotsCount = int(Action::Count)+1;
++    const int rows = int((bar.height()-12)/40);
++    const int columns = (slotsCount + rows - 1)/rows;
++    const qreal step = (bar.width()-16)/columns;
++    int slot = int(action) + (action > Action::Save);
++    int span = action == Action::Save ? 2 : 1;
++    if (slot / columns != (slot + span - 1) / columns) span = 1;
++    return {bar.x()+8+(slot%columns)*step, bar.y()+8+(slot/columns)*40,
++            std::max(0.,span*step-3),36};
+ }
+ 
+ std::optional<ScreenshotSelectionOverlay::Action>
+ ScreenshotSelectionOverlay::toolbarActionAt(const QPointF &position) const
+ {
+-    if (m_phase != Phase::Selecting || m_dragging || m_draft || !hasSelection()
++    if (m_phase != Phase::Selecting || m_windowMode || m_dragging || m_draft || !hasSelection()
+         || !toolbar().contains(position)) return std::nullopt;
+     for (int index = 0; index < int(Action::Count); ++index) {
+         const auto action = Action(index);
+@@ -215,8 +247,14 @@
+ 
+ void ScreenshotSelectionOverlay::activateAction(Action action)
+ {
+-    if (action == Action::Agent) { saveScreenshot(false,true); return; }
+-    if (action == Action::Copy) { saveScreenshot(true); return; }
++    m_message.clear();
++    if (action == Action::Agent) { saveScreenshot(Output::Agent); return; }
++    if (action == Action::Pin) { saveScreenshot(Output::Pin); return; }
++    if (action == Action::Ocr) { saveScreenshot(Output::Ocr); return; }
++    if (action == Action::Scroll) { startScroll(); return; }
++    if (action == Action::Color) { m_color = (m_color + 1) % int(std::size(palette)); update(); return; }
++    if (action == Action::Stroke) { m_stroke = m_stroke == 6 ? 1 : m_stroke == 1 ? 3 : 6; update(); return; }
++    if (action == Action::Copy) { saveScreenshot(Output::Copy); return; }
+     if (action == Action::Save) { saveScreenshot(); return; }
+     if (action == Action::Cancel) { cancel(); return; }
+     if (action == Action::Undo) {
+@@ -237,6 +275,10 @@
+ void ScreenshotSelectionOverlay::clearSelection()
+ {
+     m_selection = {};
++    m_windowMode = false;
++    m_drag = Drag::New;
++    m_preedit.clear();
++    releaseTextFocus();
+     m_annotations.clear();
+     m_undone.clear();
+     m_draft.reset();
+@@ -247,18 +289,47 @@
+ }
+ 
+ void ScreenshotSelectionOverlay::paintAnnotations(QPainter &painter, const QRectF &selection,
+-                                                   const QList<Annotation> &annotations, const Annotation *draft)
++                                                   const QList<Annotation> &annotations, const QImage &source, QRectF canvas, const Annotation *draft)
+ {
+     painter.save();
+     painter.setClipRect(selection, Qt::IntersectClip);
+     painter.setRenderHint(QPainter::Antialiasing);
+     painter.setBrush(Qt::NoBrush);
+-    painter.setPen(QPen(QColor(255, 69, 58), 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+-    const auto draw = [&painter](const Annotation &annotation) {
++    const auto draw = [&](const Annotation &annotation) {
++        painter.setPen(QPen(annotation.color, annotation.stroke, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+         const auto bounds = QRectF(annotation.start, annotation.end).normalized();
+         switch (annotation.shape) {
+         case Action::Rectangle: painter.drawRect(bounds); break;
+         case Action::Line: painter.drawLine(annotation.start, annotation.end); break;
++        case Action::Text: {
++            painter.save();
++            QFont font = painter.font();
++            font.setPixelSize(14 + 3 * annotation.stroke);
++            painter.setFont(font);
++            painter.drawText(annotation.start + QPointF(0, painter.fontMetrics().ascent()), annotation.text);
++            painter.restore();
++            break;
++        }
++        case Action::Mosaic: {
++            const auto area = ScreenshotSelectionGeometry::pixels(bounds.translated(-canvas.topLeft()), canvas.size().toSize(), source.size());
++            if (area.isEmpty()) break;
++            painter.save();
++            painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
++            const int block = 8 + annotation.stroke * 2;
++            // Downsample directly from the frozen frame, without a full-size crop per repaint.
++            QImage small(std::max(1,area.width()/block), std::max(1,area.height()/block),
++                         QImage::Format_RGB32);
++            if (!small.isNull()) {
++                QPainter sample(&small);
++                sample.drawImage(small.rect(),source,area);
++                sample.end();
++                painter.drawImage(bounds,small);
++            } else {
++                painter.fillRect(bounds,Qt::black);
++            }
++            painter.restore();
++            break;
++        }
+         case Action::Mask:
+             painter.save();
+             painter.setRenderHint(QPainter::Antialiasing, false);
+@@ -280,8 +351,11 @@
+         default: break;
+         }
+     };
+-    for (const auto &annotation : annotations) draw(annotation);
+-    if (draft) draw(*draft);
++    // A later mosaic samples the original frame. Opaque masks must always win.
++    for (const auto &annotation : annotations) if (annotation.shape != Action::Mask) draw(annotation);
++    if (draft && draft->shape != Action::Mask) draw(*draft);
++    for (const auto &annotation : annotations) if (annotation.shape == Action::Mask) draw(annotation);
++    if (draft && draft->shape == Action::Mask) draw(*draft);
+     painter.restore();
+ }
+ 
+@@ -310,6 +384,22 @@
+         path.moveTo(-7, 7); path.lineTo(6, -6); path.lineTo(6, 1);
+         path.moveTo(6, -6); path.lineTo(-1, -6); break;
+     case Action::Mask: painter.fillRect(QRectF(-7, -5, 14, 10), ink); break;
++    case Action::Text: path.moveTo(-7,-6); path.lineTo(7,-6); path.moveTo(0,-6); path.lineTo(0,7); break;
++    case Action::Mosaic:
++        for (int i=0;i<9;++i)
++            if (i%2==0) painter.fillRect(QRectF((i%3)*5-7,(i/3)*5-7,4,4),ink);
++        break;
++    case Action::Pin:
++        path.moveTo(-4,-7); path.lineTo(4,-7); path.lineTo(4,-2); path.lineTo(7,2);
++        path.lineTo(-7,2); path.lineTo(-4,-2); path.closeSubpath();
++        path.moveTo(0,2); path.lineTo(0,8); break;
++    case Action::Ocr:
++        path.addRoundedRect(QRectF(-9,-8,18,16),3,3);
++        painter.drawText(QRectF(-8,-8,16,16),Qt::AlignCenter,"A"); break;
++    case Action::Scroll:
++        path.addRoundedRect(QRectF(-7,-9,14,18),2,2);
++        path.moveTo(0,-5); path.lineTo(0,5); path.lineTo(3,2); path.moveTo(0,5); path.lineTo(-3,2); break;
++    case Action::Color: case Action::Stroke: break;
+     case Action::Agent:
+         path.moveTo(-7,-6); path.lineTo(8,0); path.lineTo(-7,6);
+         path.lineTo(-4,0); path.closeSubpath(); path.moveTo(-4,0); path.lineTo(7,0); break;
+@@ -337,35 +427,13 @@
+ 
+ void ScreenshotSelectionOverlay::paintGuide(QPainter &painter, const QRectF &screen, bool preparing)
+ {
+-    const auto width = std::min(452.0, screen.width() - 16);
++    const auto width = std::min(554.0, screen.width() - 16);
+     if (width <= 0) return;
+     const QRectF guide(screen.center().x() - width / 2, 20, width, 42);
+     paintPanel(painter, guide, 12);
+     painter.setPen(panelText);
+-    if (preparing || width < 438) {
+-        const QString text = preparing ? QStringLiteral("正在处理截图…") : QStringLiteral("拖动框选 · Enter 保存整屏 · Ctrl+C 仅复制");
+-        painter.drawText(guide, Qt::AlignCenter, painter.fontMetrics().elidedText(text, Qt::ElideRight, int(width - 8)));
+-        return;
+-    }
+-    const qreal x = guide.center().x() - 144;
+-    const qreal y = guide.center().y();
+-    drawActionIcon(painter, Action::Region, {x + 12, y}, selectionInk);
+-    painter.drawText(QRectF(x + 28, y - 12, 72, 24), Qt::AlignVCenter, QStringLiteral("拖动框选"));
+-    painter.setPen(panelBorder);
+-    painter.drawLine(QPointF(x + 104, y - 10), QPointF(x + 104, y + 10));
+-    const auto hint = [&](qreal left, qreal keyWidth, const QString &key, const QString &label) {
+-        const QRectF cap(left, y - 11, keyWidth, 22);
+-        painter.setPen(panelBorder);
+-        painter.setBrush(QColor(255, 255, 255, 18));
+-        painter.drawRoundedRect(cap, 5, 5);
+-        painter.setPen(panelText);
+-        painter.drawText(cap, Qt::AlignCenter, key);
+-        painter.setPen(mutedText);
+-        painter.drawText(QRectF(cap.right() + 8, y - 12, 44, 24), Qt::AlignVCenter, label);
+-    };
+-    hint(x + 118, 44, QStringLiteral("Enter"), QStringLiteral("整屏"));
+-    hint(x + 216, 58, QStringLiteral("Ctrl+C"), QStringLiteral("复制"));
+-    hint(x + 338, 36, QStringLiteral("Esc"), QStringLiteral("取消"));
++    const QString text = preparing ? "正在处理截图…" : "拖动框选    空格 选窗口    Enter 整屏    Ctrl+C 复制    H 历史    Esc 取消";
++    painter.drawText(guide, Qt::AlignCenter, painter.fontMetrics().elidedText(text, Qt::ElideRight, int(width - 16)));
+ }
+ 
+ void ScreenshotSelectionOverlay::paintToolbar(QPainter &painter, const QRectF &screen) const
+@@ -375,7 +443,7 @@
+     for (const auto action : {Action::Undo, Action::Save}) {
+         const auto x = toolbarButton(action).left() - 1.5;
+         painter.setPen(panelBorder);
+-        painter.drawLine(QPointF(x, bar.top() + 16), QPointF(x, bar.bottom() - 16));
++        painter.drawLine(QPointF(x, toolbarButton(action).top() + 6), QPointF(x, toolbarButton(action).bottom() - 6));
+     }
+     for (int index = 0; index < int(Action::Count); ++index) {
+         const auto action = Action(index);
+@@ -406,13 +474,19 @@
+             painter.setPen(ink);
+             painter.drawText(button.adjusted(20, 0, 0, 0), Qt::AlignCenter, QStringLiteral("保存"));
+         }
+-        drawActionIcon(painter, action, center, ink);
++        if (action == Action::Color || action == Action::Stroke) {
++            painter.setPen(panelBorder);
++            painter.setBrush(action == Action::Color ? palette[m_color] : ink);
++            const qreal radius = action == Action::Color ? 8 : m_stroke + 1;
++            painter.drawEllipse(center, radius, radius);
++        } else drawActionIcon(painter, action, center, ink);
+     }
+     if (!m_hoveredAction || m_pressedAction) return;
+     static const std::array<QString, int(Action::Count)> labels{
+-        QStringLiteral("重新框选"), QStringLiteral("矩形"), QStringLiteral("直线"),
++        QStringLiteral("移动或调整选区"), QStringLiteral("矩形"), QStringLiteral("直线"),
+         QStringLiteral("椭圆"), QStringLiteral("箭头"), QStringLiteral("实心遮挡"),
+-        QStringLiteral("撤销 Ctrl+Z"), QStringLiteral("重做 Ctrl+Shift+Z"),
++        "马赛克", "文字 · 点击后输入", "切换颜色", "切换粗细",
++        "撤销 Ctrl+Z", "重做 Ctrl+Shift+Z", "长截图 · 滚动后按空格续接", "识别并复制文字", "贴图 · 右键关闭",
+         QStringLiteral("仅复制 Ctrl+C"), QStringLiteral("发给 PlaAgent…"), QStringLiteral("保存并复制 Enter"),
+         QStringLiteral("取消截图")
+     };
+@@ -433,9 +507,16 @@
+         QPointer<ScreenshotSelectionOverlay> source;
+         explicit OverlayView(QQuickItem *parent) : QQuickPaintedItem(parent) {}
+         void paint(QPainter *painter) override {
+-            if (!source || !source->isVisible()) return;
++            if (!source) return;
+             painter->translate(-position());
+-            if (!source->m_frame.isNull()) painter->drawImage(source->boundingRect(), source->m_frame);
++            if (source->m_pin && source->m_pin->isVisible()) {
++                painter->save();
++                painter->translate(source->m_pin->position());
++                source->m_pin->paint(painter);
++                painter->restore();
++            }
++            if (!source->isVisible()) return;
++            if (!source->m_frame.isNull()) painter->drawImage(source->m_canvas, source->m_frame);
+             source->paint(painter);
+         }
+     };
+@@ -444,9 +525,9 @@
+     replica->setSize(viewport.size());
+     replica->setZ(z());
+     replica->source = this;
+-    replica->setVisible(isVisible());
++    replica->setVisible(isVisible() || (m_pin && m_pin->isVisible()));
+     connect(this, &QQuickItem::visibleChanged, replica, [this,replica] {
+-        replica->setVisible(isVisible());
++        replica->setVisible(isVisible() || (m_pin && m_pin->isVisible()));
+         replica->update();
+     });
+     m_replicas.removeAll(nullptr);
+@@ -457,7 +538,7 @@
+ {
+     painter->setRenderHint(QPainter::Antialiasing);
+     const QRectF screen = boundingRect();
+-    if (m_phase == Phase::Toast) {
++    if (m_phase == Phase::Toast || m_phase == Phase::Scrolling) {
+         const QFontMetrics metrics(painter->font());
+         const qreal width = std::min<qreal>(screen.width() - 24, std::max<qreal>(220, metrics.horizontalAdvance(m_message) + 32));
+         const QRectF bubble(screen.right() - width - 16, 18, width, 44);
+@@ -477,13 +558,17 @@
+         painter->drawRect(QRectF(0, m_selection.bottom(), screen.width(), screen.height() - m_selection.bottom()));
+         painter->drawRect(QRectF(0, m_selection.top(), m_selection.left(), m_selection.height()));
+         painter->drawRect(QRectF(m_selection.right(), m_selection.top(), screen.width() - m_selection.right(), m_selection.height()));
+-        paintAnnotations(*painter, m_selection, m_annotations, m_draft ? &*m_draft : nullptr);
++        auto draft = m_draft;
++        if (draft && draft->shape == Action::Text) draft->text += m_preedit + "|";
++        paintAnnotations(*painter, m_selection, m_annotations, m_frame, m_canvas, draft ? &*draft : nullptr);
+         painter->setBrush(Qt::NoBrush);
+         painter->setPen(QPen(QColor(12, 17, 26, 145), 3.5));
+         painter->drawRect(m_selection);
+         painter->setPen(QPen(selectionInk, 1.5));
+         painter->drawRect(m_selection);
+-        const QString size = QStringLiteral("%1 × %2").arg(int(m_selection.width())).arg(int(m_selection.height()));
++        const auto actual = ScreenshotSelectionGeometry::pixels(m_selection.translated(-m_canvas.topLeft()),
++                                                                 m_canvas.size().toSize(), m_frame.size());
++        const QString size = QStringLiteral("%1 × %2").arg(actual.width()).arg(actual.height());
+         const qreal width = painter->fontMetrics().horizontalAdvance(size) + 16;
+         const qreal x = std::clamp(m_selection.left(), 8.0, std::max(8.0, screen.width() - width - 8));
+         QRectF dimensions(x, std::max(8.0, m_selection.top() - 29), width, 23);
+@@ -492,15 +577,25 @@
+         painter->setPen(panelText);
+         painter->drawText(dimensions, Qt::AlignCenter, size);
+     }
+-    if (m_phase == Phase::Preparing || m_selection.isEmpty())
++    if (m_phase == Phase::Selecting) paintExtras(*painter);
++    if (m_phase == Phase::Preparing || (m_selection.isEmpty() && m_message.isEmpty()))
+         paintGuide(*painter, screen, m_phase == Phase::Preparing);
+-    else if (hasSelection() && !m_dragging)
++    else if (hasSelection() && !m_dragging && !m_windowMode && !m_draft)
+         paintToolbar(*painter, screen);
+ }
+ 
+ void ScreenshotSelectionOverlay::hoverMoveEvent(QHoverEvent *event)
+ {
+-    setHoveredAction(toolbarActionAt(event->position()));
++    m_pointer = event->position();
++    if (m_windowMode) highlightWindow(m_pointer);
++    setHoveredAction(toolbarActionAt(m_pointer));
++    if (!m_hoveredAction && m_tool == Action::Region) {
++        const auto e = edgesAt(m_pointer);
++        const bool x = e & (Qt::LeftEdge | Qt::RightEdge), y = e & (Qt::TopEdge | Qt::BottomEdge);
++        setCursor(x && y ? (e.testFlag(Qt::LeftEdge)==e.testFlag(Qt::TopEdge) ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor)
++            : x ? Qt::SizeHorCursor : y ? Qt::SizeVerCursor : m_selection.contains(m_pointer) ? Qt::SizeAllCursor : Qt::CrossCursor);
++    }
++    if (!hasSelection() || m_windowMode) update();
+     event->accept();
+ }
+ 
+@@ -514,8 +609,16 @@
+ {
+     event->accept();
+     if (m_phase != Phase::Selecting) return;
++    m_pointer = event->position();
+     if (event->button() == Qt::RightButton) { cancel(); return; }
+     if (event->button() != Qt::LeftButton) return;
++    if (m_windowMode) {
++        highlightWindow(event->position());
++        if (hasSelection()) { m_windowMode = false; m_message.clear(); }
++        update();
++        return;
++    }
++    commitText();
+     if (hasSelection()) {
+         if (toolbar().contains(event->position())) {
+             const auto action = toolbarActionAt(event->position());
+@@ -529,7 +632,24 @@
+         }
+         if (m_tool != Action::Region) {
+             if (m_selection.contains(event->position()) && m_annotations.size() < maxAnnotations)
+-                m_draft = Annotation{m_tool, event->position(), event->position()};
++                m_draft = Annotation{m_tool, event->position(), event->position(), palette[m_color], m_stroke, {}};
++            if (m_draft && m_tool == Action::Text) {
++                setFlag(ItemAcceptsInputMethod, true);
++                m_previousFocus = m_window->activeFocusItem();
++                forceActiveFocus();
++                QGuiApplication::inputMethod()->update(Qt::ImQueryAll);
++            }
++            update();
++            return;
++        }
++        m_edges = edgesAt(event->position());
++        if (m_edges || m_selection.contains(event->position())) {
++            m_original = m_selection;
++            m_drag = m_edges ? Drag::Resize : Drag::Move;
++            m_dragStart = event->position();
++            m_dragging = true;
++            m_message.clear();
++            update();
+             return;
+         }
+     }
+@@ -547,6 +667,8 @@
+         setHoveredAction(toolbarActionAt(event->position()));
+         return;
+     }
++    if (m_draft && m_tool == Action::Text) return;
++    m_pointer = event->position();
+     if ((!m_dragging && !m_draft) || m_phase != Phase::Selecting) return;
+     // Native InputBackend suppresses absolute mouse movement while a game
+     // holds the pointer lock, so this drag cannot track until the lock ends.
+@@ -569,7 +691,7 @@
+         else update();
+         return;
+     }
+-    if (!m_dragging && !m_draft) return;
++    if ((!m_dragging && !m_draft) || (m_draft && m_tool == Action::Text)) return;
+     updateDrag(event->position());
+     if (m_draft) {
+         const QLineF drag(m_draft->start, m_draft->end);
+@@ -585,7 +707,16 @@
+ 
+ void ScreenshotSelectionOverlay::mouseUngrabEvent()
+ {
+-    if (!m_pressedAction) return;
++    if (!m_pressedAction && !m_dragging && !m_draft) return;
++    if (m_draft && m_draft->shape != Action::Text) {
++        if (m_draft->shape == Action::Mask || m_draft->shape == Action::Mosaic) {
++            m_annotations.append(*m_draft);
++            m_undone.clear();
++        }
++        m_draft.reset();
++        m_message = "绘制已中断，请核对标注";
++    }
++    m_dragging = false;
+     m_pressedAction.reset();
+     update();
+ }
+@@ -596,124 +727,606 @@
+         m_draft->end = {std::clamp(position.x(), m_selection.left(), m_selection.right()),
+                         std::clamp(position.y(), m_selection.top(), m_selection.bottom())};
+     } else {
+-        m_selection = ScreenshotSelectionGeometry::drag(m_dragStart, position, m_window->size());
++        const auto delta = position - m_dragStart;
++        if (m_drag == Drag::New)
++            m_selection = ScreenshotSelectionGeometry::drag(m_dragStart, position, m_window->size()).intersected(m_canvas);
++        else if (m_drag == Drag::Move) {
++            m_selection.moveTo(std::clamp(m_original.left()+delta.x(), m_canvas.left(), std::max(m_canvas.left(),m_canvas.right()-m_original.width())),
++                               std::clamp(m_original.top()+delta.y(), m_canvas.top(), std::max(m_canvas.top(),m_canvas.bottom()-m_original.height())));
++        } else {
++            if (m_edges & Qt::LeftEdge) m_selection.setLeft(std::clamp(m_original.left()+delta.x(),m_canvas.left(),m_original.right()-2));
++            if (m_edges & Qt::RightEdge) m_selection.setRight(std::clamp(m_original.right()+delta.x(),m_original.left()+2,m_canvas.right()));
++            if (m_edges & Qt::TopEdge) m_selection.setTop(std::clamp(m_original.top()+delta.y(),m_canvas.top(),m_original.bottom()-2));
++            if (m_edges & Qt::BottomEdge) m_selection.setBottom(std::clamp(m_original.bottom()+delta.y(),m_original.top()+2,m_canvas.bottom()));
++        }
+     }
+ }
+ 
++Qt::Edges ScreenshotSelectionOverlay::edgesAt(QPointF p) const
++{
++    Qt::Edges edges;
++    if (!hasSelection() || !m_selection.adjusted(-6, -6, 6, 6).contains(p))
++        return edges;
++    if (qAbs(p.x() - m_selection.left()) <= 6)
++        edges |= Qt::LeftEdge;
++    else if (qAbs(p.x() - m_selection.right()) <= 6)
++        edges |= Qt::RightEdge;
++    if (qAbs(p.y() - m_selection.top()) <= 6)
++        edges |= Qt::TopEdge;
++    else if (qAbs(p.y() - m_selection.bottom()) <= 6)
++        edges |= Qt::BottomEdge;
++    return edges;
++}
++
++void ScreenshotSelectionOverlay::highlightWindow(QPointF p)
++{
++    m_selection = { };
++    for (const auto &target : m_targets) {
++        if (!target.contains(p.toPoint()))
++            continue;
++        m_selection = QRectF(target).intersected(boundingRect());
++        break;
++    }
++    m_message = hasSelection() ? "点击确认窗口范围 · 空格返回框选" : "移动到窗口上方 · 空格返回框选";
++}
++
++void ScreenshotSelectionOverlay::paintExtras(QPainter &p) const
++{
++    if (hasSelection() && m_tool == Action::Region && !m_windowMode) {
++        p.setPen(QPen(QColor("#233348"), 1));
++        p.setBrush(Qt::white);
++        for (int i = 0; i < 9; ++i) {
++            if (i == 4)
++                continue;
++            const QPointF pos = m_selection.topLeft()
++                + QPointF(m_selection.width() * (i % 3) / 2, m_selection.height() * (i / 3) / 2);
++            p.drawEllipse(pos, 3.5, 3.5);
++        }
++    }
++    if ((m_dragging || !hasSelection()) && !m_windowMode && m_canvas.contains(m_pointer) && width() > 220
++        && height() > 220) {
++        const auto f = m_pointer - m_canvas.topLeft();
++        const QPointF pixel(
++            f.x() * m_frame.width() / m_canvas.width(), f.y() * m_frame.height() / m_canvas.height());
++        QRectF lens(m_pointer.x() + 18, m_pointer.y() + 18, 99, 99);
++        if (lens.right() > width())
++            lens.moveRight(m_pointer.x() - 18);
++        if (lens.bottom() > height())
++            lens.moveBottom(m_pointer.y() - 18);
++        p.fillRect(lens, panelFill);
++        p.drawImage(lens, m_frame, QRectF(pixel.toPoint() - QPoint(5, 5), QSize(11, 11)));
++        p.setPen(QPen(Qt::white, 1));
++        p.drawRect(lens);
++        p.setPen(QPen(selectionInk, 2));
++        p.drawRect(lens.adjusted(45, 45, -45, -45));
++    }
++    if (!m_message.isEmpty()) {
++        const qreal w = std::min(width() - 16, qreal(p.fontMetrics().horizontalAdvance(m_message) + 30));
++        QRectF box((width() - w) / 2, 12, w, 36);
++        if (hasSelection() && box.intersects(toolbar()))
++            box.moveBottom(height() - 10);
++        paintPanel(p, box, 10);
++        p.setPen(panelText);
++        p.drawText(box, Qt::AlignCenter, p.fontMetrics().elidedText(m_message, Qt::ElideRight, int(w - 12)));
++    }
++}
++
++void ScreenshotSelectionOverlay::releaseTextFocus()
++{
++    if (!flags().testFlag(ItemAcceptsInputMethod))
++        return;
++    setFlag(ItemAcceptsInputMethod, false);
++    if (hasActiveFocus()) {
++        if (m_previousFocus && m_previousFocus->isVisible())
++            m_previousFocus->forceActiveFocus();
++        else
++            setFocus(false);
++    }
++    m_previousFocus = nullptr;
++}
++
++void ScreenshotSelectionOverlay::commitText()
++{
++    if (!m_draft || m_draft->shape != Action::Text)
++        return;
++    if (!m_draft->text.isEmpty()) {
++        m_annotations.append(*m_draft);
++        m_undone.clear();
++    }
++    m_draft.reset();
++    m_preedit.clear();
++    releaseTextFocus();
++    update();
++}
++
++void ScreenshotSelectionOverlay::inputMethodEvent(QInputMethodEvent *event)
++{
++    if (!m_draft || m_draft->shape != Action::Text) {
++        event->ignore();
++        return;
++    }
++    m_preedit = event->preeditString().left(256);
++    m_draft->text = (m_draft->text + event->commitString()).left(1024);
++    event->accept();
++    update();
++}
++
++QVariant ScreenshotSelectionOverlay::inputMethodQuery(Qt::InputMethodQuery query) const
++{
++    if (m_draft && query == Qt::ImCursorRectangle)
++        return QRectF(m_draft->start, QSizeF(1, 28));
++    return QQuickPaintedItem::inputMethodQuery(query);
++}
++
+ bool ScreenshotSelectionOverlay::eventFilter(QObject *watched, QEvent *event)
+ {
+-    if (watched != m_window || !isActive()) return false;
++    if (watched != m_window || !isActive())
++        return false;
+     if (event->type() == QEvent::FocusOut || event->type() == QEvent::WindowDeactivate) {
+-        if (m_phase == Phase::Capturing || m_phase == Phase::Selecting) cancel();
++        if (m_phase != Phase::Preparing)
++            cancel();
+         return false;
+     }
+-    if (event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease) return false;
++    if (event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease)
++        return false;
+     const auto *key = static_cast<QKeyEvent *>(event);
+     const bool confirm = key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter;
+     const bool escape = key->key() == Qt::Key_Escape;
+     const bool copy = key->matches(QKeySequence::Copy);
+-    if (m_phase == Phase::Capturing && !confirm && !escape && !copy) return false;
+-    if (event->type() == QEvent::KeyRelease) return true;
+-    if (escape) cancel();
+-    else if (m_phase == Phase::Selecting && !m_draft && key->modifiers().testFlag(Qt::ControlModifier)
+-             && key->key() == Qt::Key_Z)
+-        activateAction(key->modifiers().testFlag(Qt::ShiftModifier) ? Action::Redo : Action::Undo);
+-    else if (copy && !key->isAutoRepeat()) {
+-        if (m_phase == Phase::Capturing) { m_confirmWhenCaptured = true; m_copyWhenCaptured = true; }
+-        else if (m_phase == Phase::Selecting) saveScreenshot(true);
+-    }
+-    else if (confirm && !key->isAutoRepeat()) {
+-        if (m_phase == Phase::Capturing) m_confirmWhenCaptured = true;
+-        else if (m_phase == Phase::Selecting) saveScreenshot();
++    const bool save = key->matches(QKeySequence::Save);
++    if (m_phase == Phase::Capturing && !confirm && !escape && !copy && !save)
++        return false;
++    if (event->type() == QEvent::KeyRelease)
++        return true;
++    if (m_phase == Phase::Scrolling) {
++        if (escape)
++            cancel();
++        else if (!key->isAutoRepeat() && !m_appending) {
++            if (confirm)
++                finishScroll();
++            else if (key->key() == Qt::Key_Space)
++                nextPage();
++        }
++        return true;
++    }
++    if (m_draft && m_draft->shape == Action::Text) {
++        if (escape) {
++            m_draft->text.clear();
++            commitText();
++        } else if (confirm)
++            commitText();
++        else if (copy || save)
++            saveScreenshot(copy ? Output::Copy : Output::File);
++        else if (key->key() == Qt::Key_Backspace) {
++            QTextBoundaryFinder f(QTextBoundaryFinder::Grapheme, m_draft->text);
++            f.toEnd();
++            m_draft->text.truncate(std::max<qsizetype>(0, f.toPreviousBoundary()));
++        } else if (!key->text().isEmpty() && key->text().front().isPrint())
++            m_draft->text = (m_draft->text + key->text()).left(1024);
++        update();
++        return true;
++    }
++    if (escape) {
++        cancel();
++        return true;
++    }
++    if (key->isAutoRepeat() || m_phase == Phase::Preparing)
++        return true;
++    if (copy || save || confirm) {
++        const auto output = copy ? Output::Copy : save ? Output::File : Output::Both;
++        if (m_phase == Phase::Capturing) {
++            m_confirmWhenCaptured = true;
++            m_pending = output;
++        } else
++            saveScreenshot(output);
++    } else if (!m_dragging && !m_draft && !m_pressedAction) {
++        if (key->matches(QKeySequence::Undo))
++            activateAction(Action::Undo);
++        else if (key->matches(QKeySequence::Redo))
++            activateAction(Action::Redo);
++        else if (key->key() == Qt::Key_Space && m_annotations.isEmpty() && m_liveFrame) {
++            m_windowMode = !m_windowMode;
++            if (m_windowMode)
++                highlightWindow(m_pointer);
++            else {
++                m_selection = { };
++                m_message.clear();
++            }
++            update();
++        } else if (key->key() == Qt::Key_H && m_annotations.isEmpty())
++            showHistory();
+     }
+     return true;
+ }
+ 
+-void ScreenshotSelectionOverlay::saveScreenshot(bool copyOnly, bool agent)
++void ScreenshotSelectionOverlay::retry(const QString &reason)
+ {
+-    if (m_phase != Phase::Selecting) return;
++    m_phase = Phase::Selecting;
++    setAcceptHoverEvents(true);
++    m_message = reason;
++    setAcceptedMouseButtons(Qt::AllButtons);
++    setVisible(true);
++    update();
++}
++
++void ScreenshotSelectionOverlay::saveScreenshot(Output output)
++{
++    if (m_phase != Phase::Selecting || m_dragging || m_pressedAction || !m_preedit.isEmpty())
++        return;
++    commitText();
++    // Never export an unfinished shape, especially a redaction.
++    if (m_draft || (m_windowMode && !hasSelection()))
++        return;
++    if (!hasSelection() && (!m_liveFrame || !m_annotations.isEmpty())) {
++        retry("请重新框选要导出的区域");
++        return;
++    }
++    m_windowMode = false;
+     const QRect pixels = hasSelection()
+-        ? ScreenshotSelectionGeometry::pixels(m_selection, m_window->size(), m_frame.size())
++        ? ScreenshotSelectionGeometry::pixels(
++              m_selection.translated(-m_canvas.topLeft()), m_canvas.size().toSize(), m_frame.size())
+         : m_frame.rect();
+-    if (pixels.isEmpty()) { showToast(QStringLiteral("选区无效，请重新截图")); return; }
++    if (pixels.isEmpty()) {
++        retry("选区无效，请重新框选");
++        return;
++    }
++    const bool file = output == Output::Both || output == Output::File;
++    if (file
++        && (m_writes >= 2
++            || m_queued + qint64(pixels.width()) * pixels.height() * 4 > ScreenshotProcessing::budget)) {
++        retry("上一张截图正在保存，请稍后重试");
++        return;
++    }
+     m_phase = Phase::Preparing;
+-    m_preparingImage = true;
++    ++m_preparingImages;
++    m_timer.restart();
++    m_message.clear();
+     update();
+-    const quint64 generation = m_generation;
+     auto *watcher = new QFutureWatcher<PreparedScreenshot>(this);
+-    QObject::connect(watcher, &QFutureWatcher<PreparedScreenshot>::finished, this,
+-                     [self=QPointer<ScreenshotSelectionOverlay>(this), watcher, generation, copyOnly, agent, root=m_picturesRoot] {
+-        auto prepared = watcher->result();
+-        watcher->deleteLater();
+-        if (!self) return;
+-        self->m_preparingImage = false;
+-        if (self->m_generation != generation || self->m_phase != Phase::Preparing) return;
+-        if (agent) {
+-            if (prepared.png.size()>12*1024*1024 || prepared.png.isEmpty())
+-                self->showToast(QStringLiteral("截图过大或无法编码，请缩小选区"));
+-            else if (!self->m_publishAgent || !self->m_publishAgent(prepared.png))
+-                self->showToast(QStringLiteral("PlaAgent 暂不可用"));
+-            else self->showToast(QStringLiteral("请在 PlaAgent 中选择会话"));
+-            return;
+-        }
+-        const auto publisher = self->m_publishClipboard;
+-        const bool copied = publisher && !prepared.png.isEmpty() && publisher(prepared.png);
+-        if (!self || self->m_generation != generation) return;
+-
+-        if (copyOnly) {
+-            self->showToast(copied ? QStringLiteral("截图已复制")
+-                                   : QStringLiteral("复制失败，未保存文件"));
+-            return;
+-        }
+-        // Return keyboard input after publishing the image. The disk write
+-        // owns its bytes and cannot delay Ctrl+V or republish the clipboard.
+-        self->m_writingFile = true;
+-        const auto toastGeneration = generation + 1;
+-        self->showToast(copied ? QStringLiteral("截图已复制，可直接粘贴")
+-                               : QStringLiteral("正在保存截图…"));
+-        if (!self) return;
+-        auto *saved = new QFutureWatcher<ScreenshotSaveResult>(self);
+-        QObject::connect(saved, &QFutureWatcher<ScreenshotSaveResult>::finished, self,
+-                         [self, saved, toastGeneration, copied, showClipboardStatus=bool(publisher)] {
+-            const auto result = saved->result();
+-            saved->deleteLater();
+-            if (!self) return;
+-            self->m_writingFile = false;
+-            if (self->m_generation != toastGeneration) return;
+-            if (result.ok) {
+-                qInfo().noquote() << "screenshot saved:" << result.path;
+-                const auto folder = QFileInfo(result.path).absolutePath();
+-                if (copied) self->showToast(QStringLiteral("截图已复制并保存：%1").arg(folder));
+-                else if (showClipboardStatus) self->showToast(QStringLiteral("截图已保存，未复制到剪贴板：%1").arg(folder));
+-                else self->showToast(QStringLiteral("截图已保存：%1").arg(folder));
+-            } else {
+-                qWarning().noquote() << "screenshot failed:" << result.error;
+-                self->showToast(copied ? QStringLiteral("截图已复制，文件保存失败")
+-                                       : QStringLiteral("截图保存失败，请重试"));
++    connect(watcher, &QFutureWatcher<PreparedScreenshot>::finished, this,
++        [self = QPointer<ScreenshotSelectionOverlay>(this), watcher, output, generation = m_generation] {
++            auto result = watcher->result();
++            watcher->deleteLater();
++            if (!self)
++                return;
++            --self->m_preparingImages;
++            if (self->m_generation != generation || self->m_phase != Phase::Preparing)
++                return;
++            qCDebug(shotLog) << "prepare ms" << self->m_timer.elapsed();
++            if (result.image.isNull()) {
++                self->retry("图片处理失败，请缩小选区");
++                return;
++            }
++            if (output == Output::Agent) {
++                if (result.png.isEmpty() || result.png.size() > 12 * 1024 * 1024) {
++                    self->retry("图片超过 12 MiB 或编码失败，请缩小选区");
++                    return;
++                }
++                const auto send = self->m_publishAgent;
++                if (!send || !result.input) {
++                    self->retry("PlaAgent 暂不可用，可重试或复制");
++                    return;
++                }
++                auto current = [self, generation] {
++                    return self && self->m_generation == generation && self->m_phase == Phase::Preparing;
++                };
++                send(
++                    result.input->fileName(),
++                    [current, self, input = result.input](bool accepted) {
++                        if (!current())
++                            return;
++                        if (!accepted)
++                            self->retry("PlaAgent 未接收，请检查接收设置或复制");
++                        else
++                            self->showToast("请在 PlaAgent 中选择会话");
++                    },
++                    current);
++                return;
++            }
++            if (output == Output::Ocr) {
++                const auto publish = self->m_publishText;
++                const bool copied = !result.text.isEmpty() && publish && publish(result.text);
++                if (!self || self->m_generation != generation)
++                    return;
++                if (copied)
++                    self->showToast("已复制识别出的文字");
++                else
++                    self->retry(
++                        result.text.isEmpty() ? "未识别到文字或识别失败，请调整选区" : "文字复制失败，请重试");
++                return;
+             }
++            if (output == Output::Pin) {
++                self->setPinned(result.image);
++                self->showToast("已贴图 · 拖动移动，滚轮缩放，右键关闭");
++                return;
++            }
++            const auto publisher = self->m_publishClipboard;
++            const auto beforeCopy = self->m_timer.elapsed();
++            const bool copied
++                = output != Output::File && publisher && !result.png.isEmpty() && publisher(result.png);
++            if (!self || self->m_generation != generation)
++                return;
++            qCDebug(shotLog) << "clipboard ms" << self->m_timer.elapsed() - beforeCopy;
++            if (output == Output::Copy) {
++                if (!copied) {
++                    self->retry("复制失败，请缩小选区或按 Ctrl+S 保存");
++                    return;
++                }
++                self->remember(result.image);
++                self->showToast("截图已复制");
++                return;
++            }
++            self->beginWrite(result.png, result.image, copied);
+         });
+-        saved->setFuture(QtConcurrent::run([prepared=std::move(prepared), root] {
+-            return prepared.png.isEmpty() ? ScreenshotFileWriter::save(prepared.fileFallback, root)
+-                                          : ScreenshotFileWriter::savePng(prepared.png, root);
+-        }));
+-    });
+-    watcher->setFuture(QtConcurrent::run([frame=m_frame, pixels, encode=agent || bool(m_publishClipboard),
+-                                         selection=m_selection, annotations=m_annotations, viewport=m_window->size()] {
+-        auto image = pixels == frame.rect() ? frame : frame.copy(pixels);
+-        if (!annotations.isEmpty() && !image.isNull()) {
++    watcher->setFuture(QtConcurrent::run([frame = m_frame, pixels, output, selection = m_selection,
++                                             annotations = m_annotations, canvas = m_canvas] {
++        PreparedScreenshot result;
++        auto &image = result.image;
++        image = pixels == frame.rect() ? frame : frame.copy(pixels);
++        if (image.isNull())
++            return result;
++        image.setDevicePixelRatio(1);
++        if (!annotations.isEmpty()) {
+             image = image.convertToFormat(QImage::Format_RGBA8888);
+-            image.setDevicePixelRatio(1);
+             QPainter painter(&image);
+-            // Map output coordinates to the cropped raw pixels, including
+-            // rounding at either edge of a fractional logical selection.
++            if (!painter.isActive())
++                return PreparedScreenshot { };
+             painter.translate(-pixels.x(), -pixels.y());
+-            painter.scale(qreal(frame.width()) / viewport.width(), qreal(frame.height()) / viewport.height());
+-            paintAnnotations(painter, selection, annotations);
++            painter.scale(frame.width() / canvas.width(), frame.height() / canvas.height());
++            painter.translate(-canvas.topLeft());
++            paintAnnotations(painter, selection, annotations, frame, canvas);
+         }
+-        if (encode && !image.isNull()) {
+-            RetainedClipboard::PngSink sink(RetainedClipboard::formatLimit);
+-            if (image.save(&sink, "PNG")) return PreparedScreenshot{std::move(sink.bytes), {}};
++        if (output == Output::Pin)
++            return result;
++        const auto limit = output == Output::Agent ? 12 * 1024 * 1024 : RetainedClipboard::formatLimit;
++        RetainedClipboard::PngSink sink(limit);
++        if (image.save(&sink, "PNG", image.sizeInBytes() >= 8 * 1024 * 1024 ? 90 : -1))
++            result.png = std::move(sink.bytes);
++        if (!result.png.isEmpty()) {
++            if (output == Output::Ocr)
++                result.text = ScreenshotProcessing::recognize(result.png);
++            if (output == Output::Agent)
++                result.input = ScreenshotProcessing::agentInput(result.png);
+         }
+-        return PreparedScreenshot{{}, std::move(image)};
++        return result;
+     }));
+ }
++void ScreenshotSelectionOverlay::beginWrite(const QByteArray &png, const QImage &image, bool copied)
++{
++    const auto bytes = image.sizeInBytes() + png.size();
++    ++m_writes;
++    m_queued += bytes;
++    auto *watcher = new QFutureWatcher<ScreenshotSaveResult>(this);
++    const auto started = m_timer.elapsed();
++    QElapsedTimer timer;
++    timer.start();
++    connect(watcher, &QFutureWatcher<ScreenshotSaveResult>::finished, this,
++        [this, watcher, bytes, copied, image, session = m_session, generation = m_generation + 1, timer, started] {
++            const auto result = watcher->result();
++            watcher->deleteLater();
++            --m_writes;
++            m_queued -= bytes;
++            qCDebug(shotLog) << "save ms" << timer.elapsed() << "total export ms" << started + timer.elapsed();
++            if (session != m_session)
++                return;
++            if (result.ok) {
++                remember(image);
++                if (m_generation == generation)
++                    showToast((copied ? QString("已复制并保存到 ") : QString("已保存到 "))
++                        + QFileInfo(result.path).absolutePath());
++                return;
++            }
++            qWarning() << "screenshot save failed" << result.error;
++            if (m_generation != generation) {
++                const auto reason = remember(image) ? "上一张保存失败，可在截图历史中重试"
++                                                    : "上一张保存失败，图片过大未加入历史";
++                if (m_phase == Phase::Selecting) {
++                    m_message = reason;
++                    update();
++                } else if (!isActive())
++                    showToast(reason);
++                return;
++            }
++            m_toastTimer.stop();
++            m_window->installEventFilter(this);
++            previewImage(image);
++            retry(copied ? "已复制，但保存失败 · Ctrl+S 重试" : "保存失败 · Ctrl+S 重试或 Ctrl+C 复制");
++        });
++    showToast(copied ? "截图已复制，正在保存…" : "正在保存截图…");
++    watcher->setFuture(QtConcurrent::run([png, image, root = m_picturesRoot] {
++        return png.isEmpty() ? ScreenshotFileWriter::save(image, root) : ScreenshotFileWriter::savePng(png, root);
++    }));
++}
++
++bool ScreenshotSelectionOverlay::remember(const QImage &image)
++{
++    constexpr qsizetype limit = 64 * 1024 * 1024;
++    if (image.sizeInBytes() > limit)
++        return false;
++    m_history.prepend(image);
++    qsizetype bytes = 0;
++    for (int i = 0; i < m_history.size(); ++i) {
++        bytes += m_history.at(i).sizeInBytes();
++        if (i >= 5 || bytes > limit) {
++            m_history.resize(i);
++            break;
++        }
++    }
++    return true;
++}
++
++void ScreenshotSelectionOverlay::previewImage(const QImage &image)
++{
++    clearSelection();
++    m_targets.clear();
++    m_liveFrame = false;
++    m_frame = image;
++    const auto size = image.size().scaled(m_window->size(), Qt::KeepAspectRatio);
++    m_canvas = QRectF(QPointF(), size.expandedTo(QSize(2, 2)));
++    m_canvas.moveCenter(boundingRect().center());
++    m_selection = m_canvas;
++    m_frozen->setFrame(image, m_canvas);
++    retry({ });
++}
++
++void ScreenshotSelectionOverlay::showHistory()
++{
++    if (m_history.isEmpty()) {
++        retry("本次会话暂无截图历史");
++        return;
++    }
++    m_historyIndex = (m_historyIndex + 1) % m_history.size();
++    previewImage(m_history.at(m_historyIndex));
++    retry(QString("最近截图 %1 / %2 · H 下一张").arg(m_historyIndex + 1).arg(m_history.size()));
++}
++
++void ScreenshotSelectionOverlay::resetSession()
++{
++    ++m_session;
++    cancel();
++    m_history.clear();
++    if (m_pin) {
++        m_pin->setVisible(false);
++        m_pin->deleteLater();
++        m_pin = nullptr;
++    }
++}
++
++void ScreenshotSelectionOverlay::setPinned(const QImage &image)
++{
++    class Pin final : public QQuickPaintedItem
++    {
++        QImage pixels;
++        QPointF anchor;
++
++    public:
++        Pin(QQuickItem *parent, const QImage &image)
++            : QQuickPaintedItem(parent)
++            , pixels(image)
++        {
++            setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
++            setCursor(Qt::OpenHandCursor);
++            setZ(1999999);
++            setSize(
++                image.size().scaled(parent->size().toSize() * 0.45, Qt::KeepAspectRatio).boundedTo(image.size()));
++            setPosition({ 20, 64 });
++        }
++        void paint(QPainter *p) override
++        {
++            p->setRenderHint(QPainter::SmoothPixmapTransform);
++            p->drawImage(boundingRect(), pixels);
++            p->setPen(panelBorder);
++            p->drawRect(boundingRect().adjusted(0, 0, -1, -1));
++        }
++        void mousePressEvent(QMouseEvent *e) override
++        {
++            e->accept();
++            if (e->button() == Qt::RightButton) {
++                setVisible(false);
++                deleteLater();
++                return;
++            }
++            anchor = e->position();
++        }
++        void mouseMoveEvent(QMouseEvent *e) override
++        {
++            const auto pos = e->scenePosition() - anchor;
++            setPosition({ std::clamp(pos.x(), 0., std::max(0., parentItem()->width() - width())),
++                std::clamp(pos.y(), 0., std::max(0., parentItem()->height() - height())) });
++        }
++        void wheelEvent(QWheelEvent *e) override
++        {
++            const auto next = size() * (e->angleDelta().y() > 0 ? 1.1 : 1 / 1.1);
++            if (next.width() >= 32 && next.height() >= 16 && next.width() <= parentItem()->width()
++                && next.height() <= parentItem()->height())
++                setSize(next);
++            e->accept();
++        }
++    };
++    if (m_pin) {
++        m_pin->setVisible(false);
++        m_pin->deleteLater();
++    }
++    m_pin = new Pin(m_window->contentItem(), image);
++    for (auto signal : { &QQuickItem::xChanged, &QQuickItem::yChanged, &QQuickItem::widthChanged,
++             &QQuickItem::heightChanged, &QQuickItem::visibleChanged })
++        connect(m_pin, signal, this, &ScreenshotSelectionOverlay::syncReplicas);
++    syncReplicas();
++}
++
++void ScreenshotSelectionOverlay::syncReplicas()
++{
++    for (auto &view : m_replicas)
++        if (view) {
++            view->setVisible(isVisible() || (m_pin && m_pin->isVisible()));
++            view->update();
++        }
++}
++
++void ScreenshotSelectionOverlay::startScroll()
++{
++    if (!m_annotations.isEmpty() || !m_liveFrame || !hasSelection()) {
++        retry("请先在当前画面框选滚动内容，拼接完成后再标注");
++        return;
++    }
++    m_page = ScreenshotSelectionGeometry::pixels(m_selection, m_window->size(), m_frame.size());
++    if (m_page.width() < 16 || m_page.height() < 40) {
++        retry("滚动选区太小");
++        return;
++    }
++    m_stitched = m_frame.copy(m_page).convertToFormat(QImage::Format_RGB32);
++    if (m_stitched.isNull()) {
++        retry("选区过大");
++        return;
++    }
++    m_stitched.setDevicePixelRatio(1);
++    m_phase = Phase::Scrolling;
++    setAcceptHoverEvents(false);
++    m_frame = { };
++    m_frozen->setFrame({ });
++    setAcceptedMouseButtons(Qt::NoButton);
++    m_message = "向下滚动后按空格续接 · Enter 编辑 · Esc 取消";
++    update();
++}
++
++void ScreenshotSelectionOverlay::nextPage()
++{
++    m_appending = true;
++    setVisible(false);
++    const auto ready
++        = [self = QPointer<ScreenshotSelectionOverlay>(this), generation = m_generation](QImage page) {
++              if (!self || self->m_generation != generation || self->m_phase != Phase::Scrolling)
++                  return;
++              auto *watcher = new QFutureWatcher<QImage>(self);
++              connect(watcher, &QFutureWatcher<QImage>::finished, self, [self, watcher, generation] {
++                  const auto joined = watcher->result();
++                  watcher->deleteLater();
++                  if (!self || self->m_generation != generation || self->m_phase != Phase::Scrolling)
++                      return;
++                  self->m_appending = false;
++                  if (joined.isNull())
++                      self->m_message = "未能拼接 · 保留更多重叠后按空格重试，Enter 完成";
++                  else {
++                      self->m_stitched = joined;
++                      self->m_message = QString("已拼接 %1 px · 空格续接 · Enter 编辑").arg(joined.height());
++                  }
++                  self->setVisible(true);
++                  self->update();
++              });
++              watcher->setFuture(QtConcurrent::run([previous = self->m_stitched, page, rect = self->m_page] {
++                  if (!page.rect().contains(rect))
++                      return QImage { };
++                  return ScreenshotProcessing::appendPage(
++                      previous, page.copy(rect).convertToFormat(QImage::Format_RGB32));
++              }));
++          };
++    if (!m_capture || !m_capture(ready))
++        ready({ });
++}
++
++void ScreenshotSelectionOverlay::finishScroll()
++{
++    previewImage(std::exchange(m_stitched, QImage { }));
++    m_message = "拼接完成 · 可以标注、复制或保存";
++    update();
++}
+--- a/linux-desktop/compositor/screenshot_file_writer.cpp
++++ b/linux-desktop/compositor/screenshot_file_writer.cpp
+@@ -1,3 +1,4 @@
++#include "screenshot_processing.h"
+ #include "screenshot_file_writer.h"
+ #include "retained_clipboard.h"
+ 
+@@ -61,7 +62,7 @@
+ 
+ ScreenshotSaveResult ScreenshotFileWriter::save(const QImage &image, const QString &picturesRoot)
+ {
+-    if (image.isNull() || image.width() > 8192 || image.height() > 8192
++    if (image.isNull() || !ScreenshotProcessing::fits(image.size())
+         || image.sizeInBytes() > 256 * 1024 * 1024)
+         return {false, {}, QStringLiteral("invalid-frame")};
+     return savePrivatePng(picturesRoot, [&image](QFile &file) { return image.save(&file, "PNG"); });
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -1,3 +1,4 @@
++#include "screenshot_processing.h"
+ #include <vulkan/vulkan.h>
+ #include <QThread>
+ #include <QPointer>
+@@ -825,7 +826,7 @@
+ 
+ bool CompositorVulkanRenderer::requestCapture(std::function<void(QImage)> callback)
+ {
+-    if(!captureAccessAllowed() || !m_active || m_paused || m_shutdown || m_fatal || m_captureCallback || m_size.width()>8192 || m_size.height()>8192)return false;
++    if(!captureAccessAllowed() || !m_active || m_paused || m_shutdown || m_fatal || m_captureCallback || !ScreenshotProcessing::fits(m_size))return false;
+     return m_captureGate.request([this](CaptureGate::Completion done) {
+         m_captureCanvas = {};
+         for (auto &head : m_outputs.heads) head.captured = false;
+--- a/linux-desktop/compositor/compositor_application.cpp
++++ b/linux-desktop/compositor/compositor_application.cpp
+@@ -1,5 +1,3 @@
+-#include <QTemporaryFile>
+-#include <QStandardPaths>
+ #include "window_transition_log.h"
+ #include "compositor_application.h"
+ #include "../src/linux_adapters/wallpaper_video_item.h"
+@@ -43,6 +41,11 @@
+ #include <QCommandLineParser>
+ #include <QDateTime>
+ #include <QDBusConnection>
++#include <QDBusMessage>
++#include <QDBusPendingCallWatcher>
++#include <QDBusPendingReply>
++#include <QDBusUnixFileDescriptor>
++#include <QUuid>
+ #include <QFile>
+ #include <QFileInfo>
+ #include <QJsonDocument>
+@@ -773,7 +776,7 @@
+                     if (capture) capture->setInputAllowed(allow);
+                     gestures->setEnabled(allow && gestureSettings->enabled());
+                     brightnessFilter->setEnabled(allow);
+-                    if (locked && scene->screenshotOverlay()) scene->screenshotOverlay()->cancel();
++                    if (locked && scene->screenshotOverlay()) scene->screenshotOverlay()->resetSession();
+                 })) {
+             qCritical("Planux native lock service unavailable");
+             return 4;
+@@ -816,27 +819,62 @@
+             return control && control->requestFrameCapture(std::move(done));
+         });
+     if (standaloneSession || wslSession) {
++        scene->screenshotOverlay()->setWindowList([registry=QPointer<CompositorRegistry>(registry)] {
++            QList<QRect> result;
++            if (!registry || !registry->ordinaryAccessAllowed()) return result;
++            QList<CompositorWindow *> windows;
++            for (const auto &entry : registry->windowObjects()) {
++                auto *window = qobject_cast<CompositorWindow *>(entry.value<QObject *>());
++                if (window && window->mapped() && !window->minimized() && window->visibleOnCurrentSpace()
++                    && window->shellRole().isEmpty()) windows.append(window);
++            }
++            std::sort(windows.begin(), windows.end(), [](auto *a, auto *b) {
++                return a->stackingOrder() > b->stackingOrder();
++            });
++            for (const auto *window : windows) result.append(window->displayGeometry().adjusted(0, -window->titleBarHeight(), 0, 0));
++            return result;
++        });
+         scene->screenshotOverlay()->setAgentPublisher(
+-            [registry=QPointer<CompositorRegistry>(registry), &compositor](const QByteArray &png) {
+-                if (!registry || !registry->ordinaryAccessAllowed()) return false;
+-                const auto runtime=QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+-                if (runtime.isEmpty()) return false;
+-                // Private stdin, unlinked immediately after spawn. Never change the clipboard.
+-                QTemporaryFile input(runtime+"/plaagent-share-XXXXXX");
+-                if (!input.open() || input.write(png)!=png.size() || !input.flush()) return false;
+-                auto env=QProcessEnvironment::systemEnvironment();
+-                for (const auto &key:env.keys())
+-                    if (key.startsWith("MACOS_DESKTOP_COMPOSITOR_")) env.remove(key);
+-                for (const auto &key:{"DISPLAY","XAUTHORITY","QT_IM_MODULE","QT_IM_MODULES","GTK_IM_MODULE"}) env.remove(key);
+-                env.insert("WAYLAND_DISPLAY",QString::fromUtf8(compositor.socketName()));
+-                env.insert("QT_QPA_PLATFORM","wayland");
+-                env.insert("GDK_BACKEND","wayland");
+-                QProcess agent;
+-                agent.setProcessEnvironment(env);
+-                agent.setProgram("/usr/bin/plaagent");
+-                agent.setArguments({"--screenshot"});
+-                agent.setStandardInputFile(input.fileName());
+-                return agent.startDetached();
++            [registry=QPointer<CompositorRegistry>(registry), &compositor](const QString &path,
++                    ScreenshotSelectionOverlay::AgentReply done, std::function<bool()> current) {
++                if (!registry || !registry->ordinaryAccessAllowed()) { done(false); return; }
++                auto launch = [registry,&compositor,path,current,done] {
++                    if (!current() || !registry || !registry->ordinaryAccessAllowed()) return;
++                    auto env=QProcessEnvironment::systemEnvironment();
++                    for (const auto &key:env.keys())
++                        if (key.startsWith("MACOS_DESKTOP_COMPOSITOR_")) env.remove(key);
++                    for (const auto &key:{"DISPLAY","XAUTHORITY","QT_IM_MODULE","QT_IM_MODULES","GTK_IM_MODULE"}) env.remove(key);
++                    env.insert("WAYLAND_DISPLAY",QString::fromUtf8(compositor.socketName()));
++                    env.insert("QT_QPA_PLATFORM","wayland");
++                    env.insert("GDK_BACKEND","wayland");
++                    QProcess agent;
++                    agent.setProcessEnvironment(env);
++                    agent.setProgram("/usr/bin/plaagent");
++                    agent.setArguments({"--screenshot"});
++                    agent.setStandardInputFile(path);
++                    done(agent.startDetached());
++                };
++                auto bus = QDBusConnection::sessionBus();
++                if (!bus.isConnected() || !bus.connectionCapabilities().testFlag(QDBusConnection::UnixFileDescriptorPassing)) {
++                    launch();
++                    return;
++                }
++                QFile reader(path);
++                if (!reader.open(QIODevice::ReadOnly)) { done(false); return; }
++                auto call = QDBusMessage::createMethodCall("org.plaos.PlaAgent.Desktop", "/org/plaos/PlaAgent",
++                                                          "org.plaos.PlaAgent1", "Compose");
++                call.setAutoStartService(false);
++                call << QUuid::createUuid().toString(QUuid::WithoutBraces) << QStringLiteral("screenshot")
++                     << QString() << QVariant::fromValue(QDBusUnixFileDescriptor(reader.handle()));
++                auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(call, 8000), &compositor);
++                QObject::connect(watcher, &QDBusPendingCallWatcher::finished, &compositor,
++                                 [watcher,done,launch] {
++                    QDBusPendingReply<bool> reply = *watcher;
++                    watcher->deleteLater();
++                    // A timeout may mean the receiver already delivered the image. Never resend it.
++                    if (reply.isError() && reply.error().type() == QDBusError::ServiceUnknown) launch();
++                    else done(reply.isValid() && reply.value());
++                });
+             });
+     }
+     std::unique_ptr<WslClipboard> wslClipboard;
+@@ -849,6 +887,10 @@
+         }
+         QObject::connect(registry, &CompositorRegistry::securityIsolationChanged,
+                          &compositor, &ClientCompositor::disableScreenshotClipboard);
++        scene->screenshotOverlay()->setTextPublisher(
++            [registry=QPointer<CompositorRegistry>(registry), &compositor](const QByteArray &text) {
++                return registry && registry->ordinaryAccessAllowed() && compositor.publishScreenshotText(text);
++            });
+         scene->screenshotOverlay()->setClipboardPublisher(
+             [registry=QPointer<CompositorRegistry>(registry), &compositor](const QByteArray &png) {
+                 return registry && registry->ordinaryAccessAllowed() && compositor.publishScreenshotClipboard(png);
+--- a/linux-desktop/compositor/compositor_scene.cpp
++++ b/linux-desktop/compositor/compositor_scene.cpp
+@@ -537,7 +537,7 @@
+     const QPointer<CompositorScene> self(this);
+     hideOrdinaryScene();
+     if (!self || m_shutdown) return;
+-    if (m_screenshotOverlay) m_screenshotOverlay->cancel();
++    if (m_screenshotOverlay) m_screenshotOverlay->resetSession();
+     if (!self || m_shutdown) return;
+     auto cancelled = m_captureGate.revoke();
+     if (m_vulkanRenderer) m_vulkanRenderer->revokeCaptureForSecurity();
+--- a/linux-desktop/compositor/client_pointer.cpp
++++ b/linux-desktop/compositor/client_pointer.cpp
+@@ -331,6 +331,17 @@
+     return true;
+ }
+ 
++bool ClientCompositor::publishScreenshotText(const QByteArray &text)
++{
++    if (!m_screenshotClipboardEnabled || !defaultSeat() || text.isEmpty()
++        || text.size() > RetainedClipboard::formatLimit) return false;
++    const ClipboardFormats formats{{QStringLiteral("text/plain"), text},
++                                   {QStringLiteral("text/plain;charset=utf-8"), text}};
++    publishHostClipboard(formats);
++    emit retainedClipboardChanged(formats);
++    return true;
++}
++
+ QByteArray ClientCompositor::requestClientClipboard(int fd)
+ {
+     auto *seat = defaultSeat();
+--- a/linux-desktop/compositor/client_pointer.h
++++ b/linux-desktop/compositor/client_pointer.h
+@@ -35,6 +35,7 @@
+      * thread. Returns true on local admission. A Wayland offer may wait for
+      * eligible focus. New client selection, isolation and teardown revoke
+      * pending publication. No encoding, file I/O or business exceptions. */
++    bool publishScreenshotText(const QByteArray &text);
+     bool publishScreenshotClipboard(const QByteArray &png);
+ 
+     /** Forget pending screenshot offers on the GUI thread when clipboard
+--- a/linux-desktop/compositor/tests/test_screenshot_control.cpp
++++ b/linux-desktop/compositor/tests/test_screenshot_control.cpp
+@@ -131,7 +131,7 @@
+ 
+         QElapsedTimer wait;
+         wait.start();
+-        while (overlay.isActive() && wait.elapsed() < 2000) {
++        while ((overlay.isActive() || overlay.pendingWrites()) && wait.elapsed() < 2000) {
+             QCoreApplication::processEvents();
+             QThread::msleep(10);
+         }
+@@ -168,25 +168,26 @@
+         QTest::mouseMove(&window, to);
+         QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, to);
+     };
+-    const auto tool = [&](int x) {
+-        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, QPoint(x, 292));
++    using Action = ScreenshotSelectionOverlay::Action;
++    const auto tool = [&](Action action) {
++        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, overlay.toolbarButton(action).center().toPoint());
+     };
+     drag({40, 40}, {440, 260});
+     // Leaving the Save button before release cancels the click, leaving the
+     // captured image and selection available for annotation.
+-    drag({330, 292}, {330, 245});
+-    tool(128);
++    drag(overlay.toolbarButton(Action::Save).center().toPoint(), {330, 145});
++    tool(Action::Rectangle);
+     drag({60, 70}, {150, 125});
+-    tool(173);
++    tool(Action::Line);
+     drag({170, 75}, {260, 75});
+-    tool(218);
++    tool(Action::Ellipse);
+     drag({290, 140}, {390, 220});
+-    tool(173);
++    tool(Action::Line);
+     drag({200, 210}, {250, 210});
+-    tool(263);
++    tool(Action::Undo);
+     QTest::keyClick(&window, Qt::Key_Return);
+ 
+-    PT_ASSERT_TRUE(QTest::qWaitFor([&] { return !overlay.isActive(); }, 5000));
++    PT_ASSERT_TRUE(QTest::qWaitFor([&] { return !overlay.isActive() && !overlay.pendingWrites(); }, 5000));
+     const QDir folder(pictures.filePath(QStringLiteral("Screenshots")));
+     const auto files = folder.entryList({QStringLiteral("*.png")}, QDir::Files);
+     PT_ASSERT_EQ(files.size(), 1);
+@@ -229,13 +230,9 @@
+     QTest::mouseMove(&window, QPoint(120, 90));
+     QTest::mouseRelease(&window, Qt::LeftButton, Qt::NoModifier, QPoint(120, 90));
+     QTest::keyClick(&window, Qt::Key_Return);
+-    QElapsedTimer wait;
+-    wait.start();
+-    while (overlay.isActive() && wait.elapsed() < 5000) {
+-        QCoreApplication::processEvents();
+-        QThread::msleep(10);
+-    }
+-    PT_EXPECT_FALSE(overlay.isActive());
++    PT_ASSERT_TRUE(QTest::qWaitFor([&] { return !clipboard.isEmpty() && !overlay.pendingWrites(); }, 5000));
++    PT_EXPECT_TRUE(overlay.isActive());
++    overlay.cancel();
+     const auto copied = QImage::fromData(clipboard, "PNG");
+     PT_EXPECT_EQ(copied.size(), QSize(100, 60));
+     PT_EXPECT_TRUE(!copied.isNull() && copied.pixelColor(0, 0) == QColor(Qt::green));

@@ -1,0 +1,88 @@
+Subject: [PATCH] Route printer settings to the native CUPS pane
+
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -144,6 +144,7 @@
+ 
+ qt_add_executable(macos-desktop-shell
+     src/main.cpp
++    src/printing.h
+     src/display_settings.cpp src/display_settings.h
+     src/shell_heap_maintenance.cpp src/shell_heap_maintenance.h
+     src/shell_render_runtime.cpp src/shell_render_runtime.h
+@@ -411,6 +412,7 @@
+         qml/MacosDesktop/DesktopDockSettingsPane.qml
+         qml/MacosDesktop/BrowserChoicePopup.qml
+         qml/MacosDesktop/SettingsCatalogPane.qml
++        qml/MacosDesktop/PrinterSettingsPane.qml
+         qml/MacosDesktop/WifiSettingsPane.qml
+         qml/MacosDesktop/WifiSheetButton.qml
+         qml/MacosDesktop/WifiDetailsSheet.qml
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -1,3 +1,4 @@
++#include "printing.h"
+ #include "runtime_mode.h"
+ #include "asset_provider.h"
+ #include "linux_adapters/apple_wallpaper_gallery.h"
+@@ -404,6 +405,8 @@
+     engine.addImageProvider(QStringLiteral("statusnotifier"), new StatusNotifierImageProvider(&statusNotifierModel));
+     engine.rootContext()->setContextProperty(QStringLiteral("statusNotifierModel"), &statusNotifierModel);
+     engine.rootContext()->setContextProperty(QStringLiteral("globalMenuModel"), &globalMenuModel);
++    auto *printing = new Printing(&engine);
++    engine.rootContext()->setContextProperty("planuxPrinting", printing);
+     engine.rootContext()->setContextProperty(QStringLiteral("shellRenderRuntime"), &shellRenderRuntime);
+     engine.rootContext()->setContextProperty(QStringLiteral("shellGpuRendering"), shellRenderRuntime.gpuEnabled());
+     engine.rootContext()->setContextProperty(QStringLiteral("hostBrightnessCompositorGlass"), qtCompositorSession && shellRenderRuntime.gpuEnabled() && qEnvironmentVariableIntValue("MACOS_DESKTOP_BRIGHTNESS_GLASS") == 1);
+--- a/linux-desktop/qml/MacosDesktop/SettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+@@ -55,7 +55,8 @@
+     property bool catalogRoute: pane.title === "聚焦" || pane.title === "VPN" || pane.title === "无障碍"
+         || pane.title === "锁定屏幕"
+         || pane.title === "隐私与安全性" || pane.title === "键盘"
+-        || pane.title === "鼠标" || pane.title === "游戏控制器" || pane.title === "打印机与扫描仪"
++        || pane.title === "鼠标" || pane.title === "游戏控制器"
++    readonly property bool printerRoute: pane.title === "打印机与扫描仪"
+     property color paneBackground: ThemeTokens.windowBackground
+ 
+     function row(label, glyph, asset, color, enabled, value, detail) {
+@@ -460,6 +461,12 @@
+     }
+ 
+     CachedSettingsPage {
++        anchors.fill: parent
++        pageActive: pane.printerRoute
++        sourceComponent: Component { PrinterSettingsPane {} }
++    }
++
++    CachedSettingsPage {
+         id: catalogPage
+         anchors.fill: parent
+         pageActive: pane.catalogRoute
+@@ -478,7 +485,7 @@
+                  && !pane.soundRoute && !pane.displayRoute && !pane.powerRoute && !pane.networkRoute
+                  && !pane.generalRoute && !pane.notificationsRoute && !pane.focusRoute
+                  && !pane.wallpaperRoute && !pane.accountsRoute && !pane.batteryRoute && !pane.menuBarRoute
+-                 && !pane.screenTimeRoute && !pane.trackpadRoute && !pane.desktopDockRoute && !pane.catalogRoute
++                 && !pane.screenTimeRoute && !pane.trackpadRoute && !pane.desktopDockRoute && !pane.catalogRoute && !pane.printerRoute
+         anchors.fill: parent
+         anchors.leftMargin: SettingsLayout.contentLeft
+         anchors.rightMargin: SettingsLayout.contentRight
+--- a/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
+@@ -293,7 +293,6 @@
+             section("指针与点按",[unavailable("跟踪速度"),unavailableToggle("自然滚动"),link("辅助点按","mouse-secondary"),unavailableToggle("智能缩放")]),
+             section("更多手势",[link("在页面之间轻扫","mouse-swipe"),link("在全屏幕 App 之间轻扫","mouse-fullscreen"),link("调度中心","mouse-mission-control")])]
+         if (kind === "游戏控制器") return [section("游戏控制器",[],"连接控制器以自定按钮和游戏设置。","控制器设置尚未提供"),section("",[link("添加游戏控制器…","controller-add","game-controller"),link("自定控制","controller-custom"),link("好友控制器","controller-buddy")])]
+-        if (kind === "打印机与扫描仪") return [section("打印机",[],"", "打印机列表尚未提供"),section("",[link("添加打印机、扫描仪或传真机…","printer-add","printer-scanner"),link("默认打印机","printer-default"),link("默认纸张大小","printer-paper")])]
+         return legacySections()
+     }
+ 
+@@ -335,7 +334,6 @@
+             return [section("已有短语",rows,"点击短语可删除。更改将在下次登录后用于拼音候选。",
+                             rows.length ? "" : "暂无自定义短语")]
+         }
+-        if (route === "printer-add") return [section("添加打印机",[],"打印机发现和添加尚未提供。","没有可显示的设备列表")]
+         return [section("",[],"此设置尚未提供。","暂时没有可配置的项目")]
+     }
+ 

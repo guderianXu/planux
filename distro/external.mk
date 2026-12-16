@@ -15,3 +15,13 @@ endif
 MESA3D_CONF_OPTS += -Dvulkan-manifest-per-architecture=false
 
 include $(sort $(wildcard $(BR2_EXTERNAL_PLANUX_PATH)/package/*/*.mk))
+
+# Standalone GTK packages can also be selected without the Plaos CMake install.
+ifneq ($(BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW),y)
+ifneq ($(filter y,$(BR2_PACKAGE_PLANUX_CLASH_VERGE) $(BR2_PACKAGE_PLANUX_FIREFOX)),)
+define PLANUX_INSTALL_APP_RUNNER
+	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/qt-render/planux-app-run $(TARGET_DIR)/usr/libexec/planux-app-run
+endef
+TARGET_FINALIZE_HOOKS += PLANUX_INSTALL_APP_RUNNER
+endif
+endif

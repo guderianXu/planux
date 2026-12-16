@@ -1,0 +1,1450 @@
+--- a/linux-desktop/compositor/CMakeLists.txt
++++ b/linux-desktop/compositor/CMakeLists.txt
+@@ -136,7 +136,7 @@
+     screenshot_file_writer.h
+     screenshot_selection_geometry.cpp
+     screenshot_selection_geometry.h
+-    screenshot_selection_overlay.cpp
++    screenshot_selection_overlay.cpp screenshot_ui.cpp
+     screenshot_selection_overlay.h
+     ../src/desktop_input_router.cpp
+     ../src/desktop_input_router.h
+@@ -185,7 +185,7 @@
+ 
+ target_link_libraries(macos-desktop-compositor PRIVATE
+     Threads::Threads
+-    Qt6::Core Qt6::Concurrent Qt6::DBus
++    Qt6::Core Qt6::Concurrent Qt6::DBus Planux::Finder
+     Qt6::Gui
+     Qt6::GuiPrivate
+     Qt6::Qml
+@@ -444,7 +444,7 @@
+     add_executable(test_protected_scene tests/test_protected_scene.cpp
+         compositor_scene.cpp compositor_scene.h
+         compositor_vulkan_renderer.cpp compositor_vulkan_renderer.h gpu_dmabuf_server.cpp
+-        screenshot_file_writer.cpp screenshot_selection_geometry.cpp screenshot_selection_overlay.cpp
++        screenshot_file_writer.cpp screenshot_selection_geometry.cpp screenshot_selection_overlay.cpp screenshot_ui.cpp
+         wayland_fifo.cpp "${FIFO_DIR}/fifo-v1-protocol.c"
+         ../src/desktop_input_router.cpp ../src/telemetry_publisher.cpp
+         ../native-session/vulkan_dmabuf_import.cpp "${DMABUF_DIR}/linux-dmabuf-protocol.c"
+@@ -480,7 +480,7 @@
+         compositor_control.cpp compositor_control.h
+         screenshot_file_writer.cpp screenshot_file_writer.h
+         screenshot_selection_geometry.cpp screenshot_selection_geometry.h
+-        screenshot_selection_overlay.cpp screenshot_selection_overlay.h
++        screenshot_selection_overlay.cpp screenshot_ui.cpp screenshot_selection_overlay.h
+         ${CAPTURE_CONTROL_SOURCES})
+     target_include_directories(test_screenshot_control PRIVATE
+         ${CMAKE_CURRENT_SOURCE_DIR} "${TEXT_INPUT_V3_GENERATED_DIR}")
+--- a/linux-desktop/compositor/screenshot_selection_overlay.cpp
++++ b/linux-desktop/compositor/screenshot_selection_overlay.cpp
+@@ -5,6 +5,11 @@
+ #include "retained_clipboard.h"
+ 
+ #include "screenshot_processing.h"
++#include "../planuxwindowstyle.h"
++#include <QStyleHints>
++#if QT_VERSION >= QT_VERSION_CHECK(6,12,0)
++#include <QAccessibilityHints>
++#endif
+ #include <QEvent>
+ #include <QGuiApplication>
+ #include <QInputMethod>
+@@ -32,24 +37,6 @@
+ Q_LOGGING_CATEGORY(shotLog, "planux.screenshot", QtWarningMsg)
+ const QColor palette[] = {QColor("#ff453a"), QColor("#ffd60a"), QColor("#30d158"), QColor("#64d2ff"), Qt::white, Qt::black};
+ constexpr int maxAnnotations = 256;
+-const QColor panelFill(25, 30, 40, 246);
+-const QColor panelBorder(255, 255, 255, 42);
+-const QColor panelText(239, 243, 251);
+-const QColor mutedText(175, 185, 204);
+-const QColor selectionInk(152, 190, 255);
+-
+-void paintPanel(QPainter &painter, const QRectF &rect, qreal radius)
+-{
+-    painter.setPen(Qt::NoPen);
+-    painter.setBrush(QColor(0, 0, 0, 28));
+-    painter.drawRoundedRect(rect.translated(0, 3).adjusted(-2, -1, 2, 3), radius, radius);
+-    painter.setBrush(QColor(0, 0, 0, 42));
+-    painter.drawRoundedRect(rect.translated(0, 2).adjusted(-1, 0, 1, 2), radius, radius);
+-    painter.setPen(panelBorder);
+-    painter.setBrush(panelFill);
+-    painter.drawRoundedRect(rect, radius, radius);
+-}
+-
+ struct PreparedScreenshot {
+     QByteArray png;
+     QImage image;
+@@ -75,6 +62,7 @@
+     }
+     void paint(QPainter *painter) override
+     {
++        painter->setRenderHint(QPainter::SmoothPixmapTransform,!m_canvas.isEmpty());
+         if (!m_frame.isNull()) painter->drawImage(m_canvas.isEmpty() ? boundingRect() : m_canvas, m_frame);
+     }
+ private:
+@@ -86,6 +74,14 @@
+     : QQuickPaintedItem(window->contentItem()), m_window(window),
+       m_frozen(new ScreenshotFrozenFrame(this))
+ {
++    setAppearance({});
++    for(auto *anim:{&m_open,&m_hover,&m_select})
++        connect(anim,&QVariantAnimation::valueChanged,this,[this]{ update(); });
++#if QT_VERSION >= QT_VERSION_CHECK(6,12,0)
++    connect(QGuiApplication::styleHints()->accessibility(),&QAccessibilityHints::motionPreferenceChanged,
++            this,&ScreenshotSelectionOverlay::refreshMotion);
++#endif
++    refreshMotion();
+     setZ(2000000);
+     setVisible(false);
+     setAcceptedMouseButtons(Qt::AllButtons);
+@@ -94,7 +90,7 @@
+     setAntialiasing(true);
+     m_toastTimer.setSingleShot(true);
+     QObject::connect(&m_toastTimer, &QTimer::timeout, this, [this] {
+-        if (m_phase == Phase::Toast) { m_phase = Phase::Idle; setVisible(false); m_message.clear(); }
++        if (m_phase == Phase::Toast) cancel();
+     });
+     QObject::connect(window, &QWindow::widthChanged, this, [this] { resizeToWindow(); });
+     QObject::connect(window, &QWindow::heightChanged, this, [this] { resizeToWindow(); });
+@@ -135,6 +131,7 @@
+     m_timer.start();
+     m_pointer = m_window->mapFromGlobal(QCursor::pos());
+     setVisible(false);
++    setCursor(Qt::CrossCursor);
+     m_historyIndex = -1;
+     m_canvas = boundingRect();
+     m_liveFrame = true;
+@@ -197,49 +194,11 @@
+     m_toastTimer.start(3200);
+ }
+ 
+-QRectF ScreenshotSelectionOverlay::toolbar() const
+-{
+-    const qreal width = std::clamp(this->width() - 16, 16.0, 816.0);
+-    const int columns = std::max(1, int((width-16)/34));
+-    const qreal height = 12 + 40 * ((int(Action::Count)+columns)/columns);
+-    const qreal x = std::clamp(m_selection.center().x() - width / 2, 8.0,
+-                               std::max(8.0, this->width() - width - 8));
+-    const qreal above = m_selection.top() - height - 10;
+-    const qreal below = m_selection.bottom() + 10;
+-    const qreal bottom = std::max(8.0, this->height() - height - 8);
+-    const qreal y = below + height + 6 <= this->height() ? below : above >= 8 ? above : bottom;
+-    return {x, y, width, height};
+-}
+-
+-QRectF ScreenshotSelectionOverlay::toolbarButton(Action action) const
+-{
+-    const auto bar = toolbar();
+-    const int slotsCount = int(Action::Count)+1;
+-    const int rows = int((bar.height()-12)/40);
+-    const int columns = (slotsCount + rows - 1)/rows;
+-    const qreal step = (bar.width()-16)/columns;
+-    int slot = int(action) + (action > Action::Save);
+-    int span = action == Action::Save ? 2 : 1;
+-    if (slot / columns != (slot + span - 1) / columns) span = 1;
+-    return {bar.x()+8+(slot%columns)*step, bar.y()+8+(slot/columns)*40,
+-            std::max(0.,span*step-3),36};
+-}
+-
+-std::optional<ScreenshotSelectionOverlay::Action>
+-ScreenshotSelectionOverlay::toolbarActionAt(const QPointF &position) const
+-{
+-    if (m_phase != Phase::Selecting || m_windowMode || m_dragging || m_draft || !hasSelection()
+-        || !toolbar().contains(position)) return std::nullopt;
+-    for (int index = 0; index < int(Action::Count); ++index) {
+-        const auto action = Action(index);
+-        if (toolbarButton(action).contains(position)) return action;
+-    }
+-    return std::nullopt;
+-}
+-
+ void ScreenshotSelectionOverlay::setHoveredAction(std::optional<Action> action)
+ {
+     if (m_hoveredAction == action) return;
++    if (action) m_lastHover=action;
++    animate(m_hover,action?1:0,PlanuxFrame::pressDuration);
+     m_hoveredAction = action;
+     setCursor(action ? Qt::ArrowCursor : Qt::CrossCursor);
+     update();
+@@ -247,22 +206,54 @@
+ 
+ void ScreenshotSelectionOverlay::activateAction(Action action)
+ {
++    if (!m_cardImage.isNull()) { openCard(action); return; }
+     m_message.clear();
++    if (m_historyOpen) {
++        if (action==Action::Cancel) { cancel(); return; }
++        if (action==Action::Edit) { previewImage(m_frame); return; }
++        if (action==Action::Delete) {
++            if (m_historyIndex>=0 && m_historyIndex<m_history.size()) m_history.removeAt(m_historyIndex);
++            if (m_history.isEmpty()) { cancel(); return; }
++            showHistoryAt(std::min(m_historyIndex,int(m_history.size()-1)));
++            return;
++        }
++    }
++    if (action==Action::Shape || action==Action::More) {
++        setPopup(m_popup==action ? Action::Count : action);
++        return;
++    }
++    if (action>=Action::Red && action<=Action::Black) {
++        m_color=int(action)-int(Action::Red);
++        update(); return;
++    }
++    if (action>=Action::Thin && action<=Action::Thick) {
++        m_stroke=action==Action::Thin?1:action==Action::Medium?3:6;
++        update(); return;
++    }
++    const bool optionsOpen=m_popup==Action::Color;
++    setPopup(Action::Count);
++    if (action==Action::History) {
++        if (!m_annotations.isEmpty()) { retry("请先保存或复制当前标注"); return; }
++        showHistory(); return;
++    }
+     if (action == Action::Agent) { saveScreenshot(Output::Agent); return; }
+     if (action == Action::Pin) { saveScreenshot(Output::Pin); return; }
+     if (action == Action::Ocr) { saveScreenshot(Output::Ocr); return; }
+     if (action == Action::Scroll) { startScroll(); return; }
+-    if (action == Action::Color) { m_color = (m_color + 1) % int(std::size(palette)); update(); return; }
+-    if (action == Action::Stroke) { m_stroke = m_stroke == 6 ? 1 : m_stroke == 1 ? 3 : 6; update(); return; }
+     if (action == Action::Copy) { saveScreenshot(Output::Copy); return; }
+-    if (action == Action::Save) { saveScreenshot(); return; }
++    if (action == Action::Save) { saveScreenshot(Output::File); return; }
++    if (action == Action::Done) { saveScreenshot(); return; }
+     if (action == Action::Cancel) { cancel(); return; }
+     if (action == Action::Undo) {
+         if (!m_annotations.isEmpty()) m_undone.append(m_annotations.takeLast());
+     } else if (action == Action::Redo) {
+         if (!m_undone.isEmpty()) m_annotations.append(m_undone.takeLast());
+     } else {
++        const bool repeat = action == m_tool;
+         m_tool = action;
++        animate(m_select,action==Action::Region?0:1,PlanuxFrame::pressDuration);
++        if (action!=Action::Region && action!=Action::Mask && !(repeat && optionsOpen))
++            setPopup(Action::Color);
+     }
+     update();
+ }
+@@ -274,6 +265,12 @@
+ 
+ void ScreenshotSelectionOverlay::clearSelection()
+ {
++    resetCard();
++    m_historyOpen=false;
++    m_pressedThumb=-1;
++    m_barPos.reset();
++    m_grabOffset.reset();
++    m_popup=m_lastPopup=Action::Count;
+     m_selection = {};
+     m_windowMode = false;
+     m_drag = Drag::New;
+@@ -414,92 +411,41 @@
+         path.moveTo(-7, -1.5); path.lineTo(2, -1.5);
+         path.cubicTo(8, -1.5, 8, 6, 3, 6);
+         break;
+-    case Action::Save: path.moveTo(-6, 0); path.lineTo(-2, 4); path.lineTo(6, -4); break;
++    case Action::Shape:
++        path.addRoundedRect(QRectF(-8,-8,11,11),2,2);
++        path.addEllipse(QRectF(-3,-3,11,11)); break;
++    case Action::More:
++        painter.setBrush(ink);
++        for(int i=-1;i<=1;++i) painter.drawEllipse(QPointF(i*6,0),1.,1.);
++        break;
++    case Action::History:
++        path.arcMoveTo(QRectF(-8,-8,16,16),160); path.arcTo(QRectF(-8,-8,16,16),160,-312);
++        path.moveTo(-8,-7); path.lineTo(-8,-2); path.lineTo(-3,-2);
++        path.moveTo(0,-4); path.lineTo(0,0); path.lineTo(4,2); break;
++    case Action::Edit:
++        path.moveTo(-8,8); path.lineTo(-7,3); path.lineTo(4,-8); path.lineTo(8,-4);
++        path.lineTo(-3,7); path.closeSubpath(); break;
++    case Action::Reveal:
++        path.moveTo(-9,-6); path.lineTo(-3,-6); path.lineTo(0,-3); path.lineTo(9,-3);
++        path.lineTo(9,7); path.lineTo(-9,7); path.closeSubpath(); break;
++    case Action::Delete:
++        path.moveTo(-8,-5); path.lineTo(8,-5); path.moveTo(-3,-8); path.lineTo(3,-8);
++        path.moveTo(-6,-5); path.lineTo(-5,8); path.lineTo(5,8); path.lineTo(6,-5);
++        path.moveTo(-2,-1); path.lineTo(-2,4); path.moveTo(2,-1); path.lineTo(2,4); break;
++    case Action::Save:
++        path.moveTo(0,-8); path.lineTo(0,3); path.lineTo(-4,-1); path.moveTo(0,3); path.lineTo(4,-1);
++        path.moveTo(-8,3); path.lineTo(-8,8); path.lineTo(8,8); path.lineTo(8,3); break;
++    case Action::Done: path.moveTo(-6, 0); path.lineTo(-2, 4); path.lineTo(6, -4); break;
+     case Action::Cancel:
+         path.moveTo(-5, -5); path.lineTo(5, 5);
+         path.moveTo(5, -5); path.lineTo(-5, 5);
+         break;
+-    case Action::Count: break;
++    default: break;
+     }
+     painter.drawPath(path);
+     painter.restore();
+ }
+ 
+-void ScreenshotSelectionOverlay::paintGuide(QPainter &painter, const QRectF &screen, bool preparing)
+-{
+-    const auto width = std::min(554.0, screen.width() - 16);
+-    if (width <= 0) return;
+-    const QRectF guide(screen.center().x() - width / 2, 20, width, 42);
+-    paintPanel(painter, guide, 12);
+-    painter.setPen(panelText);
+-    const QString text = preparing ? "正在处理截图…" : "拖动框选    空格 选窗口    Enter 整屏    Ctrl+C 复制    H 历史    Esc 取消";
+-    painter.drawText(guide, Qt::AlignCenter, painter.fontMetrics().elidedText(text, Qt::ElideRight, int(width - 16)));
+-}
+-
+-void ScreenshotSelectionOverlay::paintToolbar(QPainter &painter, const QRectF &screen) const
+-{
+-    const QRectF bar = toolbar();
+-    paintPanel(painter, bar, 14);
+-    for (const auto action : {Action::Undo, Action::Save}) {
+-        const auto x = toolbarButton(action).left() - 1.5;
+-        painter.setPen(panelBorder);
+-        painter.drawLine(QPointF(x, toolbarButton(action).top() + 6), QPointF(x, toolbarButton(action).bottom() - 6));
+-    }
+-    for (int index = 0; index < int(Action::Count); ++index) {
+-        const auto action = Action(index);
+-        const auto button = toolbarButton(action);
+-        const bool disabled = (action == Action::Undo && m_annotations.isEmpty())
+-            || (action == Action::Redo && m_undone.isEmpty());
+-        const bool hovered = m_hoveredAction == action && !disabled;
+-        const bool pressed = m_pressedAction == action && hovered;
+-        const bool selected = action == m_tool;
+-        const bool save = action == Action::Save;
+-        QColor ink = disabled ? QColor(111, 122, 142) : panelText;
+-        if (save || selected || hovered) {
+-            QColor fill(255, 255, 255, pressed ? 54 : 26);
+-            if (save) {
+-                fill = pressed ? QColor(123, 165, 247) : hovered ? QColor(181, 211, 255) : selectionInk;
+-                ink = QColor(20, 38, 66);
+-            } else if (selected) {
+-                fill = QColor(122, 168, 255, pressed ? 90 : hovered ? 70 : 52);
+-                ink = selectionInk;
+-            }
+-            painter.setPen(selected ? QPen(QColor(152, 190, 255, 88)) : QPen(Qt::NoPen));
+-            painter.setBrush(fill);
+-            painter.drawRoundedRect(button, 8, 8);
+-        }
+-        QPointF center = button.center();
+-        if (save && button.width() >= 58) {
+-            center.rx() -= 18;
+-            painter.setPen(ink);
+-            painter.drawText(button.adjusted(20, 0, 0, 0), Qt::AlignCenter, QStringLiteral("保存"));
+-        }
+-        if (action == Action::Color || action == Action::Stroke) {
+-            painter.setPen(panelBorder);
+-            painter.setBrush(action == Action::Color ? palette[m_color] : ink);
+-            const qreal radius = action == Action::Color ? 8 : m_stroke + 1;
+-            painter.drawEllipse(center, radius, radius);
+-        } else drawActionIcon(painter, action, center, ink);
+-    }
+-    if (!m_hoveredAction || m_pressedAction) return;
+-    static const std::array<QString, int(Action::Count)> labels{
+-        QStringLiteral("移动或调整选区"), QStringLiteral("矩形"), QStringLiteral("直线"),
+-        QStringLiteral("椭圆"), QStringLiteral("箭头"), QStringLiteral("实心遮挡"),
+-        "马赛克", "文字 · 点击后输入", "切换颜色", "切换粗细",
+-        "撤销 Ctrl+Z", "重做 Ctrl+Shift+Z", "长截图 · 滚动后按空格续接", "识别并复制文字", "贴图 · 右键关闭",
+-        QStringLiteral("仅复制 Ctrl+C"), QStringLiteral("发给 PlaAgent…"), QStringLiteral("保存并复制 Enter"),
+-        QStringLiteral("取消截图")
+-    };
+-    const auto &label = labels[int(*m_hoveredAction)];
+-    const auto width = painter.fontMetrics().horizontalAdvance(label) + 20.0;
+-    const auto center = toolbarButton(*m_hoveredAction).center().x();
+-    const qreal x = std::clamp(center - width / 2, 8.0, std::max(8.0, screen.width() - width - 8));
+-    const QRectF tooltip(x, bar.top() >= 40 ? bar.top() - 34 : bar.bottom() + 8, width, 26);
+-    paintPanel(painter, tooltip, 7);
+-    painter.setPen(panelText);
+-    painter.drawText(tooltip, Qt::AlignCenter, label);
+-}
+-
+ void ScreenshotSelectionOverlay::addReplica(QQuickWindow *window, const QRect &viewport)
+ {
+     class OverlayView final : public QQuickPaintedItem {
+@@ -516,6 +462,7 @@
+                 painter->restore();
+             }
+             if (!source->isVisible()) return;
++            painter->setRenderHint(QPainter::SmoothPixmapTransform,!source->m_liveFrame);
+             if (!source->m_frame.isNull()) painter->drawImage(source->m_canvas, source->m_frame);
+             source->paint(painter);
+         }
+@@ -538,6 +485,10 @@
+ {
+     painter->setRenderHint(QPainter::Antialiasing);
+     const QRectF screen = boundingRect();
++    auto font=painter->font();
++    font.setPixelSize(PlanuxFrame::detailSize);
++    painter->setFont(font);
++    if (!m_cardImage.isNull()) { paintToolbar(*painter,screen); return; }
+     if (m_phase == Phase::Toast || m_phase == Phase::Scrolling) {
+         const QFontMetrics metrics(painter->font());
+         const qreal width = std::min<qreal>(screen.width() - 24, std::max<qreal>(220, metrics.horizontalAdvance(m_message) + 32));
+@@ -562,7 +513,7 @@
+         if (draft && draft->shape == Action::Text) draft->text += m_preedit + "|";
+         paintAnnotations(*painter, m_selection, m_annotations, m_frame, m_canvas, draft ? &*draft : nullptr);
+         painter->setBrush(Qt::NoBrush);
+-        painter->setPen(QPen(QColor(12, 17, 26, 145), 3.5));
++        painter->setPen(QPen(QColor(255,255,255,160), 3));
+         painter->drawRect(m_selection);
+         painter->setPen(QPen(selectionInk, 1.5));
+         painter->drawRect(m_selection);
+@@ -589,18 +540,30 @@
+     m_pointer = event->position();
+     if (m_windowMode) highlightWindow(m_pointer);
+     setHoveredAction(toolbarActionAt(m_pointer));
++    if (!m_cardImage.isNull() || m_historyOpen) {
++        setCursor(Qt::ArrowCursor);
++        event->accept(); return;
++    }
+     if (!m_hoveredAction && m_tool == Action::Region) {
+         const auto e = edgesAt(m_pointer);
+         const bool x = e & (Qt::LeftEdge | Qt::RightEdge), y = e & (Qt::TopEdge | Qt::BottomEdge);
+         setCursor(x && y ? (e.testFlag(Qt::LeftEdge)==e.testFlag(Qt::TopEdge) ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor)
+             : x ? Qt::SizeHorCursor : y ? Qt::SizeVerCursor : m_selection.contains(m_pointer) ? Qt::SizeAllCursor : Qt::CrossCursor);
+     }
+-    if (!hasSelection() || m_windowMode) update();
++    if (hasSelection() && toolbar().contains(m_pointer) && m_pointer.x()<toolbar().left()+22) setCursor(Qt::OpenHandCursor);
++    if (!hasSelection() || m_windowMode || m_tool==Action::Region) update();
+     event->accept();
+ }
+ 
++void ScreenshotSelectionOverlay::hoverEnterEvent(QHoverEvent *event)
++{
++    if (!m_cardImage.isNull()) m_toastTimer.stop();
++    hoverMoveEvent(event);
++}
++
+ void ScreenshotSelectionOverlay::hoverLeaveEvent(QHoverEvent *event)
+ {
++    if (!m_cardImage.isNull()) m_toastTimer.start(6000);
+     setHoveredAction(std::nullopt);
+     event->accept();
+ }
+@@ -608,8 +571,13 @@
+ void ScreenshotSelectionOverlay::mousePressEvent(QMouseEvent *event)
+ {
+     event->accept();
+-    if (m_phase != Phase::Selecting) return;
+     m_pointer = event->position();
++    if (!m_cardImage.isNull()) {
++        m_pressedAction=toolbarActionAt(m_pointer);
++        if (!m_pressedAction && card().contains(m_pointer)) m_pressedAction=Action::Edit;
++        update(); return;
++    }
++    if (m_phase != Phase::Selecting) return;
+     if (event->button() == Qt::RightButton) { cancel(); return; }
+     if (event->button() != Qt::LeftButton) return;
+     if (m_windowMode) {
+@@ -620,7 +588,18 @@
+     }
+     commitText();
+     if (hasSelection()) {
+-        if (toolbar().contains(event->position())) {
++        if (m_historyOpen) {
++            for (int i=0;i<m_history.size();++i)
++                if (thumbnail(i).contains(m_pointer)) { m_pressedThumb=i; return; }
++            if (!historyBar().contains(m_pointer)) { previewImage(m_frame); return; }
++        }
++        if (toolbar().contains(m_pointer) || popup(m_popup).contains(m_pointer)) {
++            if (!m_historyOpen && toolbar().contains(m_pointer) && m_pointer.x()<toolbar().left()+22) {
++                setCursor(Qt::ClosedHandCursor);
++                m_grabOffset=m_pointer-toolbar().topLeft();
++                setPopup(Action::Count);
++                return;
++            }
+             const auto action = toolbarActionAt(event->position());
+             setHoveredAction(action);
+             if (action && (*action != Action::Undo || !m_annotations.isEmpty())
+@@ -630,6 +609,7 @@
+             }
+             return;
+         }
++        setPopup(Action::Count);
+         if (m_tool != Action::Region) {
+             if (m_selection.contains(event->position()) && m_annotations.size() < maxAnnotations)
+                 m_draft = Annotation{m_tool, event->position(), event->position(), palette[m_color], m_stroke, {}};
+@@ -663,6 +643,10 @@
+ void ScreenshotSelectionOverlay::mouseMoveEvent(QMouseEvent *event)
+ {
+     event->accept();
++    if (m_grabOffset) {
++        m_barPos=event->position()-*m_grabOffset;
++        update(); return;
++    }
+     if (m_pressedAction) {
+         setHoveredAction(toolbarActionAt(event->position()));
+         return;
+@@ -680,7 +664,20 @@
+ void ScreenshotSelectionOverlay::mouseReleaseEvent(QMouseEvent *event)
+ {
+     event->accept();
+-    if (event->button() != Qt::LeftButton || m_phase != Phase::Selecting) return;
++    if (event->button() != Qt::LeftButton) return;
++    if (m_grabOffset) { m_grabOffset.reset(); setCursor(Qt::OpenHandCursor); update(); return; }
++    if (m_pressedThumb>=0) {
++        const int index=std::exchange(m_pressedThumb,-1);
++        if (thumbnail(index).contains(event->position())) showHistoryAt(index);
++        return;
++    }
++    if (!m_cardImage.isNull()) {
++        const auto action=std::exchange(m_pressedAction,{});
++        if (action && card().contains(event->position()) && toolbarActionAt(event->position()).value_or(Action::Edit)==action)
++            openCard(*action);
++        return;
++    }
++    if (m_phase != Phase::Selecting) return;
+     if (m_pressedAction) {
+         const auto action = *m_pressedAction;
+         m_pressedAction.reset();
+@@ -707,6 +704,7 @@
+ 
+ void ScreenshotSelectionOverlay::mouseUngrabEvent()
+ {
++    m_grabOffset.reset(); m_pressedThumb=-1;
+     if (!m_pressedAction && !m_dragging && !m_draft) return;
+     if (m_draft && m_draft->shape != Action::Text) {
+         if (m_draft->shape == Action::Mask || m_draft->shape == Action::Mosaic) {
+@@ -772,7 +770,8 @@
+ 
+ void ScreenshotSelectionOverlay::paintExtras(QPainter &p) const
+ {
+-    if (hasSelection() && m_tool == Action::Region && !m_windowMode) {
++    if (hasSelection() && m_tool == Action::Region && !m_windowMode && !m_historyOpen
++        && (m_dragging || m_selection.adjusted(-10,-10,10,10).contains(m_pointer))) {
+         p.setPen(QPen(QColor("#233348"), 1));
+         p.setBrush(Qt::white);
+         for (int i = 0; i < 9; ++i) {
+@@ -786,19 +785,37 @@
+     if ((m_dragging || !hasSelection()) && !m_windowMode && m_canvas.contains(m_pointer) && width() > 220
+         && height() > 220) {
+         const auto f = m_pointer - m_canvas.topLeft();
+-        const QPointF pixel(
+-            f.x() * m_frame.width() / m_canvas.width(), f.y() * m_frame.height() / m_canvas.height());
+-        QRectF lens(m_pointer.x() + 18, m_pointer.y() + 18, 99, 99);
+-        if (lens.right() > width())
+-            lens.moveRight(m_pointer.x() - 18);
+-        if (lens.bottom() > height())
+-            lens.moveBottom(m_pointer.y() - 18);
+-        p.fillRect(lens, panelFill);
+-        p.drawImage(lens, m_frame, QRectF(pixel.toPoint() - QPoint(5, 5), QSize(11, 11)));
+-        p.setPen(QPen(Qt::white, 1));
+-        p.drawRect(lens);
+-        p.setPen(QPen(selectionInk, 2));
+-        p.drawRect(lens.adjusted(45, 45, -45, -45));
++        const int x=qBound(0,int(f.x()*m_frame.width()/m_canvas.width()),m_frame.width()-1);
++        const int y=qBound(0,int(f.y()*m_frame.height()/m_canvas.height()),m_frame.height()-1);
++        const auto color=m_frame.pixelColor(x,y);
++        QRectF box(m_pointer+QPointF(18,18),QSizeF(152,188));
++        if (box.right()>width()-6) box.moveRight(m_pointer.x()-18);
++        if (box.bottom()>height()-6) box.moveBottom(m_pointer.y()-18);
++        box.moveTo(qBound(6.,box.left(),width()-158),qBound(6.,box.top(),height()-194));
++        paintPanel(p,box,12);
++        const QRectF lens(box.topLeft()+QPointF(10,10),QSizeF(132,132));
++        p.save();
++        p.setRenderHint(QPainter::Antialiasing,false);
++        p.setRenderHint(QPainter::SmoothPixmapTransform,false);
++        p.fillRect(lens,panelBorder);
++        p.drawImage(lens,m_frame,QRectF(x-5,y-5,11,11));
++        p.setPen(QColor(0,0,0,46));
++        for (int i=0;i<=11;++i) {
++            p.drawLine(lens.topLeft()+QPointF(12*i,0),lens.bottomLeft()+QPointF(12*i,0));
++            p.drawLine(lens.topLeft()+QPointF(0,12*i),lens.topRight()+QPointF(0,12*i));
++        }
++        p.setBrush(Qt::NoBrush);
++        p.setPen(QPen(Qt::white,3)); p.drawRect(lens.adjusted(60,60,-60,-60));
++        p.setPen(QPen(selectionInk,2)); p.drawRect(lens.adjusted(60,60,-60,-60));
++        p.restore();
++        p.setPen(panelText);
++        QFont font=p.font(); font.setPixelSize(PlanuxFrame::captionSize); p.setFont(font);
++        p.drawText(box.adjusted(10,145,-10,-24),Qt::AlignVCenter,
++                   QString("%1, %2").arg(x).arg(y));
++        p.drawText(box.adjusted(10,145,-10,-24),Qt::AlignVCenter|Qt::AlignRight,color.name().toUpper());
++        p.setPen(mutedText);
++        p.drawText(box.adjusted(10,162,-10,-5),Qt::AlignVCenter,
++                   QString("RGB   %1  %2  %3").arg(color.red()).arg(color.green()).arg(color.blue()));
+     }
+     if (!m_message.isEmpty()) {
+         const qreal w = std::min(width() - 16, qreal(p.fontMetrics().horizontalAdvance(m_message) + 30));
+@@ -906,6 +923,26 @@
+         update();
+         return true;
+     }
++    if (m_historyOpen && key->key()==Qt::Key_Space) return true;
++    if (m_historyOpen && confirm) { activateAction(Action::Edit); return true; }
++    if (escape && m_popup!=Action::Count) { setPopup(Action::Count); return true; }
++    if (isSelecting() && !m_dragging && !m_draft && !m_pressedAction && hasSelection()) {
++        const int k=key->key();
++        if (m_historyOpen && k==Qt::Key_Delete) { activateAction(Action::Delete); return true; }
++        const int dx=(k==Qt::Key_Right)-(k==Qt::Key_Left),dy=(k==Qt::Key_Down)-(k==Qt::Key_Up);
++        if (dx || dy) {
++            if (m_historyOpen) showHistoryAt((m_historyIndex+dx+dy+m_history.size())%m_history.size());
++            else {
++                const int step=key->modifiers().testFlag(Qt::ShiftModifier)?10:1;
++                const QPointF delta(dx*step*m_canvas.width()/m_frame.width(),dy*step*m_canvas.height()/m_frame.height());
++                const QPointF end=m_canvas.bottomRight()-QPointF(m_selection.width(),m_selection.height());
++                m_selection.moveTo(qBound(m_canvas.left(),m_selection.x()+delta.x(),qMax(m_canvas.left(),end.x())),
++                                   qBound(m_canvas.top(),m_selection.y()+delta.y(),qMax(m_canvas.top(),end.y())));
++                update();
++            }
++            return true;
++        }
++    }
+     if (escape) {
+         cancel();
+         return true;
+@@ -977,6 +1014,8 @@
+         retry("上一张截图正在保存，请稍后重试");
+         return;
+     }
++    m_historyOpen=false;
++    setPopup(Action::Count);
+     m_phase = Phase::Preparing;
+     ++m_preparingImages;
+     m_timer.restart();
+@@ -1053,7 +1092,7 @@
+                     return;
+                 }
+                 self->remember(result.image);
+-                self->showToast("截图已复制");
++                self->showCard(result.image,"截图已复制");
+                 return;
+             }
+             self->beginWrite(result.png, result.image, copied);
+@@ -1112,8 +1151,7 @@
+             if (result.ok) {
+                 remember(image);
+                 if (m_generation == generation)
+-                    showToast((copied ? QString("已复制并保存到 ") : QString("已保存到 "))
+-                        + QFileInfo(result.path).absolutePath());
++                    showCard(image,copied ? "已保存并复制" : "截图已保存",result.path);
+                 return;
+             }
+             qWarning() << "screenshot save failed" << result.error;
+@@ -1143,6 +1181,12 @@
+     constexpr qsizetype limit = 64 * 1024 * 1024;
+     if (image.sizeInBytes() > limit)
+         return false;
++    if (m_historyOpen) {
++        // Keep the selected image stable while an earlier save completes.
++        if (m_historyIndex>=0 && m_historyIndex<m_history.size()) ++m_historyIndex;
++        else { m_historyOpen=false; m_historyIndex=-1; }
++        update();
++    }
+     m_history.prepend(image);
+     qsizetype bytes = 0;
+     for (int i = 0; i < m_history.size(); ++i) {
+@@ -1152,6 +1196,7 @@
+             break;
+         }
+     }
++    if (m_historyIndex>=m_history.size()) { m_historyOpen=false; m_historyIndex=-1; }
+     return true;
+ }
+ 
+@@ -1169,15 +1214,18 @@
+     retry({ });
+ }
+ 
++void ScreenshotSelectionOverlay::updateHistoryFrame()
++{
++    m_frozen->setFrame(m_frame,m_canvas);
++}
++
+ void ScreenshotSelectionOverlay::showHistory()
+ {
+     if (m_history.isEmpty()) {
+         retry("本次会话暂无截图历史");
+         return;
+     }
+-    m_historyIndex = (m_historyIndex + 1) % m_history.size();
+-    previewImage(m_history.at(m_historyIndex));
+-    retry(QString("最近截图 %1 / %2 · H 下一张").arg(m_historyIndex + 1).arg(m_history.size()));
++    showHistoryAt((m_historyIndex+1)%m_history.size());
+ }
+ 
+ void ScreenshotSelectionOverlay::resetSession()
+@@ -1215,7 +1263,7 @@
+         {
+             p->setRenderHint(QPainter::SmoothPixmapTransform);
+             p->drawImage(boundingRect(), pixels);
+-            p->setPen(panelBorder);
++            p->setPen(QColor(128,128,128,100));
+             p->drawRect(boundingRect().adjusted(0, 0, -1, -1));
+         }
+         void mousePressEvent(QMouseEvent *e) override
+--- a/linux-desktop/compositor/screenshot_selection_overlay.h
++++ b/linux-desktop/compositor/screenshot_selection_overlay.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <QImage>
++#include <QVariantAnimation>
+ #include <QElapsedTimer>
+ #include <QColor>
+ #include <QPointer>
+@@ -93,8 +94,14 @@
+ 
+ public:
+     enum class Action { Region, Rectangle, Line, Ellipse, Arrow, Mask, Mosaic, Text, Color, Stroke,
+-                        Undo, Redo, Scroll, Ocr, Pin, Copy, Agent, Save, Cancel, Count };
++                        Undo, Redo, Scroll, Ocr, Pin, Copy, Agent, Save, Cancel, Shape, More, Done, Edit, Reveal, Delete, History,
++                        Red, Yellow, Green, Blue, White, Black, Thin, Medium, Thick, Count };
+     QRectF toolbarButton(Action action) const;
++    void setAppearance(const QVariantMap &appearance);
++    void setReducedMotion(bool reduced);
++    void setReveal(std::function<void(const QString &)> reveal) { m_reveal = std::move(reveal); }
++    void revealFinished(const QString &notice);
++    bool contains(const QPointF &pos) const override;
+     bool isSelecting() const { return m_phase == Phase::Selecting; }
+     int pendingWrites() const { return m_writes; }
+ private:
+@@ -139,7 +146,39 @@
+     void setHoveredAction(std::optional<Action> action);
+     void activateAction(Action action);
+     void paintToolbar(QPainter &painter, const QRectF &screen) const;
+-    static void paintGuide(QPainter &painter, const QRectF &screen, bool preparing);
++    void paintGuide(QPainter &painter, const QRectF &screen, bool preparing) const;
++    void paintPanel(QPainter &, const QRectF &, qreal radius) const;
++    void paintCard(QPainter &) const;
++    void paintHistory(QPainter &) const;
++    void showCard(const QImage &, const QString &, const QString &path = {});
++    void openCard(Action);
++    void resetCard();
++    void showHistoryAt(int);
++    void updateHistoryFrame();
++    QRectF thumbnail(int) const;
++    QList<Action> actions() const;
++    QList<Action> extraActions(Action) const;
++    QRectF popup(Action) const;
++    QRectF popupButton(Action,Action) const;
++    QRectF card() const;
++    QRectF historyBar() const;
++    void animate(QVariantAnimation &, qreal end, int duration);
++    void setPopup(Action);
++    void refreshMotion();
++    void paintButton(QPainter &, Action, QRectF) const;
++    void hoverEnterEvent(QHoverEvent *) override;
++    QVariantAnimation m_hover, m_open, m_select;
++    QColor panelFill, panelBorder, panelText, mutedText, selectionInk;
++    bool m_dark = false, m_opaque = false, m_reduced = false, m_sessionReduced = false;
++    Action m_popup = Action::Count, m_lastPopup = Action::Count;
++    std::optional<QPointF> m_barPos, m_grabOffset;
++    std::optional<Action> m_lastHover;
++    QImage m_cardImage;
++    QString m_cardPath;
++    bool m_historyOpen = false;
++    int m_pressedThumb = -1;
++    quint64 m_revealGeneration = 0;
++    std::function<void(const QString &)> m_reveal;
+     static void drawActionIcon(QPainter &painter, Action action, const QPointF &center, const QColor &ink);
+     static void paintAnnotations(QPainter &painter, const QRectF &selection,
+                                  const QList<Annotation> &annotations, const QImage &source, QRectF canvas, const Annotation *draft = nullptr);
+--- /dev/null
++++ b/linux-desktop/compositor/screenshot_ui.cpp
+@@ -0,0 +1,532 @@
++#include "screenshot_selection_overlay.h"
++#include "../planuxwindowstyle.h"
++#include <QGuiApplication>
++#include <QPainter>
++#include <QPalette>
++#include <QPainterPath>
++#include <QQuickWindow>
++#include <QStyleHints>
++#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
++#include <QAccessibilityHints>
++#endif
++#include <algorithm>
++
++using Action = ScreenshotSelectionOverlay::Action;
++namespace
++{
++constexpr int cell = 38;
++QColor alpha(QColor color, int value)
++{
++    color.setAlpha(value);
++    return color;
++}
++const QColor colors[] = { "#ff453a", "#ffd60a", "#30d158", "#64d2ff", Qt::white, Qt::black };
++const int strokes[] = { 1, 3, 6 };
++QString label(Action a)
++{
++    static const char *names[] = { "调整选区", "矩形", "直线", "椭圆", "箭头", "实心遮挡", "马赛克", "文字",
++        "颜色", "线宽", "撤销  Ctrl+Z", "重做  Ctrl+Shift+Z", "长截图", "识别并复制文字", "贴图", "复制  Ctrl+C",
++        "发给 PlaAgent", "仅保存  Ctrl+S", "取消  Esc", "形状", "更多工具", "保存并复制  Enter", "重新编辑",
++        "在访达中显示", "从历史移除", "最近截图  H", "红", "黄", "绿", "蓝", "白", "黑", "细", "中", "粗" };
++    static_assert(std::size(names) == int(Action::Count));
++    return QString::fromUtf8(names[int(a)]);
++}
++void thumbnailImage(QPainter &p, const QRectF &rect, const QImage &image)
++{
++    p.save();
++    QPainterPath clip;
++    clip.addRoundedRect(rect, 7, 7);
++    p.setClipPath(clip);
++    p.fillRect(rect, QColor(120, 130, 150, 38));
++    p.setRenderHint(QPainter::SmoothPixmapTransform);
++    QRectF fit(QPointF(), image.size().scaled(rect.size().toSize(), Qt::KeepAspectRatio));
++    fit.moveCenter(rect.center());
++    p.drawImage(fit, image);
++    p.restore();
++}
++}
++
++void ScreenshotSelectionOverlay::setAppearance(const QVariantMap &appearance)
++{
++    const auto pal = QGuiApplication::palette();
++    m_dark = appearance.value("dark", pal.window().color().lightness() < 128).toBool();
++    m_opaque = appearance.value("opaque").toBool();
++    selectionInk = QColor(appearance.value("accent", "#0a84ff").toString());
++    if (!selectionInk.isValid())
++        selectionInk = QColor("#0a84ff");
++    panelFill = alpha(
++        QColor::fromRgb(m_dark ? PlanuxFrame::headerDark : PlanuxFrame::headerLight), m_opaque ? 255 : 231);
++    panelText = QColor::fromRgb(m_dark ? PlanuxFrame::textDark : PlanuxFrame::textLight);
++    mutedText = alpha(panelText, 175);
++    panelBorder = alpha(panelText, 38);
++    update();
++}
++
++void ScreenshotSelectionOverlay::setReducedMotion(bool reduced)
++{
++    m_sessionReduced = reduced;
++    refreshMotion();
++}
++
++void ScreenshotSelectionOverlay::refreshMotion()
++{
++    m_reduced = m_sessionReduced;
++#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
++    m_reduced |= QGuiApplication::styleHints()->accessibility()->motionPreference()
++        == Qt::MotionPreference::ReducedMotion;
++#endif
++    if (m_reduced)
++        for (auto *animation : { &m_hover, &m_open, &m_select })
++            animation->setCurrentTime(animation->duration());
++    update();
++}
++
++void ScreenshotSelectionOverlay::animate(QVariantAnimation &animation, qreal end, int duration)
++{
++    const qreal start = animation.currentValue().toReal();
++    animation.stop();
++    animation.setStartValue(start);
++    animation.setEndValue(end);
++    animation.setDuration(m_reduced ? 0 : qRound(duration * qAbs(end - start)));
++    animation.setEasingCurve(PlanuxFrame::feedbackCurve);
++    animation.start();
++    update();
++}
++
++void ScreenshotSelectionOverlay::paintPanel(QPainter &p, const QRectF &box, qreal radius) const
++{
++    p.save();
++    p.setPen(Qt::NoPen);
++    for (int i = 5; i > 0; --i) {
++        p.setBrush(QColor(10, 18, 32, 7));
++        p.drawRoundedRect(box.adjusted(-i, 2 - i, i, 2 + i), radius + i, radius + i);
++    }
++    QPainterPath path;
++    path.addRoundedRect(box, radius, radius);
++    if (!m_opaque && !m_frame.isNull() && m_canvas.contains(box)) {
++        const auto local = box.translated(-m_canvas.topLeft());
++        const qreal sx = m_frame.width() / m_canvas.width(), sy = m_frame.height() / m_canvas.height();
++        const QRectF src(local.x() * sx, local.y() * sy, local.width() * sx, local.height() * sy);
++        QImage blur(std::max(1, int(box.width() / 10)), std::max(1, int(box.height() / 10)),
++            QImage::Format_ARGB32_Premultiplied);
++        blur.fill(Qt::transparent);
++        QPainter down(&blur);
++        down.setRenderHint(QPainter::SmoothPixmapTransform);
++        down.drawImage(blur.rect(), m_frame, src);
++        down.end();
++        p.setClipPath(path, Qt::IntersectClip);
++        p.setRenderHint(QPainter::SmoothPixmapTransform);
++        p.drawImage(box, blur);
++    }
++    p.fillPath(path, panelFill);
++    p.setPen(QColor(255, 255, 255, m_dark ? 42 : 180));
++    p.setBrush(Qt::NoBrush);
++    p.drawRoundedRect(box.adjusted(1, 1, -1, -1), radius - 1, radius - 1);
++    p.setPen(panelBorder);
++    p.drawPath(path);
++    p.restore();
++}
++
++QList<Action> ScreenshotSelectionOverlay::actions() const
++{
++    if (!m_cardImage.isNull()) {
++        QList<Action> result { Action::Edit, Action::Copy, Action::Agent };
++        result << (m_cardPath.isEmpty() ? Action::Save : Action::Reveal) << Action::Cancel;
++        return result;
++    }
++    if (m_historyOpen)
++        return { Action::Edit, Action::Pin, Action::Save, Action::Copy, Action::Delete, Action::Cancel };
++    QList<Action> items { Action::Region, Action::Shape, Action::Arrow, Action::Text, Action::Mask, Action::Mosaic,
++        Action::Undo, Action::Redo, Action::Ocr, Action::Scroll, Action::Pin, Action::Agent, Action::History,
++        Action::Save, Action::Copy, Action::Done, Action::Cancel };
++    const int capacity = std::clamp(int((width() - 44) / cell), 4, 14);
++    if (items.size() > capacity) {
++        for (Action a : { Action::History, Action::Redo, Action::Scroll, Action::Agent, Action::Pin, Action::Ocr,
++                 Action::Mosaic, Action::Save, Action::Undo, Action::Text, Action::Arrow, Action::Mask,
++                 Action::Shape, Action::Region }) {
++            if (items.size() < capacity)
++                break;
++            items.removeOne(a);
++        }
++        items.insert(items.indexOf(items.contains(Action::Save) ? Action::Save : Action::Copy), Action::More);
++    }
++    return items;
++}
++
++QList<Action> ScreenshotSelectionOverlay::extraActions(Action mode) const
++{
++    if (mode == Action::Shape)
++        return { Action::Rectangle, Action::Ellipse, Action::Line };
++    if (mode == Action::Color)
++        return { Action::Red, Action::Yellow, Action::Green, Action::Blue, Action::White, Action::Black,
++            Action::Thin, Action::Medium, Action::Thick };
++    if (mode != Action::More)
++        return { };
++    const auto shown = actions();
++    QList<Action> hidden;
++    for (Action a :
++        { Action::Region, Action::Shape, Action::Arrow, Action::Text, Action::Mask, Action::Mosaic, Action::Undo,
++            Action::Redo, Action::Ocr, Action::Scroll, Action::Pin, Action::Agent, Action::History, Action::Save })
++        if (!shown.contains(a))
++            hidden.append(a);
++    return hidden;
++}
++
++QRectF ScreenshotSelectionOverlay::card() const
++{
++    const qreal w = std::min(320., width() - 24);
++    return { width() - w - 12, std::max(6., height() - 154), w, 138 };
++}
++QRectF ScreenshotSelectionOverlay::historyBar() const
++{
++    const qreal w = std::min(width() - 16, std::max(264., m_history.size() * 100. + 20));
++    return { (width() - w) / 2, height() - 162, w, 150 };
++}
++QRectF ScreenshotSelectionOverlay::thumbnail(int index) const
++{
++    const auto r = historyBar();
++    const qreal step = (r.width() - 16) / std::max<qsizetype>(1, m_history.size());
++    return { r.left() + 11 + step * index, r.top() + 30, step - 6, 62 };
++}
++QRectF ScreenshotSelectionOverlay::toolbar() const
++{
++    if (m_historyOpen)
++        return historyBar();
++    if (!m_cardImage.isNull())
++        return card();
++    const qreal w = std::min(width() - 12, actions().size() * cell + 28.);
++    const bool tight = m_selection.bottom() + 64 > height() && m_selection.top() < 64;
++    QRectF r(0, 0, w, tight ? 40 : 48);
++    const qreal maxX = std::max(6., width() - w - 6), maxY = std::max(6., height() - r.height() - 6);
++    if (m_barPos)
++        r.moveTopLeft(*m_barPos);
++    else {
++        r.moveLeft(m_selection.center().x() - w / 2);
++        if (m_selection.bottom() + 10 <= maxY)
++            r.moveTop(m_selection.bottom() + 10);
++        else if (m_selection.top() >= r.height() + 10)
++            r.moveBottom(m_selection.top() - (tight ? 4 : 10));
++        else {
++            r.moveTop(std::min(maxY, m_selection.bottom() - r.height() - 12));
++            if (m_selection.left() >= w + 16)
++                r.moveRight(m_selection.left() - 10);
++            else if (width() - m_selection.right() >= w + 16)
++                r.moveLeft(m_selection.right() + 10);
++        }
++    }
++    r.moveTo(std::clamp(r.left(), 6., maxX), std::clamp(r.top(), 6., maxY));
++    return r;
++}
++QRectF ScreenshotSelectionOverlay::popup(Action mode) const
++{
++    const int count = extraActions(mode).size();
++    if (!count)
++        return { };
++    const auto bar = toolbar();
++    const int cols = std::min(count, std::max(1, int((width() - 24) / cell)));
++    const qreal w = 12 + cols * cell, h = 10 + ((count + cols - 1) / cols) * cell;
++    const auto shown = actions();
++    const int index = shown.indexOf(mode == Action::Color ? m_tool : mode);
++    const qreal center = index < 0 ? bar.center().x() : bar.left() + 22 + (index + .5) * cell;
++    const qreal x = std::clamp(center - w / 2, 6., std::max(6., width() - w - 6));
++    const bool below
++        = bar.bottom() + h + 12 <= height() && (bar.center().y() > m_selection.center().y() || bar.top() < h + 12);
++    return { x, below ? bar.bottom() + 6 : std::max(6., bar.top() - 6 - h), w, h };
++}
++QRectF ScreenshotSelectionOverlay::toolbarButton(Action action) const
++{
++    const auto bar = toolbar();
++    const auto shown = actions();
++    const int index = shown.indexOf(action);
++    if (index >= 0) {
++        if (m_historyOpen || !m_cardImage.isNull())
++            return { bar.center().x() - shown.size() * cell / 2. + index * cell, bar.bottom() - 45, cell, 38 };
++        const qreal step = (bar.width() - 28) / shown.size();
++        return { bar.left() + 22 + index * step, bar.center().y() - 19, step, 38 };
++    }
++    return popupButton(m_popup, action);
++}
++QRectF ScreenshotSelectionOverlay::popupButton(Action mode, Action action) const
++{
++    const int item = extraActions(mode).indexOf(action);
++    if (item < 0)
++        return { };
++    const auto menu = popup(mode);
++    const int cols = std::max(1, int((menu.width() - 12) / cell));
++    return { menu.left() + 6 + (item % cols) * cell, menu.top() + 5 + (item / cols) * cell, cell, 38 };
++}
++
++std::optional<Action> ScreenshotSelectionOverlay::toolbarActionAt(const QPointF &point) const
++{
++    if (m_cardImage.isNull()
++        && (m_phase != Phase::Selecting || m_dragging || m_draft || !hasSelection() || m_windowMode))
++        return { };
++    for (auto a : extraActions(m_popup))
++        if (toolbarButton(a).contains(point))
++            return a;
++    for (auto a : actions())
++        if (toolbarButton(a).contains(point))
++            return a;
++    return { };
++}
++
++void ScreenshotSelectionOverlay::setPopup(Action mode)
++{
++    m_popup = mode;
++    if (mode != Action::Count)
++        m_lastPopup = mode;
++    animate(m_open, mode == Action::Count ? 0 : 1, PlanuxFrame::menuDuration);
++}
++
++void ScreenshotSelectionOverlay::paintButton(QPainter &p, Action a, QRectF hit) const
++{
++    const bool disabled
++        = (a == Action::Undo && m_annotations.isEmpty()) || (a == Action::Redo && m_undone.isEmpty());
++    const bool active = (a == m_tool || (a == Action::More && extraActions(Action::More).contains(m_tool))
++        || (a == Action::Shape
++            && (m_tool == Action::Rectangle || m_tool == Action::Ellipse || m_tool == Action::Line))
++        || a == m_popup || (a >= Action::Red && a <= Action::Black && int(a) - int(Action::Red) == m_color)
++        || (a >= Action::Thin && a <= Action::Thick && strokes[int(a) - int(Action::Thin)] == m_stroke));
++    const bool primary = a == Action::Done || (a == Action::Copy && (m_historyOpen || !m_cardImage.isNull()));
++    const auto center = hit.center();
++    const qreal hover = m_lastHover == a ? m_hover.currentValue().toReal() : 0.;
++    p.save();
++    p.setPen(Qt::NoPen);
++    const auto rect = hit.adjusted(2, 2, -2, -2);
++    if (primary || active || hover > 0) {
++        p.setBrush(primary ? selectionInk
++                : active   ? alpha(selectionInk, 36 + int(22 * m_select.currentValue().toReal()))
++                           : alpha(panelText, int((m_pressedAction == a ? 45 : 22) * hover)));
++        p.drawRoundedRect(rect, 9, 9);
++    }
++    QColor ink = disabled     ? alpha(panelText, 70)
++        : primary             ? (selectionInk.lightness() > 160 ? Qt::black : Qt::white)
++        : a == Action::Delete ? QColor("#ef5350")
++                              : panelText;
++    if (a >= Action::Red && a <= Action::Black) {
++        p.setBrush(colors[int(a) - int(Action::Red)]);
++        p.setPen(panelBorder);
++        p.drawEllipse(center, 9, 9);
++        if (active) {
++            p.setBrush(Qt::NoBrush);
++            p.setPen(QPen(selectionInk, 1.5));
++            p.drawEllipse(center, 12, 12);
++        }
++    } else if (a >= Action::Thin && a <= Action::Thick) {
++        p.setPen(QPen(ink, strokes[int(a) - int(Action::Thin)], Qt::SolidLine, Qt::RoundCap));
++        p.drawLine(center - QPointF(8, 0), center + QPointF(8, 0));
++    } else {
++        drawActionIcon(p, a, center, ink);
++        if (active && m_tool != Action::Region && m_tool != Action::Mask && m_tool != Action::Mosaic
++            && a != m_popup) {
++            p.setPen(panelBorder);
++            p.setBrush(colors[m_color]);
++            p.drawEllipse(center + QPointF(10, 10), 3.5, 3.5);
++        }
++    }
++    p.restore();
++}
++
++void ScreenshotSelectionOverlay::paintToolbar(QPainter &p, const QRectF &screen) const
++{
++    const auto bar = toolbar();
++    if (m_historyOpen)
++        paintHistory(p);
++    else if (!m_cardImage.isNull())
++        paintCard(p);
++    else {
++        paintPanel(p, bar, PlanuxFrame::radius);
++        p.setPen(Qt::NoPen);
++        p.setBrush(alpha(panelText, 105));
++        for (int i = 0; i < 6; ++i)
++            p.drawEllipse(QPointF(bar.left() + 10 + (i % 2) * 5, bar.center().y() - 5 + (i / 2) * 5), 1.2, 1.2);
++        p.setPen(panelBorder);
++        for (Action a : { Action::Undo, Action::Ocr, Action::Save }) {
++            if (!actions().contains(a))
++                continue;
++            auto r = toolbarButton(a);
++            p.drawLine(r.topLeft() + QPointF(0, 10), r.bottomLeft() - QPointF(0, 10));
++        }
++    }
++    for (auto a : actions())
++        paintButton(p, a, toolbarButton(a));
++    const auto mode = m_popup == Action::Count ? m_lastPopup : m_popup;
++    const auto progress = m_open.currentValue().toReal();
++    if (progress > 0 && mode != Action::Count && !m_historyOpen && m_cardImage.isNull()) {
++        p.save();
++        p.setOpacity(progress);
++        paintPanel(p, popup(mode), PlanuxFrame::radius);
++        for (auto a : extraActions(mode))
++            paintButton(p, a, popupButton(mode, a));
++        p.restore();
++    }
++    if (!m_hoveredAction || m_pressedAction || m_grabOffset)
++        return;
++    const auto button = toolbarButton(*m_hoveredAction);
++    if (button.isEmpty() || *m_hoveredAction >= Action::Red)
++        return;
++    const auto text = label(*m_hoveredAction);
++    const auto w = std::min(screen.width() - 12, qreal(p.fontMetrics().horizontalAdvance(text) + 22));
++    const qreal x = std::clamp(button.center().x() - w / 2, 6., std::max(6., width() - w - 6));
++    QRectF tip(x, button.top() - 37, w, 28);
++    if (tip.top() < 5
++        || (tip.intersects(m_selection) && button.bottom() + 39 < height() && m_popup == Action::Count))
++        tip.moveTop(button.bottom() + 9);
++    if (m_popup != Action::Count && tip.intersects(popup(mode))) {
++        if (!extraActions(mode).contains(*m_hoveredAction))
++            return;
++        const auto menu = popup(mode);
++        tip.moveTop(menu.bottom() + 6 + tip.height() <= height() && menu.top() > bar.top() ? menu.bottom() + 6
++                                                                                           : menu.top() - 34);
++        if (tip.top() < 0 || tip.intersects(bar))
++            return;
++    }
++    paintPanel(p, tip, 8);
++    p.setPen(panelText);
++    p.drawText(tip, Qt::AlignCenter, text);
++}
++
++void ScreenshotSelectionOverlay::paintGuide(QPainter &p, const QRectF &screen, bool preparing) const
++{
++    p.save();
++    QFont font = p.font();
++    font.setPixelSize(PlanuxFrame::detailSize);
++    p.setFont(font);
++    if (preparing) {
++        QRectF box(screen.center().x() - 86, 16, 172, 38);
++        paintPanel(p, box, 12);
++        p.setPen(panelText);
++        p.drawText(box, Qt::AlignCenter, "正在处理截图…");
++    } else {
++        QList<QPair<QString, QString>> hints = { { "空格", "窗口" }, { "Enter", "整屏" }, { "Esc", "取消" } };
++        if (width() > 560)
++            hints.insert(2, { "Ctrl C", "复制" });
++        if (width() > 670)
++            hints.insert(3, { "H", "历史" });
++        if (width() < 380)
++            hints.removeAt(1);
++        if (width() < 290)
++            hints.removeFirst();
++        const auto metrics = p.fontMetrics();
++        qreal w = 92;
++        for (const auto &hint : hints)
++            w += metrics.horizontalAdvance(hint.first) + metrics.horizontalAdvance(hint.second) + 35;
++        QRectF box((width() - w) / 2, 16, w, 44);
++        if (box.adjusted(-5, -5, 5, 5).contains(m_pointer))
++            box.moveBottom(height() - 16);
++        paintPanel(p, box, 12);
++        p.setPen(panelText);
++        p.drawText(box.adjusted(16, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, "拖动框选");
++        qreal x = box.left() + 88;
++        for (const auto &hint : hints) {
++            const QRectF key(x, box.top() + 11, metrics.horizontalAdvance(hint.first) + 12., 22);
++            p.setPen(panelBorder);
++            p.setBrush(alpha(panelText, 13));
++            p.drawRoundedRect(key, 5, 5);
++            p.setPen(panelText);
++            p.drawText(key, Qt::AlignCenter, hint.first);
++            p.drawText(QRectF(key.right() + 6, key.top(), 36, 22), Qt::AlignLeft | Qt::AlignVCenter, hint.second);
++            x = key.right() + metrics.horizontalAdvance(hint.second) + 23;
++        }
++    }
++    p.restore();
++}
++
++void ScreenshotSelectionOverlay::paintHistory(QPainter &p) const
++{
++    auto box = historyBar();
++    paintPanel(p, box, 14);
++    p.setPen(panelText);
++    p.drawText(box.adjusted(14, 0, -14, -box.height() + 30), Qt::AlignVCenter,
++        QString("最近截图   %1 / %2").arg(m_historyIndex + 1).arg(m_history.size()));
++    for (int i = 0; i < m_history.size(); ++i) {
++        const auto thumb = thumbnail(i);
++        thumbnailImage(p, thumb, m_history.at(i));
++        p.setBrush(Qt::NoBrush);
++        p.setPen(i == m_historyIndex ? QPen(selectionInk, 2) : QPen(panelBorder));
++        p.drawRoundedRect(thumb, 7, 7);
++    }
++}
++
++void ScreenshotSelectionOverlay::paintCard(QPainter &p) const
++{
++    const auto box = card();
++    paintPanel(p, box, 14);
++    thumbnailImage(p, { box.left() + 12, box.top() + 12, 92, 66 }, m_cardImage);
++    p.setPen(panelText);
++    auto r = box.adjusted(118, 16, -10, -92);
++    p.drawText(r, Qt::AlignVCenter, p.fontMetrics().elidedText(m_message, Qt::ElideRight, int(r.width())));
++    p.setPen(mutedText);
++    p.drawText(r.translated(0, 25), Qt::AlignVCenter,
++        QString("%1 × %2").arg(m_cardImage.width()).arg(m_cardImage.height()));
++    p.setPen(panelBorder);
++    p.drawLine(box.topLeft() + QPointF(12, 87), box.topRight() + QPointF(-12, 87));
++}
++
++bool ScreenshotSelectionOverlay::contains(const QPointF &pos) const
++{
++    if (m_phase == Phase::Toast)
++        return !m_cardImage.isNull() && card().contains(pos);
++    if (m_phase == Phase::Scrolling)
++        return false;
++    return QQuickPaintedItem::contains(pos);
++}
++void ScreenshotSelectionOverlay::resetCard()
++{
++    m_cardImage = { };
++    m_cardPath.clear();
++}
++
++void ScreenshotSelectionOverlay::showCard(const QImage &image, const QString &message, const QString &path)
++{
++    showToast(message);
++    m_cardImage = image;
++    m_cardPath = path;
++    setCursor(Qt::ArrowCursor);
++    setAcceptHoverEvents(true);
++    setAcceptedMouseButtons(Qt::LeftButton);
++    m_toastTimer.start(6000);
++    update();
++}
++void ScreenshotSelectionOverlay::openCard(Action action)
++{
++    if (action == Action::Cancel) {
++        cancel();
++        return;
++    }
++    if (action == Action::Reveal && m_reveal && !m_cardPath.isEmpty()) {
++        const auto path = m_cardPath;
++        cancel();
++        m_revealGeneration = m_generation;
++        m_reveal(path);
++        return;
++    }
++    const auto image = m_cardImage;
++    m_toastTimer.stop();
++    resetCard();
++    m_window->installEventFilter(this);
++    previewImage(image);
++    if (action != Action::Edit)
++        activateAction(action);
++}
++void ScreenshotSelectionOverlay::revealFinished(const QString &notice)
++{
++    if (m_revealGeneration == m_generation && !notice.isEmpty())
++        showToast(notice);
++}
++void ScreenshotSelectionOverlay::showHistoryAt(int index)
++{
++    if (index < 0 || index >= m_history.size())
++        return;
++    m_historyIndex = index;
++    previewImage(m_history.at(index));
++    m_historyOpen = true;
++    const QRectF available(14, 34, width() - 28, std::max(2., historyBar().top() - 48));
++    const auto size
++        = m_frame.size().scaled(available.size().toSize(), Qt::KeepAspectRatio).boundedTo(m_frame.size());
++    m_canvas = QRectF(QPointF(), size.expandedTo(QSize(2, 2)));
++    m_canvas.moveCenter(available.center());
++    m_selection = m_canvas;
++    updateHistoryFrame();
++    update();
++}
+--- a/linux-desktop/compositor/compositor_application.cpp
++++ b/linux-desktop/compositor/compositor_application.cpp
+@@ -32,6 +32,7 @@
+ #include "core_shortcut_filter.h"
+ #include "screenshot_shortcut_filter.h"
+ #include "screenshot_selection_overlay.h"
++#include <PlanuxFinder.h>
+ #include "wsl_clipboard.h"
+ #include "security_input_filter.h"
+ #include "../src/input/touchpad_gesture_controller.h"
+@@ -814,6 +815,19 @@
+         control->setCaptureWindow(scene->window());
+     }
+     control->setFrameCaptureHandler([scene=QPointer<CompositorScene>(scene)](std::function<void(QImage)> done){return scene && scene->requestCapture(std::move(done));});
++    auto *shot = scene->screenshotOverlay();
++    auto *finder = new PlanuxFinder(shot);
++    shot->setReveal([finder,registry](const QString &path) {
++        if (registry->ordinaryAccessAllowed() && !finder->pending()) finder->reveal(path);
++    });
++    QObject::connect(finder, &PlanuxFinder::finished, shot, [shot,finder](bool, bool) {
++        shot->revealFinished(finder->notice());
++    });
++    QObject::connect(control, &CompositorControl::screenshotAppearance, shot,
++                     &ScreenshotSelectionOverlay::setAppearance);
++    QObject::connect(registry, &CompositorRegistry::reduceMotionChanged, shot,
++                     &ScreenshotSelectionOverlay::setReducedMotion);
++    shot->setReducedMotion(registry->reduceMotion());
+     scene->screenshotOverlay()->setCaptureRequest(
+         [control=QPointer<CompositorControl>(control)](std::function<void(QImage)> done) {
+             return control && control->requestFrameCapture(std::move(done));
+--- a/linux-desktop/compositor/compositor_control.cpp
++++ b/linux-desktop/compositor/compositor_control.cpp
+@@ -609,6 +609,8 @@
+             : m_registry->setWorkAreaGeometry(rect, &reason, fullscreenMenuTopInset);
+         if (ok && command == QStringLiteral("setWorkAreaGeometry") && object.value("reduceMotion").isBool())
+             m_registry->setReduceMotion(object.value("reduceMotion").toBool());
++        if (ok && command == QStringLiteral("setWorkAreaGeometry") && object.value("appearance").isObject())
++            emit screenshotAppearance(object.value("appearance").toObject().toVariantMap());
+         reply(socket, id, ok, ok ? QString() : reason);
+         return;
+     }
+--- a/linux-desktop/compositor/compositor_control.h
++++ b/linux-desktop/compositor/compositor_control.h
+@@ -65,6 +65,7 @@
+     void sendWallpaperReady(const QString &mediaId);
+ 
+ signals:
++    void screenshotAppearance(const QVariantMap &appearance);
+     void inputModeRequested(bool chinese);
+     void wallpaperRequested(const QString &mediaId);
+     void authenticatedShell(qint64 pid);
+--- a/linux-desktop/compositor/tests/test_screenshot_control.cpp
++++ b/linux-desktop/compositor/tests/test_screenshot_control.cpp
+@@ -170,6 +170,8 @@
+     };
+     using Action = ScreenshotSelectionOverlay::Action;
+     const auto tool = [&](Action action) {
++        if (action==Action::Rectangle || action==Action::Ellipse || action==Action::Line)
++            QTest::mouseClick(&window,Qt::LeftButton,{},overlay.toolbarButton(Action::Shape).center().toPoint());
+         QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, overlay.toolbarButton(action).center().toPoint());
+     };
+     drag({40, 40}, {440, 260});
+--- a/linux-desktop/src/wayland_shell.cpp
++++ b/linux-desktop/src/wayland_shell.cpp
+@@ -359,10 +359,10 @@
+ }
+ 
+ bool WaylandShell::setWorkAreaGeometry(int x, int y, int width, int height,
+-                                        int fullscreenMenuTopInset, bool reduceMotion)
++                                        int fullscreenMenuTopInset, bool reduceMotion, const QVariantMap &appearance)
+ {
+     return m_qtCompositor
+-        && m_qtCompositor->setWorkAreaGeometry(x, y, width, height, fullscreenMenuTopInset, reduceMotion);
++        && m_qtCompositor->setWorkAreaGeometry(x, y, width, height, fullscreenMenuTopInset, reduceMotion, appearance);
+ }
+ 
+ bool WaylandShell::switchSpace(const QString &spaceId)
+--- a/linux-desktop/src/wayland_shell.h
++++ b/linux-desktop/src/wayland_shell.h
+@@ -71,7 +71,8 @@
+     Q_INVOKABLE bool requestDesktopRefresh();
+ #ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
+     Q_INVOKABLE bool setWorkAreaGeometry(int x, int y, int width, int height,
+-                                         int fullscreenMenuTopInset = 0, bool reduceMotion = false);
++                                         int fullscreenMenuTopInset = 0, bool reduceMotion = false,
++                                         const QVariantMap &appearance = QVariantMap());
+     Q_INVOKABLE bool switchSpace(const QString &spaceId);
+     Q_INVOKABLE bool switchSpaceRelative(int delta);
+     Q_INVOKABLE bool toggleOverview();
+--- a/linux-desktop/src/applications/qt_compositor_backend.cpp
++++ b/linux-desktop/src/applications/qt_compositor_backend.cpp
+@@ -1264,16 +1264,17 @@
+ }
+ 
+ bool QtCompositorBackend::setWorkAreaGeometry(int x, int y, int width, int height,
+-                                                int fullscreenMenuTopInset, bool reduceMotion)
++                                                int fullscreenMenuTopInset, bool reduceMotion, const QVariantMap &appearance)
+ {
+     const QRect geometry(x, y, width, height);
+     if (width <= 0 || height <= 0 || fullscreenMenuTopInset < 0) return false;
+     if (geometry == m_workAreaRequested
+         && fullscreenMenuTopInset == m_fullscreenMenuTopInsetRequested
+-        && reduceMotion == m_reduceMotionRequested
++        && reduceMotion == m_reduceMotionRequested && appearance == m_appearanceRequested
+         && m_workAreaRevision != 0) { retryPending(); return true; }
+     m_workAreaRequested = geometry;
+     m_fullscreenMenuTopInsetRequested = fullscreenMenuTopInset;
++    m_appearanceRequested = appearance;
+     m_reduceMotionRequested = reduceMotion;
+     ++m_workAreaRevision;
+     m_workAreaPending = true;
+@@ -1348,6 +1349,7 @@
+         sendCommand(QStringLiteral("setWorkAreaGeometry"),
+                     {{QStringLiteral("geometry"), rectObject(QRectF(m_workAreaRequested))},
+                      {QStringLiteral("fullscreenMenuTopInset"), m_fullscreenMenuTopInsetRequested},
++                     {QStringLiteral("appearance"), QJsonObject::fromVariantMap(m_appearanceRequested)},
+                      {QStringLiteral("reduceMotion"), m_reduceMotionRequested}},
+                     QStringLiteral("compositor work area request failed"), nullptr, {}, {}, BindingAction::None,
+                     false, {}, 0, true, m_workAreaRequested, m_workAreaRevision, false, {}, {}, {});
+--- a/linux-desktop/src/applications/qt_compositor_backend.h
++++ b/linux-desktop/src/applications/qt_compositor_backend.h
+@@ -88,7 +88,8 @@
+                        const QString &edge, const QString &outputId);
+     bool setOutputGeometry(int x, int y, int width, int height);
+     Q_INVOKABLE bool setWorkAreaGeometry(int x, int y, int width, int height,
+-                                         int fullscreenMenuTopInset = 0, bool reduceMotion = false);
++                                         int fullscreenMenuTopInset = 0, bool reduceMotion = false,
++                                         const QVariantMap &appearance = QVariantMap());
+     QString inputSource() const { return m_inputSource; }
+     QString activeWallpaper() const { return m_activeWallpaper; }
+     Q_INVOKABLE void setWslWallpaper(const QString &id);
+@@ -259,6 +260,7 @@
+     int m_fullscreenMenuTopInset=0;
+     QRect m_workAreaRequested;
+     int m_fullscreenMenuTopInsetRequested = 0;
++    QVariantMap m_appearanceRequested;
+     bool m_reduceMotionRequested = false;
+     quint64 m_workAreaRevision = 0;
+     quint64 m_workAreaAppliedRevision = 0;
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -61,6 +61,7 @@
+     onRuntimeServiceSnapshotChanged: {
+         const preferences = runtimeServiceSnapshot.accessibility || ({})
+         ThemeTokens.reduceTransparency = preferences.reduceTransparency === true
++        stableWorkAreaTimer.restart()
+         WindowStyle.reduceMotion = preferences.reduceMotion === true || WindowStyle.platformReducedMotion
+     }
+     Connections {
+@@ -721,13 +722,17 @@
+         // Autohide selects chrome visibility, never the client's render area.
+         var fullscreenMenuTopInset = root.previewCoversMenu ? 0 : Math.max(0, Math.round(topBar.nominalHeight))
+         var next = {x:x, y:y, width:width, height:height, fullscreenMenuTopInset:fullscreenMenuTopInset,
+-                    reduceMotion: WindowStyle.reduceMotion}
++                    reduceMotion: WindowStyle.reduceMotion, dark: ThemeTokens.isDark,
++                    accent: ThemeTokens.accent.toString(),
++                    opaque: (root.runtimeServiceSnapshot.accessibility || {}).reduceTransparency === true}
+         var previous = root.lastPublishedWorkArea || ({})
+         if (previous.x === next.x && previous.y === next.y && previous.width === next.width && previous.height === next.height
+                 && previous.fullscreenMenuTopInset === next.fullscreenMenuTopInset
++                && previous.dark === next.dark && previous.accent === next.accent && previous.opaque === next.opaque
+                 && previous.reduceMotion === next.reduceMotion) return
+         root.lastPublishedWorkArea = next
+-        shellController.setWorkAreaGeometry(x, y, width, height, fullscreenMenuTopInset, next.reduceMotion)
++        shellController.setWorkAreaGeometry(x, y, width, height, fullscreenMenuTopInset, next.reduceMotion,
++                                            {dark:next.dark, accent:next.accent, opaque:next.opaque})
+     }
+ 
+     Timer {
+@@ -740,6 +745,7 @@
+     Connections {
+         target: ThemeTokens
+         function onIsDarkChanged() { if (root.waylandMode) root.updateWaylandPanel() }
++        function onAccentChanged() { stableWorkAreaTimer.restart() }
+         function onDockGlassOpacityChanged() { root.scheduleAnimatedPanelUpdate() }
+     }
+ 

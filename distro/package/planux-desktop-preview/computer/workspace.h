@@ -37,6 +37,9 @@ public:
     double ratio() const { return double(W)/H; }
     QString profileMode() const { return qEnvironmentVariable("PLANUX_PROFILE","temporary"); }
     bool shared() const { return qEnvironmentVariableIsSet("PLANUX_PROFILE"); }
+    int controlRevision() const { return generation; }
+    int frameRevision() const { return frameId; }
+    QImage thumbnail() const { return frame.scaled(480,300,Qt::KeepAspectRatio,Qt::SmoothTransformation); }
     bool ready() const { return !frame.isNull(); }
 
     // UI thread only. Approval starts the guest asynchronously. 'ready' means

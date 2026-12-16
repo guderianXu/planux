@@ -4,7 +4,7 @@ set -euo pipefail
 exec </dev/null
 archive=$2
 if [[ ! -e $1/.git || ! -f $1/codex-rs/cli/src/main.rs ]]; then
-    echo 'Initialize Codex CLI: git submodule update --init -- 3rdparty/codex' >&2
+    echo 'Initialize Codex CLI: git submodule update --init --recursive -- 3rdparty/plaagent' >&2
     exit 1
 fi
 archive=$(realpath -m "$archive")
@@ -28,7 +28,7 @@ if [[ $PWD == /mnt/[a-z]/* && -x $windows_git && -n ${WSL_INTEROP:-} ]]; then
     export WSLENV="GIT_INDEX_FILE/p:GIT_OBJECT_DIRECTORY/p:GIT_ALTERNATE_OBJECT_DIRECTORIES/p${WSLENV:+:$WSLENV}"
 fi
 if [[ -n $("$git_cmd" ls-files --unmerged) ]]; then
-    echo 'Resolve merge conflicts in 3rdparty/codex before building.' >&2
+    echo 'Resolve merge conflicts in 3rdparty/plaagent/3rdparty/codex before building.' >&2
     exit 1
 fi
 "$git_cmd" -c core.autocrlf=input add -A -- .

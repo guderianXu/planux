@@ -1,0 +1,109 @@
+#!/usr/bin/python3 -I
+"""Opt-in startup supervision for foreground apps with a readiness handshake."""
+import argparse
+import os
+import select
+import signal
+import subprocess
+import sys
+import time
+
+RUNNER = "/usr/libexec/planux-app-run"
+CRASHES = {signal.SIGSEGV, signal.SIGABRT, signal.SIGBUS, signal.SIGILL, signal.SIGFPE}
+
+
+def stop_group(child, sig):
+    try:
+        os.killpg(child.pid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def await_ready(child, fd, seconds):
+    deadline = time.monotonic() + seconds
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return "timeout"
+        # A grandchild might retain the pipe after the leader crashes.
+        if select.select([fd], [], [], min(left, 0.1))[0]:
+            break
+        if child.poll() is not None:
+            break
+    try:
+        return "ready" if os.read(fd, 1) == b"1" else "closed"
+    except BlockingIOError:
+        return "closed"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--timeout", type=int, default=15)
+    parser.add_argument("--retry-safe", action="store_true",
+                        help="allow one retry on a crash before readiness")
+    parser.add_argument("toolkit")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if not args.command or not 1 <= args.timeout <= 300:
+        parser.error("provide a command and a timeout of 1..300 seconds")
+    if args.retry_safe and args.toolkit == "qt":
+        parser.error("Qt applications must launch once")
+
+    child = None
+    cancelled = 0
+
+    def cancel(sig, frame):
+        nonlocal cancelled
+        cancelled = sig
+        if child is not None:
+            stop_group(child, sig)
+
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, cancel)
+
+    for attempt in range(2):
+        if cancelled:
+            return 128 + cancelled
+        read_fd, write_fd = os.pipe()
+        os.set_blocking(read_fd, False)
+        try:
+            try:
+                child = subprocess.Popen(
+                    [RUNNER, args.toolkit, *args.command],
+                    env=dict(os.environ, PLANUX_APP_READY_FD=str(write_fd)),
+                    pass_fds=(write_fd,), start_new_session=True)
+            finally:
+                os.close(write_fd)
+            if cancelled:
+                stop_group(child, cancelled)
+            state = await_ready(child, read_fd, args.timeout)
+        finally:
+            os.close(read_fd)
+        if state == "ready":
+            code = child.wait()
+        else:
+            if state == "closed":
+                # EOF may precede waitpid by a scheduling interval.
+                try:
+                    child.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    pass
+            stop_group(child, signal.SIGKILL)
+            code = child.wait()
+            if cancelled:
+                return 128 + cancelled
+            if state == "timeout":
+                print("Planux Runtime: startup timed out", file=sys.stderr)
+                return 124
+            if args.retry_safe and attempt == 0 and -code in CRASHES:
+                print("Planux Runtime: retrying pre-ready crash", file=sys.stderr)
+                child = None
+                continue
+            if code == 0:
+                print("Planux Runtime: exited before readiness", file=sys.stderr)
+                return 70
+        return 128 - code if code < 0 else code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

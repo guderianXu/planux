@@ -1,0 +1,11 @@
+--- a/source/src/mainImpl.ts
++++ b/source/src/mainImpl.ts
+@@ -70,7 +70,7 @@
+ perf.mark('code/didGetUserDataPath');
+ 
+ if (process.platform === 'linux') {
+-	const usesGlobalMenu = isMacOSLinuxDesktop() && app.commandLine.getSwitchValue('ozone-platform') === 'x11';
++	const usesGlobalMenu = process.env['PLANUX_PLACODE_APP_MENU'] === '1' || isMacOSLinuxDesktop() && app.commandLine.getSwitchValue('ozone-platform') === 'x11';
+ 	process.env[MACOS_LINUX_GLOBAL_MENU_ENV] = usesGlobalMenu ? '1' : '0';
+ 
+ 	const snapName = process.env['SNAP_INSTANCE_NAME'];

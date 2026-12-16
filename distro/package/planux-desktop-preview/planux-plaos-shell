@@ -16,6 +16,11 @@ export GTK_USE_PORTAL="${GTK_USE_PORTAL:-1}"
 if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-update-activation-environment >/dev/null; then
     dbus-update-activation-environment XDG_CURRENT_DESKTOP XDG_SESSION_TYPE WAYLAND_DISPLAY XDG_RUNTIME_DIR || :
 fi
+# Restore opted-in automations for this login even if no PlaAgent UI opens.
+# The scheduler owns a per-user lock and closes inherited compositor descriptors.
+if [ -d "$HOME/.local/share/plaagent/automation" ] && [ -f /usr/libexec/plaagent-web/scheduler.py ]; then
+    /usr/bin/python3 -I /usr/libexec/plaagent-web/scheduler.py --resume /usr/bin/codex </dev/null >/dev/null 2>&1 &
+fi
 export MACOS_SHELL_RENDER_TELEMETRY_JSON="${XDG_RUNTIME_DIR:?}/plaos/shell-render.json"
 case "${MACOS_DESKTOP_RENDER_MODE:?}" in
     vulkan|wsl-vulkan)

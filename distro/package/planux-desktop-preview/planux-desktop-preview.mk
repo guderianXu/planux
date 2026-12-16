@@ -12,7 +12,7 @@ PLANUX_DESKTOP_PREVIEW_SITE_METHOD = local
 PLANUX_DESKTOP_PREVIEW_SUBDIR = linux-desktop
 PLANUX_DESKTOP_PREVIEW_SUPPORTS_IN_SOURCE_BUILD = NO
 PLANUX_DESKTOP_PREVIEW_CMAKE_BACKEND = ninja
-PLANUX_DESKTOP_PREVIEW_DEPENDENCIES = libegl libgles sqlite qt6base qt6declarative qt6svg qt6wayland \
+PLANUX_DESKTOP_PREVIEW_DEPENDENCIES = cups libegl libgles sqlite qt6base qt6declarative qt6svg qt6wayland \
 	libglib2 xlib_libX11 xlib_libXext vulkan-headers vulkan-loader planux-vterm \
 	planux-cjk-font planux-inter fontconfig linux-pam wayland-protocols gsettings-desktop-schemas \
 	planux-librime planux-rime-data \
@@ -57,7 +57,13 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 		0091-output-bindings.patch 0092-yuv-overlay.patch 0093-computer.patch \
 		0094-video-modifiers.patch 0095-cleaner.patch 0096-dock-minimize.patch \
 		0097-wsl-vulkan.patch 0098-wsl-vulkan-frame.patch 0099-dock-recents.patch \
-		0100-wsl-clipboard.patch 0101-dock-exit.patch 0102-terminal-ui.patch
+		0100-wsl-clipboard.patch 0101-dock-exit.patch 0102-terminal-ui.patch 0103-dock-dismiss.patch \
+		0104-printing.patch 0105-placode-menu.patch 0106-client-title-frame.patch \
+		0107-unified-windows.patch 0108-shared-motion.patch 0109-application-lifecycle.patch 0110-plaagent.patch \
+		0111-screenshot-tools.patch 0112-screenshot-interface.patch 0113-finder-screenshots.patch
+	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/placode_menu.h $(@D)/linux-desktop/src/
+	$(INSTALL) -m 0644 $(PLANUX_PRINT_DIR)/printing.h $(@D)/linux-desktop/src/
+	$(INSTALL) -m 0644 $(PLANUX_PRINT_DIR)/PrinterSettingsPane.qml $(@D)/linux-desktop/qml/MacosDesktop/
 	$(INSTALL) -d $(@D)/linux-desktop/qt-common
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/qt-common/* $(@D)/linux-desktop/qt-common/
 	$(INSTALL) -d $(@D)/linux-desktop/qt-render
@@ -163,5 +169,18 @@ PLANUX_DESKTOP_PREVIEW_POST_INSTALL_TARGET_HOOKS += PLANUX_DESKTOP_PREVIEW_INSTA
 define PLANUX_DESKTOP_PREVIEW_PERMISSIONS
 	/usr/sbin/unix_chkpwd f 4755 0 0 - - - - -
 endef
+
+PLANUX_PRINT_DIR = $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/printing
+define PLANUX_DESKTOP_PREVIEW_INSTALL_PRINTING
+	$(INSTALL) -D -m 0755 $(PLANUX_PRINT_DIR)/planux-print $(TARGET_DIR)/usr/libexec/planux-print
+	for action in start add remove default discover; do \
+		$(INSTALL) -D -m 0755 $(PLANUX_PRINT_DIR)/planux-print $(TARGET_DIR)/usr/libexec/planux-actions/printer-$$action || exit 1; \
+		$(INSTALL) -D -m 0644 $(PLANUX_PRINT_DIR)/printer-$$action.txt $(TARGET_DIR)/usr/share/planux/actions/printer-$$action.txt || exit 1; \
+	done
+	if test -f $(TARGET_DIR)/usr/share/applications/cups.desktop; then \
+		$(SED) '/^NoDisplay=/d; /^\[Desktop Entry\]/a NoDisplay=true' $(TARGET_DIR)/usr/share/applications/cups.desktop; \
+	fi
+endef
+PLANUX_DESKTOP_PREVIEW_POST_INSTALL_TARGET_HOOKS += PLANUX_DESKTOP_PREVIEW_INSTALL_PRINTING
 
 $(eval $(cmake-package))

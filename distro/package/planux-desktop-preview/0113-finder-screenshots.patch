@@ -1,0 +1,288 @@
+--- /dev/null
++++ b/linux-desktop/screenshot_directory.h
+@@ -0,0 +1,35 @@
++#pragma once
++#include <QDir>
++#include <QFile>
++#include <QFileInfo>
++#include <QStandardPaths>
++#include <cerrno>
++#include <sys/stat.h>
++#include <unistd.h>
++
++namespace ScreenshotDirectory {
++inline QString path(QString pictures = {})
++{
++    if (pictures.isEmpty())
++        pictures = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
++    if (pictures.isEmpty() || !QDir::isAbsolutePath(pictures)) return {};
++    return QDir::cleanPath(QDir(pictures).filePath(QStringLiteral("Screenshots")));
++}
++
++// Called by the listing or save worker, never by sidebar property bindings.
++inline QString ensure(const QString &folder, bool writing)
++{
++    if (folder.isEmpty()) return QStringLiteral("pictures-unavailable");
++    if (!QDir().mkpath(QFileInfo(folder).absolutePath())) return QStringLiteral("pictures-unwritable");
++    const QByteArray bytes = QFile::encodeName(folder);
++    if (::mkdir(bytes.constData(), 0700) != 0 && errno != EEXIST)
++        return QStringLiteral("screenshot-folder-create-failed");
++    struct stat details{};
++    if (::lstat(bytes.constData(), &details) != 0 || !S_ISDIR(details.st_mode)
++        || details.st_uid != ::geteuid())
++        return QStringLiteral("unsafe-screenshot-folder");
++    if (writing && (details.st_mode & 0777) != 0700 && ::chmod(bytes.constData(), 0700) != 0)
++        return QStringLiteral("screenshot-folder-permissions-failed");
++    return {};
++}
++}
+--- a/linux-desktop/compositor/screenshot_file_writer.cpp
++++ b/linux-desktop/compositor/screenshot_file_writer.cpp
+@@ -5,7 +5,7 @@
+ #include <QDateTime>
+ #include <QDir>
+ #include <QFile>
+-#include <QStandardPaths>
++#include "../screenshot_directory.h"
+ #include <QUuid>
+ #include <cerrno>
+ #include <fcntl.h>
+@@ -16,20 +16,9 @@
+ template<typename Write>
+ ScreenshotSaveResult savePrivatePng(const QString &picturesRoot, Write write)
+ {
+-    QString pictures = picturesRoot;
+-    if (pictures.isEmpty()) pictures = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+-    if (pictures.isEmpty()) return {false, {}, QStringLiteral("pictures-unavailable")};
+-    if (!QDir().mkpath(pictures)) return {false, {}, QStringLiteral("pictures-unwritable")};
+-    const QString folder = QDir(pictures).filePath(QStringLiteral("Screenshots"));
+-    const QByteArray folderBytes = QFile::encodeName(folder);
+-    if (::mkdir(folderBytes.constData(), 0700) != 0 && errno != EEXIST)
+-        return {false, {}, QStringLiteral("screenshot-folder-create-failed")};
+-    struct stat details{};
+-    if (::lstat(folderBytes.constData(), &details) != 0 || !S_ISDIR(details.st_mode)
+-        || details.st_uid != ::geteuid())
+-        return {false, {}, QStringLiteral("unsafe-screenshot-folder")};
+-    if ((details.st_mode & 0777) != 0700 && ::chmod(folderBytes.constData(), 0700) != 0)
+-        return {false, {}, QStringLiteral("screenshot-folder-permissions-failed")};
++    const auto folder = ScreenshotDirectory::path(picturesRoot);
++    const auto error = ScreenshotDirectory::ensure(folder, true);
++    if (!error.isEmpty()) return {false, {}, error};
+     const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss-zzz"));
+     const QString nonce = QUuid::createUuid().toString(QUuid::WithoutBraces);
+     const QString path = QDir(folder).filePath(QStringLiteral("Screenshot-%1-%2.png").arg(stamp, nonce));
+--- a/linux-desktop/src/finder/finder_model.cpp
++++ b/linux-desktop/src/finder/finder_model.cpp
+@@ -2,6 +2,7 @@
+ #include <stdexcept>
+ #include <utility>
+ #include "finder_model.h"
++#include "../../screenshot_directory.h"
+ #include "finder_entry_sort.h"
+ #include "finder_clipboard.h"
+ #include "file_usage.h"
+@@ -189,7 +190,7 @@
+ }
+ 
+ FinderModel::FinderModel(QObject *parent, const QString &fixedDirectory)
+-    : QAbstractListModel(parent), fixedDirectory_(fixedDirectory) {
++    : QAbstractListModel(parent), fixedDirectory_(fixedDirectory), screenshotsPath_(ScreenshotDirectory::path()) {
+     trashTimer_.setSingleShot(true);
+     connect(&trashTimer_,&QTimer::timeout,this,[this]{
+         if (!trashQueue_.isEmpty() && !trashIoBusy_) beginTrashIo(trashQueue_.first(), false);
+@@ -399,8 +400,8 @@
+     const QString path = currentPath_;
+     const bool aggregateTrash = path == trashDirectory();
+     const bool hidden = showHidden_;
+-    const int column = sortColumn_;
+-    const bool descending = sortDescending_;
++    const int column = sortColumn();
++    const bool descending = sortDescending();
+     const QLocale locale;
+     // A pending refresh/navigation must never be replaced by sorting an older
+     // directory snapshot. Once settled, sort changes need no filesystem reread.
+@@ -409,7 +410,7 @@
+     const auto snapshot = reuseSnapshot ? directoryEntries_ : QVector<Entry>{};
+     const auto metadata = reuseSnapshot ? rootMetadata_ : QVariantMap{};
+     const bool writable=directoryWritable_; const auto trash=trashDirectory();
+-    auto read = [path, aggregateTrash, hidden, column, descending, reuseSnapshot, snapshot, metadata, writable, trash, locale,
++    auto read = [path, screenshots = showingScreenshots(), aggregateTrash, hidden, column, descending, reuseSnapshot, snapshot, metadata, writable, trash, locale,
+                  expanded = expandedPaths_, gate = listingWorkGate_] {
+         if (gate) gate(!reuseSnapshot);
+         Listing reply{snapshot,{},metadata,writable,{}}; auto &result=reply.entries;
+@@ -440,6 +441,8 @@
+         QDir::Filters flags = QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System;
+         if (hidden) flags |= QDir::Hidden;
+         if (!reuseSnapshot) {
++            if (screenshots && !ScreenshotDirectory::ensure(path, false).isEmpty())
++                throw std::runtime_error(QStringLiteral("无法打开截图文件夹：%1").arg(path).toStdString());
+             const QFileInfo root(path);
+             if (!root.isDir() || !root.isReadable()) throw std::runtime_error(QStringLiteral("无法打开目录：%1").arg(path).toStdString());
+             const auto actual=root.canonicalFilePath(),trashRoot=QFileInfo(trash).canonicalFilePath();
+@@ -681,8 +684,14 @@
+ 
+ void FinderModel::sortByColumn(int column) {
+     if (column < 0 || column > 3) return;
+-    sortDescending_ = sortColumn_ == column ? !sortDescending_ : column == 1 || column == 2;
+-    sortColumn_ = column;
++    const bool descending = sortColumn() == column ? !sortDescending() : column == 1 || column == 2;
++    if (showingScreenshots()) {
++        screenshotSort_ = column;
++        screenshotDescending_ = descending;
++    } else {
++        sortColumn_ = column;
++        sortDescending_ = descending;
++    }
+     QPointer<FinderModel> self(this);
+     loadEntries(true);
+     if (self) emit viewOptionsChanged();
+@@ -700,7 +709,7 @@
+         emit directoryRequested(target);
+         return true;
+     }
+-    if(!asynchronous()) {
++    if(!asynchronous() && target != screenshotsPath_) {
+         const QFileInfo info(target);
+         if(!info.isDir()||!info.isReadable())return setError(QStringLiteral("无法打开目录：%1").arg(target));
+     }
+@@ -716,6 +725,7 @@
+     }
+     searchDescendants({});
+     if (!self || navigation != navigationRevision_) return false;
++    const bool changingSort = showingScreenshots() != (target == screenshotsPath_);
+     currentPath_ = target;
+     expandedPaths_.clear();
+     setSelectedPathInternal({});
+@@ -731,7 +741,7 @@
+     filterText_.clear();
+     loadEntries();
+     if(!self||navigation!=navigationRevision_)return false;
+-    if (hadFilter) emit viewOptionsChanged();
++    if (hadFilter || changingSort) emit viewOptionsChanged();
+     if(!self||navigation!=navigationRevision_)return false;
+     emit currentPathChanged();
+     if(!self||navigation!=navigationRevision_)return false;
+--- a/linux-desktop/src/finder/finder_model.h
++++ b/linux-desktop/src/finder/finder_model.h
+@@ -38,6 +38,7 @@
+     Q_PROPERTY(bool canCreateFolder READ canCreateFolder NOTIFY metadataChanged)
+     Q_PROPERTY(quint64 metadataRevision READ metadataRevision NOTIFY metadataChanged)
+     Q_PROPERTY(QString desktopPath READ desktopPath CONSTANT)
++    Q_PROPERTY(QString screenshotsPath READ screenshotsPath CONSTANT)
+     Q_PROPERTY(QString downloadsPath READ downloadsPath CONSTANT)
+     Q_PROPERTY(QString trashDirectory READ trashDirectory CONSTANT)
+     Q_PROPERTY(bool hasClipboard READ hasClipboard NOTIFY clipboardChanged)
+@@ -121,6 +122,7 @@
+     quint64 metadataRevision() const {return metadataRevision_;}
+     QString desktopPath() const;
+     QString downloadsPath() const;
++    QString screenshotsPath() const { return screenshotsPath_; }
+     QString trashDirectory() const;
+     bool hasClipboard() const { return !clipboardSource_.isEmpty(); }
+     bool canGoBack() const { return !backStack_.isEmpty(); }
+@@ -129,8 +131,8 @@
+     bool showHidden() const { return showHidden_; }
+     void setShowHidden(bool visible);
+     QString filterText() const { return filterText_; }
+-    int sortColumn() const { return sortColumn_; }
+-    bool sortDescending() const { return sortDescending_; }
++    int sortColumn() const { return showingScreenshots() ? screenshotSort_ : sortColumn_; }
++    bool sortDescending() const { return showingScreenshots() ? screenshotDescending_ : sortDescending_; }
+     /** GUI-only trimmed case-insensitive filter intent. Background snapshot
+      * filtering has one active/one latest request; loading/modelReset report
+      * completion, errorMessage reports failure. Navigation/new text/destruction
+@@ -388,6 +390,10 @@
+     QLocale sortedLocale_;
+     quint64 viewRevision_ = 0, selectionRevision_ = 0;
+     QString currentPath_;
++    const QString screenshotsPath_;
++    bool showingScreenshots() const { return !screenshotsPath_.isEmpty() && currentPath_ == screenshotsPath_; }
++    int screenshotSort_ = 1;
++    bool screenshotDescending_ = true;
+     QVector<Entry> entries_;
+     QVector<Entry> directoryEntries_;
+     QString filterText_;
+--- a/linux-desktop/src/finder/finder_tabs.cpp
++++ b/linux-desktop/src/finder/finder_tabs.cpp
+@@ -12,7 +12,8 @@
+         const auto *model = models_[i];
+         const auto path = model->currentPath();
+         result.append(
+-            QVariantMap{{"title", path == "/" ? QStringLiteral("文件系统") : QFileInfo(path).fileName()},
++            QVariantMap{{"title", path == "/" ? QStringLiteral("文件系统")
++                          : path == model->screenshotsPath() ? QStringLiteral("截图") : QFileInfo(path).fileName()},
+                         {"path", path},
+                         {"busy", model->operationBusy()},
+                         {"index", i}});
+--- a/linux-desktop/qml/MacosDesktop/FinderPlaces.qml
++++ b/linux-desktop/qml/MacosDesktop/FinderPlaces.qml
+@@ -9,6 +9,7 @@
+         category: "finderPlaces"
+         // An absent value requests the platform defaults. [] is an intentional empty list.
+         property string favorites: ""
++        property bool screenshotsHidden: false
+         property string recent: "[]"
+         property string tags: "{}"
+     }
+--- a/linux-desktop/qml/MacosDesktop/FinderSidebar.qml
++++ b/linux-desktop/qml/MacosDesktop/FinderSidebar.qml
+@@ -22,11 +22,13 @@
+             mounted: volume.mounted, canEject: volume.canEject,
+             icon: "M 4 3 H 12 L 14 10 V 13 H 2 V 10 Z M 2 10 H 14 M 5 11.5 H 6 M 9 11.5 H 11"}
+     }) : []
++    readonly property string screenshotsPath: modelObject && modelObject.screenshotsPath || ""
+     readonly property var defaults: [
+         {name: "应用程序", path: "/usr/share/applications", icon: "M 2 12 L 13 12 M 4 14 L 9 3 M 10 5 L 14 14"},
+         {name: "桌面", path: modelObject ? modelObject.desktopPath : "", icon: "M 2 3 H 14 V 11 H 2 Z M 6 14 H 10 M 8 11 V 14"},
+         {name: "文稿", path: modelObject ? modelObject.documentsPath : "", icon: "M 4 2 H 9 L 13 6 V 14 H 4 Z M 9 2 V 6 H 13 M 6 9 H 11 M 6 11 H 11"},
+-        {name: "下载", path: modelObject ? modelObject.downloadsPath : "", icon: "M 8 2 A 6 6 0 1 0 8 14 A 6 6 0 1 0 8 2 M 8 5 V 11 M 5 8 L 8 11 L 11 8"}
++        {name: "下载", path: modelObject ? modelObject.downloadsPath : "", icon: "M 8 2 A 6 6 0 1 0 8 14 A 6 6 0 1 0 8 2 M 8 5 V 11 M 5 8 L 8 11 L 11 8"},
++        {name: "截图", path: screenshotsPath, icon: "M 1 6 V 2 H 5 M 11 2 H 15 V 6 M 15 10 V 14 H 11 M 5 14 H 1 V 10 M 4 5 H 12 V 11 H 4 Z M 4 10 L 7 7 L 9 9 L 10 8 L 12 10"}
+     ].filter(item => !!item.path)
+     readonly property var locations: [
+         {name: "主文件夹", path: modelObject ? modelObject.homePath : "", icon: "M 1 7 L 8 2 L 15 7 M 4 6 V 14 H 12 V 6 M 7 14 V 10 H 9 V 14"},
+@@ -34,7 +36,14 @@
+     ].concat(sidebar.volumeItems).concat([
+         {name: "废纸篓", path: modelObject ? modelObject.trashDirectory : "", icon: "M 3 5 H 13 M 6 5 V 3 H 10 V 5 M 4 5 L 5 14 H 11 L 12 5 M 7 7 V 12 M 9 7 V 12"}
+     ])
+-    readonly property var favorites: FinderPlaces.favorites || defaults.map(item => ({path: item.path, directory: true}))
++    readonly property var favorites: {
++        const saved = FinderPlaces.favorites
++        if (saved === null) return defaults.map(item => ({path: item.path, directory: true}))
++        // Add the new shortcut to existing profiles without rewriting their order or restoring removed items.
++        if (!screenshotsPath || FinderPlaces.preferences.screenshotsHidden
++                || saved.some(item => item.path === screenshotsPath)) return saved
++        return saved.concat([{path: screenshotsPath, directory: true}])
++    }
+     readonly property var tagOptions: FinderPlaces.tagOptions
+     readonly property string folderIcon: "M 2 4 Q 2 3 3 3 H 6 L 8 5 H 13 Q 14 5 14 6 V 12 Q 14 13 13 13 H 3 Q 2 13 2 12 Z M 2 7 H 14"
+     readonly property string clockIcon: "M 8 2 A 6 6 0 1 0 8 14 A 6 6 0 1 0 8 2 M 8 4.5 V 8 L 10.5 9.5"
+@@ -94,6 +103,7 @@
+     function removeFavorite(path) {
+         const entries = favorites.filter(item => item.path !== path)
+         if (entries.length === favorites.length) return false
++        if (path === screenshotsPath) FinderPlaces.preferences.screenshotsHidden = true
+         FinderPlaces.preferences.favorites = JSON.stringify(entries)
+         return true
+     }
+@@ -294,7 +304,7 @@
+                                         icon: modelData.directory ? sidebar.folderIcon : sidebar.fileIcon}
+                                 selected: !!sidebar.modelObject && sidebar.modelObject.currentPath === favoritePath
+                                 onClicked: {
+-                                    if (modelData.directory) sidebar.modelObject.setPath(favoritePath)
++                                    if (modelData.directory || favoritePath === sidebar.screenshotsPath) sidebar.modelObject.setPath(favoritePath)
+                                     else sidebar.reveal(favoritePath)
+                                 }
+                                 Keys.onDeletePressed: sidebar.removeFavorite(favoritePath)
+--- a/linux-desktop/qml/MacosDesktop/FinderToolbar.qml
++++ b/linux-desktop/qml/MacosDesktop/FinderToolbar.qml
+@@ -78,7 +78,8 @@
+         anchors.right: controls.left; anchors.rightMargin: 8
+         anchors.verticalCenter: parent.verticalCenter
+         visible: !toolbar.searching && width > 24
+-        text: toolbar.modelObject ? (toolbar.modelObject.currentPath.split("/").pop() || "/") : "主文件夹"
++        text: toolbar.modelObject ? (toolbar.modelObject.currentPath === toolbar.modelObject.screenshotsPath
++            ? "截图" : toolbar.modelObject.currentPath.split("/").pop() || "/") : "主文件夹"
+         textFormat: Text.PlainText
+         color: ThemeTokens.textStrong
+         font.family: finderType.family

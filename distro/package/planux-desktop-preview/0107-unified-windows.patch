@@ -1,0 +1,598 @@
+Subject: [PATCH] Share frame policy and snap interactive moves to monitor work areas
+
+--- a/linux-desktop/compositor/compositor_registry.cpp
++++ b/linux-desktop/compositor/compositor_registry.cpp
+@@ -4,6 +4,8 @@
+ #include <cmath>
+ #include <limits>
+ #include "interactive_window_geometry.h"
++#include "window_snap.h"
++#include <QMouseEvent>
+ #include "compositor_window.h"
+ #include "compositor_surface_item.h"
+ 
+@@ -151,6 +153,7 @@
+     if (!m_security.ordinaryAccessAllowed() || m_planuxLocked == locked) return;
+     m_planuxLocked = locked;
+     if (locked) {
++        cancelWindowMove();
+         m_focusTransferTimer.stop();
+         m_focusTransferQueued = false;
+         m_queuedFocusSource = nullptr;
+@@ -193,6 +196,7 @@
+ 
+ void CompositorRegistry::applySecurityIsolation()
+ {
++    cancelWindowMove();
+     // Publish denial in m_security BEFORE any focus/capture observer can reenter.
+     m_focusTransferTimer.stop();
+     m_focusTransferQueued = false;
+@@ -324,14 +328,19 @@
+ 
+ QRect CompositorRegistry::clientWorkArea(const CompositorWindow *window) const
+ {
+-    QRect area = displayForRect(window->displayGeometry(), m_outputGeometry);
++    const QRect area = monitorWorkArea(displayForRect(window->displayGeometry(), m_outputGeometry));
++    return area.adjusted(0, qBound(0, window->titleBarHeight(), area.height() - 1), 0, 0);
++}
++
++QRect CompositorRegistry::monitorWorkArea(QRect area) const
++{
+     if (area == primaryRect(m_outputGeometry) && m_workAreaGeometry.isValid()) {
+         area = area.marginsRemoved(QMargins(m_workAreaGeometry.left() - m_outputGeometry.left(),
+             m_workAreaGeometry.top() - m_outputGeometry.top(),
+             m_outputGeometry.right() - m_workAreaGeometry.right(),
+             m_outputGeometry.bottom() - m_workAreaGeometry.bottom()));
+     }
+-    return area.adjusted(0, qBound(0, window->titleBarHeight(), area.height() - 1), 0, 0);
++    return area;
+ }
+ 
+ QRect CompositorRegistry::fullscreenDisplayGeometry(const CompositorWindow &window) const
+@@ -357,6 +366,79 @@
+         && (window->fullscreen() ? window->fullscreenControlsAllowed() : window->serverDecorated());
+ }
+ 
++bool CompositorRegistry::canSnap(const CompositorWindow *window) const
++{
++    return canInteractWithFrame(window) && window->active() && window->shellRole().isEmpty()
++        && !window->sheetBlocked() && !window->parentToplevel() && !window->maximized()
++        && !window->fullscreen() && !m_spaceTransitionRunning && !m_spaceGestureActive;
++}
++
++void CompositorRegistry::beginWindowMove(QObject *object)
++{
++    auto *window = qobject_cast<CompositorWindow *>(object);
++    if (!m_movePress || m_moveWindow || !canSnap(window)) return;
++    m_moveWindow = window;
++    m_moveOrigin = window->normalGeometry();
++}
++
++void CompositorRegistry::setSnapPreview(const QRect &frame)
++{
++    if (frame == m_snapPreview) return;
++    m_snapPreview = frame;
++    emit snapPreviewChanged();
++}
++
++void CompositorRegistry::cancelWindowMove()
++{
++    m_movePress.reset();
++    m_moveWindow.clear();
++    setSnapPreview({});
++}
++
++void CompositorRegistry::trackWindowMove(const QMouseEvent *event, int hostInset)
++{
++    const QPoint pointer(qFloor(event->position().x()), qFloor(event->position().y()) - hostInset);
++    if (event->type() == QEvent::MouseButtonPress) {
++        cancelWindowMove();
++        if (event->button() == Qt::LeftButton && ordinaryAccessAllowed() && !overviewModalActive())
++            m_movePress = pointer;
++        return;
++    }
++    if (!m_movePress) return;
++    const bool release = event->type() == QEvent::MouseButtonRelease;
++    if ((release && event->button() != Qt::LeftButton)
++        || (!release && !(event->buttons() & Qt::LeftButton))) {
++        cancelWindowMove();
++        return;
++    }
++    if (!m_moveWindow && !release) return;
++    if (!canSnap(m_moveWindow)) {
++        cancelWindowMove();
++        return;
++    }
++
++    WindowSnap::Target target;
++    if (WindowSnap::dragged(*m_movePress, pointer)) {
++        const QRect monitor = displayForRect(QRect(pointer, QSize(1, 1)), m_outputGeometry);
++        target = WindowSnap::target(pointer, monitor, monitorWorkArea(monitor));
++    }
++    const QRect client = target.client(m_moveWindow->titleBarHeight());
++    const bool fits = client.isValid() && m_moveWindow->constrainedSize(client.size()) == client.size();
++    if (!release) {
++        setSnapPreview(fits ? target.frame : QRect());
++        return;
++    }
++
++    const auto window = m_moveWindow;
++    const QRect restore = m_moveOrigin;
++    cancelWindowMove();
++    if (!fits || !canSnap(window)) return;
++    window->setInteractiveGeometryAllowed(false);
++    if (!canSnap(window)) return;
++    if (target.maximize) applyMaximize(window, client, restore);
++    else if (syncWindowGeometry(window, client) && window) window->sendConfigureForState();
++}
++
+ bool CompositorRegistry::moveDecoratedWindow(QObject *object, int x, int y)
+ {
+     if (!ordinaryAccessAllowed()) return false;
+@@ -775,6 +857,7 @@
+         quint64(qHash(window->lifecycleToken())), quint64(qMax<qint64>(0, window->clientPid())));
+     window->setOutputGeometry(m_outputGeometry);
+     m_liveWindows.append(window);
++    connect(window, &CompositorWindow::moveStarted, this, [this, window] { beginWindowMove(window); });
+     if (window->mapped()) m_overviewMappedOrder.insert(window->lifecycleToken(), ++m_nextOverviewMappedOrder);
+     connect(window, &CompositorWindow::snapshotInvalidated, this, &CompositorRegistry::handleWindowChanged);
+     connect(window, &CompositorWindow::destroyedForRegistry,
+@@ -886,6 +969,7 @@
+     clearFullscreenSpaceFor(window);
+     m_translated.remove(window);
+     m_snapshotRows.remove(window);
++    if (m_moveWindow == window) cancelWindowMove();
+     m_liveWindows.removeOne(window);
+     m_overviewFocusOrder.remove(window->lifecycleToken());
+     m_overviewMappedOrder.remove(window->lifecycleToken());
+@@ -1989,13 +2073,18 @@
+     }
+     if (window->fullscreen()) { if (reason) *reason = QStringLiteral("fullscreen-window"); return false; }
+     if (window->maximized()) { window->sendConfigureForState(); return true; }
++    applyMaximize(window, clientWorkArea(window), window->normalGeometry());
++    return true;
++}
++
++void CompositorRegistry::applyMaximize(CompositorWindow *window, const QRect &client, const QRect &restore)
++{
+     window->setDesiredState(true, false);
+-    window->setRestoreGeometry(window->normalGeometry());
++    window->setRestoreGeometry(restore);
+     window->setMaximizedState(true);
+-    window->setDisplayGeometry(clientWorkArea(window));
++    window->setDisplayGeometry(client);
+     window->sendConfigureForState();
+     rebuildSnapshot();
+-    return true;
+ }
+ 
+ bool CompositorRegistry::unmaximize(CompositorWindow *window, QString *reason)
+@@ -2089,6 +2178,7 @@
+     if (qEnvironmentVariableIntValue("PLANUX_FULLSCREEN_COVERS_MENU") == 1)
+         fullscreenMenuTopInset = 0;
+     if (m_workAreaGeometry == geometry && m_fullscreenMenuTopInset == fullscreenMenuTopInset) return true;
++    cancelWindowMove();
+     m_workAreaGeometry = geometry;
+     m_fullscreenMenuTopInset = fullscreenMenuTopInset;
+     for (CompositorWindow *window : std::as_const(m_liveWindows))
+@@ -2628,6 +2718,7 @@
+     }
+     const auto displays = qApp->property("planuxDisplays").toList();
+     if (m_outputGeometry == geometry && m_displayRects == displays) return true;
++    cancelWindowMove();
+     m_displayRects = displays;
+     if (m_spaceGestureActive) abortSpaceGesture();
+     if (m_overviewGestureActive) abortOverviewGesture();
+--- a/linux-desktop/compositor/compositor_registry.h
++++ b/linux-desktop/compositor/compositor_registry.h
+@@ -19,6 +19,7 @@
+ #include "session_security.h"
+ 
+ class CompositorWindow;
++class QMouseEvent;
+ class CompositorSurfaceItem;
+ class QWaylandQuickItem;
+ class QWaylandSurface;
+@@ -35,6 +36,7 @@
+     Q_PROPERTY(quint64 stateRevision READ stateRevision NOTIFY windowsChanged)
+     Q_PROPERTY(QRect outputGeometry READ outputGeometry NOTIFY outputGeometryChanged)
+     Q_PROPERTY(QRect workAreaGeometry READ workAreaGeometry NOTIFY spacesChanged)
++    Q_PROPERTY(QRect snapPreview READ snapPreview NOTIFY snapPreviewChanged)
+     Q_PROPERTY(int fullscreenMenuTopInset READ fullscreenMenuTopInset NOTIFY spacesChanged)
+     Q_PROPERTY(QVariantList spaces READ spaces NOTIFY spacesChanged)
+     Q_PROPERTY(QString currentSpaceId READ currentSpaceId NOTIFY spacesChanged)
+@@ -128,6 +130,10 @@
+                                    bool decorated, bool managed, CompositorWindow *owner);
+     void configureX11Window(CompositorWindow *window, const QRect &geometry);
+     Q_INVOKABLE bool activateWindowObject(QObject *object);
++    Q_INVOKABLE void beginWindowMove(QObject *object);
++    void trackWindowMove(const QMouseEvent *event, int hostInset);
++    void cancelWindowMove();
++    QRect snapPreview() const { return m_snapPreview; }
+     Q_INVOKABLE bool moveDecoratedWindow(QObject *object, int x, int y);
+     /** Apply a step of a compositor edge drag to a live ordinary window.
+      * @param object The current window model with compositor resize grips.
+@@ -274,6 +280,7 @@
+     bool releasePanelFocus(CompositorWindow *panel, QString *reason);
+ 
+ signals:
++    void snapPreviewChanged();
+     void securityIsolationChanged();
+     void windowTransition(const QVariantMap &record);
+     /** Owner-thread publication for the control transport. Empty changes require
+@@ -337,6 +344,10 @@
+     bool canInteractWithFrame(const CompositorWindow *window) const;
+     bool canInteractWithTitleBar(const CompositorWindow *window) const;
+     QRect clientWorkArea(const CompositorWindow *window) const;
++    QRect monitorWorkArea(QRect area) const;
++    bool canSnap(const CompositorWindow *window) const;
++    void setSnapPreview(const QRect &frame);
++    void applyMaximize(CompositorWindow *window, const QRect &client, const QRect &restore);
+     QRect fullscreenDisplayGeometry(const CompositorWindow &window) const;
+     void restoreWindowPresentation(CompositorWindow *window);
+     bool revealWithoutActivation(CompositorWindow *window, QString *reason);
+@@ -396,6 +407,10 @@
+     QString m_activeWindowId;
+     quint64 m_stateRevision = 0;
+     QVariantList m_displayRects;
++    QPointer<CompositorWindow> m_moveWindow;
++    std::optional<QPoint> m_movePress;
++    QRect m_moveOrigin;
++    QRect m_snapPreview;
+     QRect m_outputGeometry{0, 0, 1280, 800};
+     QRect m_workAreaGeometry{0, 0, 1280, 800};
+     int m_fullscreenMenuTopInset = 0;
+--- a/linux-desktop/compositor/compositor_scene.cpp
++++ b/linux-desktop/compositor/compositor_scene.cpp
+@@ -375,6 +375,22 @@
+             }
+         }
+     }
++    if (watched == m_window && m_registry && !m_shutdown) {
++        switch (event->type()) {
++        case QEvent::MouseButtonPress:
++        case QEvent::MouseMove:
++        case QEvent::MouseButtonRelease:
++            m_registry->trackWindowMove(static_cast<QMouseEvent *>(event), m_hostTitleHeight);
++            break;
++        case QEvent::UngrabMouse:
++        case QEvent::WindowDeactivate:
++        case QEvent::Hide:
++        case QEvent::Leave:
++            m_registry->cancelWindowMove();
++            break;
++        default: break;
++        }
++    }
+     // Observe the position before Qt Quick routes hover to the topmost item.
+     // Both the fullscreen title bar and the Shell can then reveal at the edge.
+     qreal y;
+--- a/linux-desktop/compositor/compositor_surface_item.cpp
++++ b/linux-desktop/compositor/compositor_surface_item.cpp
+@@ -42,8 +42,9 @@
+         delete frame;
+         return nullptr;
+     }
+-    if (!frame) frame = new SurfaceFrameClip(boundingRect());
+-    if (frame->rect() != boundingRect()) frame->setRect(boundingRect());
++    const auto outer = boundingRect().adjusted(0, -m_frameTitleHeight, 0, 0);
++    if (!frame) frame = new SurfaceFrameClip(outer);
++    if (frame->rect() != outer) frame->setRect(outer);
+     frame->update();
+     if (!content->parent()) frame->appendChildNode(content);
+     return frame;
+--- a/linux-desktop/compositor/compositor_surface_item.h
++++ b/linux-desktop/compositor/compositor_surface_item.h
+@@ -19,6 +19,7 @@
+     Q_OBJECT
+     Q_PROPERTY(QVariantList inputMask READ inputMask WRITE setInputMask NOTIFY inputMaskChanged)
+     Q_PROPERTY(bool roundedFrame READ roundedFrame WRITE setRoundedFrame NOTIFY roundedFrameChanged)
++    Q_PROPERTY(int frameTitleHeight READ frameTitleHeight WRITE setFrameTitleHeight NOTIFY frameTitleHeightChanged)
+     Q_PROPERTY(bool panelSurface READ panelSurface WRITE setPanelSurface NOTIFY panelSurfaceChanged)
+ 
+   public:
+@@ -39,6 +40,13 @@
+     void setInputMask(const QVariantList &mask);
+     bool panelSurface() const { return m_panelSurface; }
+     void setPanelSurface(bool panel);
++    int frameTitleHeight() const { return m_frameTitleHeight; }
++    void setFrameTitleHeight(int height) {
++        if (m_frameTitleHeight == height) return;
++        m_frameTitleHeight = height;
++        update();
++        emit frameTitleHeightChanged();
++    }
+     bool roundedFrame() const { return m_roundedFrame; }
+     void setRoundedFrame(bool enabled) {
+         if (m_roundedFrame == enabled) return;
+@@ -51,6 +59,7 @@
+     void inputMaskChanged();
+     void panelSurfaceChanged();
+     void roundedFrameChanged();
++    void frameTitleHeightChanged();
+     void primaryPress();
+     void pointerInteractionEnded();
+ 
+@@ -65,6 +74,7 @@
+ 
+   private:
+     bool m_roundedFrame = false;
++    int m_frameTitleHeight = 0;
+     QSGNode *updateSurfaceNode(QSGNode *, UpdatePaintNodeData *);
+     void claimToplevelStatePolicy();
+     bool acceptsPoint(const QPointF &point, bool includeHoverOnly = true) const;
+--- a/linux-desktop/compositor/compositor_window.cpp
++++ b/linux-desktop/compositor/compositor_window.cpp
+@@ -125,7 +125,9 @@
+ {
+     if (!m_toplevel || m_x11 || m_attachedSheet || !m_shellRole.isEmpty() || parentToplevel())
+         return false;
+-    return m_appId == QStringLiteral("clash-verge");
++    static const auto clients = qEnvironmentVariable("PLANUX_CLIENT_TITLE_APPS",
++        QStringLiteral("clash-verge")).split(QLatin1Char(':'), Qt::SkipEmptyParts);
++    return clients.contains(m_appId);
+ }
+ 
+ bool CompositorWindow::serverDecorated() const
+@@ -137,7 +139,7 @@
+ 
+ bool CompositorWindow::serverResizeFrame() const
+ {
+-    return m_ownedShellFrame || serverDecorated();
++    return m_ownedShellFrame || serverDecorated() || clientTitleFrame();
+ }
+ 
+ bool CompositorWindow::fullscreenControlsAllowed() const
+@@ -607,6 +609,7 @@
+     const bool eligible = m_mapped && m_visibleOnCurrentSpace && !m_minimized
+         && !m_maximized && !m_fullscreen && !m_closing;
+     setInteractiveGeometryAllowed(eligible);
++    if (eligible) emit moveStarted();
+ }
+ 
+ void CompositorWindow::handleStartResize(QWaylandSeat *, Qt::Edges)
+--- a/linux-desktop/compositor/compositor_window.h
++++ b/linux-desktop/compositor/compositor_window.h
+@@ -238,6 +238,7 @@
+     void sendConfigureForState();
+ 
+ signals:
++    void moveStarted();
+     /** Notify QML of nongeometry model changes. General changes also notify
+      * geometry because mode and protocol updates may change both. */
+     void sheetBlockedChanged();
+--- a/linux-desktop/compositor/qml/CompositorScene.qml
++++ b/linux-desktop/compositor/qml/CompositorScene.qml
+@@ -9,6 +9,11 @@
+     anchors.topMargin: hostInset
+     focus: true
+     property var registry: compositorRegistry
++    Binding {
++        target: WindowStyle
++        property: "reduceMotion"
++        value: Application.styleHints.accessibility.motionPreference === Qt.MotionPreference.ReducedMotion
++    }
+     readonly property var localWindows: typeof compositorSceneWindows !== "undefined"
+                                         ? compositorSceneWindows : (registry ? registry.windowObjects : [])
+ 
+@@ -95,6 +100,22 @@
+         z: 0
+         Rectangle { objectName: "compositorOpaqueBase"; anchors.fill: parent; z:-200000; color:"#111722" }
+     }
++    Rectangle {
++        objectName: "windowSnapPreview"
++        readonly property rect targetFrame: scene.registry && scene.registry.snapPreview !== undefined
++                                            ? scene.registry.snapPreview : Qt.rect(0, 0, 0, 0)
++        visible: width > 0 && height > 0 && scene.registry.ordinaryAccessAllowed
++                 && !scene.registry.overviewModalActive
++        x: targetFrame.x
++        y: targetFrame.y
++        width: targetFrame.width
++        height: targetFrame.height
++        z: 900000
++        radius: WindowStyle.radius
++        color: Qt.alpha(palette.highlight, 0.22)
++        border.color: palette.highlight
++        border.width: 2
++    }
+     Item {
+         id: panelWorld
+         objectName: "compositorPanelWorld"
+--- a/linux-desktop/compositor/qml/CompositorWindowItem.qml
++++ b/linux-desktop/compositor/qml/CompositorWindowItem.qml
+@@ -251,7 +251,22 @@
+     readonly property bool genieActive: retainedForAnimation && windowObject
+         && windowObject.animationGenie && windowObject.genieDockGeometry.width > 0
+         && windowObject.genieWindowGeometry.width > 0
+-    readonly property real windowPresentationOpacity: (genieActive
++    readonly property bool fullscreenMode: !!windowObject && windowObject.fullscreen
++    property real modeOpacity: 1
++    onFullscreenModeChanged: {
++        if (geometrySyncReady && interactive && !retainedForSpaceTransition && !WindowStyle.reduceMotion)
++            fullscreenFade.restart()
++    }
++    NumberAnimation {
++        id: fullscreenFade
++        target: root
++        property: "modeOpacity"
++        from: 0.76
++        to: 1
++        duration: WindowStyle.reduceMotion ? 0 : WindowStyle.fullscreenDuration
++        easing.type: Easing.OutCubic
++    }
++    readonly property real windowPresentationOpacity: modeOpacity * (genieActive
+         ? Math.min(1, presentationProgress / 0.12) : presentationProgress) * overviewPresentationOpacity
+     layer.enabled: root.genieActive
+     layer.smooth: true
+@@ -272,12 +287,12 @@
+         vertexShader: "qrc:/shaders/dock-genie.vert.qsb"
+     }
+     opacity: windowPresentationOpacity
+-    readonly property bool frameClient: !!windowObject && windowObject.clientTitleFrame
++    readonly property bool framed: !!windowObject && (titleBarHeight > 0 || windowObject.clientTitleFrame)
+         && !windowObject.maximized && !windowObject.fullscreen
+     Rectangle {
+         anchors.fill: parent
+-        z: 1
+-        visible: root.frameClient
++        z: 2
++        visible: root.framed
+         color: "transparent"
+         radius: WindowStyle.radius
+         border.width: WindowStyle.border
+@@ -289,8 +304,7 @@
+     WindowShadow {
+         anchors.fill: parent
+         z: -1
+-        visible: (root.titleBarHeight > 0 || root.frameClient) && !root.genieActive && root.windowObject
+-                 && !root.windowObject.maximized && !root.windowObject.fullscreen
++        visible: root.framed && !root.genieActive
+         strength: root.windowObject && root.windowObject.active
+                   ? WindowStyle.shadowAlpha : WindowStyle.inactiveShadowAlpha
+         Behavior on strength { NumberAnimation { duration: WindowStyle.transition; easing.type: Easing.OutCubic } }
+@@ -358,7 +372,8 @@
+ 
+     CompositorSurfaceItem {
+         id: surfaceItem
+-        roundedFrame: root.frameClient
++        roundedFrame: root.framed
++        frameTitleHeight: root.titleBarHeight
+         anchors.fill: parent
+         anchors.topMargin: root.titleBarHeight
+         // A secondary scene needs a view, never another XDG integration,
+--- a/linux-desktop/compositor/qml/SystemResizeHandles.qml
++++ b/linux-desktop/compositor/qml/SystemResizeHandles.qml
+@@ -1,14 +1,14 @@
+ import QtQuick
++import MacosDesktop.WindowControls
+ 
+ Item {
+     id: handles
+     required property var windowObject
+     property var hostWindow: null
+-    readonly property int grip: 5
++    readonly property int grip: WindowStyle.resizeGrip
+ 
+     component ResizeArea: MouseArea {
+         required property int edge
+-        property bool vertical: edge === Qt.LeftEdge || edge === Qt.RightEdge
+         property point origin
+         property rect start
+         property int grabbedEdges
+@@ -16,13 +16,6 @@
+         hoverEnabled: true
+         preventStealing: true
+ 
+-        function edgesAt(y) {
+-            if (!vertical) return edge
+-            if (y < handles.grip * 2) return edge | Qt.TopEdge
+-            if (y >= height - handles.grip * 2) return edge | Qt.BottomEdge
+-            return edge
+-        }
+-
+         function cursorFor(edges) {
+             if (edges === Qt.TopEdge || edges === Qt.BottomEdge) return Qt.SizeVerCursor
+             if (edges === Qt.LeftEdge || edges === Qt.RightEdge) return Qt.SizeHorCursor
+@@ -30,10 +23,10 @@
+                     ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor
+         }
+ 
+-        cursorShape: cursorFor(pressed ? grabbedEdges : edgesAt(mouseY))
++        cursorShape: cursorFor(pressed ? grabbedEdges : edge)
+         onPressed: function(event) {
+             if (handles.hostWindow) {
+-                grabbedEdges = edgesAt(event.y)
++                grabbedEdges = edge
+                 event.accepted = handles.hostWindow.startSystemResize(grabbedEdges)
+                 return
+             }
+@@ -42,7 +35,7 @@
+                 event.accepted = false
+                 return
+             }
+-            grabbedEdges = edgesAt(event.y)
++            grabbedEdges = edge
+             origin = mapToItem(null, event.x, event.y)
+             start = handles.windowObject.normalGeometry
+             compositorInputRouter.publishSurfaceEvent("window-resize", event.button, true, 1,
+@@ -94,4 +87,16 @@
+         anchors.leftMargin: handles.grip
+         anchors.rightMargin: handles.grip
+     }
++    Repeater {
++        model: [Qt.LeftEdge | Qt.TopEdge, Qt.RightEdge | Qt.TopEdge,
++                Qt.LeftEdge | Qt.BottomEdge, Qt.RightEdge | Qt.BottomEdge]
++        delegate: ResizeArea {
++            required property int modelData
++            edge: modelData
++            width: WindowStyle.resizeCorner
++            height: width
++            x: edge & Qt.LeftEdge ? 0 : handles.width - width
++            y: edge & Qt.TopEdge ? 0 : handles.height - height
++        }
++    }
+ }
+--- a/linux-desktop/compositor/qml/SystemTitleBar.qml
++++ b/linux-desktop/compositor/qml/SystemTitleBar.qml
+@@ -37,7 +37,8 @@
+             startPointer = mapToItem(null, event.x, event.y)
+             const geometry = bar.windowObject.normalGeometry
+             startWindow = Qt.point(geometry.x, geometry.y)
+-            compositorRegistry.activateWindowObject(bar.windowObject)
++            if (compositorRegistry.activateWindowObject(bar.windowObject))
++                compositorRegistry.beginWindowMove(bar.windowObject)
+         }
+         onPositionChanged: function(event) {
+             if (!(pressedButtons & Qt.LeftButton)) return
+--- /dev/null
++++ b/linux-desktop/compositor/window_snap.h
+@@ -0,0 +1,49 @@
++#pragma once
++
++#include "../planuxwindowstyle.h"
++#include <QRect>
++
++namespace WindowSnap {
++inline bool dragged(const QPoint &press, const QPoint &pointer)
++{
++    return (pointer - press).manhattanLength() >= PlanuxFrame::snapDragThreshold;
++}
++
++struct Target {
++    QRect frame;
++    bool maximize = false;
++
++    QRect client(int titleHeight) const
++    {
++        if (titleHeight < 0 || titleHeight >= frame.height()) return {};
++        return frame.adjusted(0, titleHeight, 0, 0);
++    }
++};
++
++inline Target target(const QPoint &pointer, const QRect &monitor, const QRect &work)
++{
++    if (!monitor.contains(pointer) || !monitor.contains(work)
++        || work.width() < 2 || work.height() < 2) return {};
++    const int left = pointer.x() - work.left();
++    const int right = work.right() - pointer.x();
++    const int top = pointer.y() - work.top();
++    const int bottom = work.bottom() - pointer.y();
++    const int side = qMin(left, right);
++    const int end = qMin(top, bottom);
++    const bool corner = (side < PlanuxFrame::snapEdge && end < PlanuxFrame::snapCorner)
++        || (end < PlanuxFrame::snapEdge && side < PlanuxFrame::snapCorner);
++    if (!corner && top < PlanuxFrame::snapEdge) return {work, true};
++    if (!corner && side >= PlanuxFrame::snapEdge) return {};
++
++    QRect frame = work;
++    const int splitX = work.left() + work.width() / 2;
++    if (left < right) frame.setRight(splitX - 1);
++    else frame.setLeft(splitX);
++    if (corner) {
++        const int splitY = work.top() + work.height() / 2;
++        if (top < bottom) frame.setBottom(splitY - 1);
++        else frame.setTop(splitY);
++    }
++    return {frame, false};
++}
++}

@@ -1,0 +1,243 @@
+#!/bin/dash
+# Only change the application process environment. Never re-run user commands.
+set -eu
+fail() { echo "Planux Runtime: $2" >&2; exit "$1"; }
+action=run
+case ${1:-} in
+    --inspect) action=inspect; shift ;;
+    --gpu) action=gpu; set -- qt /bin/dash ;;
+esac
+case ${1:-} in
+    qt|gtk|electron|placode|tauri|webkitgtk|firefox) toolkit=$1; shift ;;
+    *) fail 64 'expected toolkit and absolute executable path' ;;
+esac
+case ${1:-} in /*) ;; *) fail 64 'expected absolute executable path' ;; esac
+if [ "$action" = run ]; then
+    [ -f "$1" ] && [ -x "$1" ] || fail 126 "cannot execute $1"
+fi
+
+# Profiles are data, never shell code. Restrict names to a single component.
+profile=${1##*/}
+case $profile in ''|*[!a-zA-Z0-9_.-]*) profile=unknown ;; esac
+family=$toolkit
+case $toolkit in
+    firefox) family=gtk ;;
+    placode) family=electron ;;
+    tauri) family=webkitgtk ;;
+esac
+display=auto
+mode=auto
+isolate=true
+dmabuf=true
+read_profile() {
+    [ -f "$1" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            ''|'#'*) ;;
+            Display=auto|Display=wayland|Display=xwayland) display=${line#*=} ;;
+            Renderer=auto|Renderer=software|Renderer=opengl|Renderer=vulkan) mode=${line#*=} ;;
+            IsolateQtLibraries=true|IsolateQtLibraries=false) isolate=${line#*=} ;;
+            WSLDisableDMABuf=true|WSLDisableDMABuf=false) dmabuf=${line#*=} ;;
+            *) fail 64 "invalid setting in $1" ;;
+        esac
+    done < "$1"
+}
+root=/usr/share/planux/runtime
+if [ "$action" != gpu ]; then
+    read_profile "$root/defaults/$family.conf"
+    read_profile "$root/applications/$profile.conf"
+fi
+display=${PLANUX_APP_DISPLAY:-$display}
+mode=${PLANUX_APP_RENDERER:-$mode}
+if [ "$toolkit" = qt ]; then mode=${PLANUX_QT_RENDERER:-$mode}; fi
+case $mode in
+    auto) if [ "$toolkit" != qt ] && [ "${PLANUX_RENDERER_REQUESTED:-}" = software ]; then mode=software; fi ;;
+    vulkan|opengl|software) ;;
+    *) fail 64 "invalid renderer $mode" ;;
+esac
+if [ "$action" = inspect ]; then
+    echo "profile=$profile toolkit=$toolkit family=$family display=$display renderer=$mode isolateQt=$isolate wslDisableDMABuf=$dmabuf"
+    exit 0
+fi
+case $display in
+    auto) ;; # Preserve toolkit defaults, headless commands and explicit platforms.
+    wayland) [ -n "${WAYLAND_DISPLAY:-}" ] || fail 69 'missing WAYLAND_DISPLAY' ;;
+    xwayland) [ -n "${DISPLAY:-}" ] || fail 69 'missing DISPLAY' ;;
+    *) fail 64 "invalid display $display" ;;
+esac
+if [ "${PLANUX_APP_TRACE:-0}" = 1 ]; then
+    echo "Planux Runtime: toolkit=$toolkit display=$display renderer=$mode session=${PLANUX_DESKTOP:-default}" >&2
+fi
+case $toolkit:$display in
+    *:auto) ;;
+    qt:wayland) export QT_QPA_PLATFORM=wayland ;;
+    qt:xwayland) export QT_QPA_PLATFORM=xcb ;;
+    *:wayland) export GDK_BACKEND=wayland ;;
+    *:xwayland) export GDK_BACKEND=x11 ;;
+esac
+
+gpu=/usr/lib/plaos-wsl/gpu
+vk=/usr/libexec/planux-qt-probe-vulkan
+gl=/usr/libexec/planux-qt-probe-egl
+wsl=0
+if [ "${PLANUX_DESKTOP:-}" = plaos-wsl ] ||
+   { [ -z "${PLANUX_DESKTOP:-}" ] && [ -c /dev/dxg ]; }; then
+    wsl=1
+    if [ -x "$gpu/probe-vulkan" ] && [ -r "$gpu/dzn_icd.json" ]; then vk=$gpu/probe-vulkan; fi
+    if [ -x "$gpu/probe" ] && [ -r "$gpu/50_mesa.json" ]; then gl=$gpu/probe; fi
+fi
+
+driver_env() {
+    [ "$wsl" = 1 ] || return 0
+    if [ "$1" = vulkan ]; then
+        [ "$vk" = "$gpu/probe-vulkan" ] || return 0
+    elif [ ! -r "$gpu/50_mesa.json" ]; then
+        # Stock WSL distributions provide Mesa themselves, without Planux ICDs.
+        export GALLIUM_DRIVER=d3d12
+        case :${LD_LIBRARY_PATH:-}: in
+            *:/usr/lib/wsl/lib:*) ;;
+            *) export LD_LIBRARY_PATH="/usr/lib/wsl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+        esac
+        return 0
+    fi
+    case ${LD_LIBRARY_PATH:-} in
+        "$gpu:/usr/lib/wsl/lib"|"$gpu:/usr/lib/wsl/lib:"*) ;;
+        *) export LD_LIBRARY_PATH="$gpu:/usr/lib/wsl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+    esac
+    export GALLIUM_DRIVER=d3d12
+    if [ -r "$gpu/50_mesa.json" ]; then export __EGL_VENDOR_LIBRARY_FILENAMES="$gpu/50_mesa.json"; fi
+    if [ "$1" = vulkan ]; then
+        export VK_DRIVER_FILES="$gpu/dzn_icd.json" VK_ICD_FILENAMES="$gpu/dzn_icd.json"
+    fi
+}
+probe() {
+    [ -x "$2" ] || return 1
+    driver_env "$1"
+    "$2"
+}
+if [ "$action" = gpu ]; then
+    echo "WSLg=$wsl"
+    status=1
+    for api in vulkan opengl; do
+        path=$vk
+        if [ "$api" = opengl ]; then path=$gl; fi
+        if result=$(probe "$api" "$path"); then
+            echo "$api: $result ($path)"
+            status=0
+        else
+            echo "$api: unavailable ($path)"
+        fi
+    done
+    exit "$status"
+fi
+if [ "$toolkit" != qt ]; then
+    # The Plaos shell carries private Qt libraries alongside the GPU directory.
+    # Remove only that exact directory, retaining application-specific paths.
+    if [ "$isolate" = true ] && [ -n "${LD_LIBRARY_PATH:-}" ]; then
+        rest=$LD_LIBRARY_PATH:
+        paths=
+        while [ -n "$rest" ]; do
+            dir=${rest%%:*}
+            rest=${rest#*:}
+            case $dir in ''|/usr/lib/plaos-wsl|/usr/lib/plaos-wsl/) continue ;; esac
+            paths=${paths:+$paths:}$dir
+        done
+        if [ -n "$paths" ]; then export LD_LIBRARY_PATH=$paths; else unset LD_LIBRARY_PATH; fi
+    fi
+    case $mode in
+        vulkan) fail 69 "$toolkit has no verified Vulkan selector" ;;
+        software) export LIBGL_ALWAYS_SOFTWARE=1; unset GALLIUM_DRIVER ;;
+        auto|opengl)
+            driver_env opengl ;;
+    esac
+    case $toolkit in
+        tauri|webkitgtk)
+            if { [ "$wsl" = 1 ] && [ "$dmabuf" = true ]; } || [ "$mode" = software ]; then
+                export WEBKIT_DISABLE_DMABUF_RENDERER=${WEBKIT_DISABLE_DMABUF_RENDERER:-1}
+            fi
+            if [ "$mode" = software ]; then export WEBKIT_DISABLE_COMPOSITING_MODE=1; fi ;;
+        firefox)
+            export LD_LIBRARY_PATH="/usr/lib/firefox${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            case $display in
+                wayland) export MOZ_ENABLE_WAYLAND=1 ;;
+                xwayland) export MOZ_ENABLE_WAYLAND=0 ;;
+            esac ;;
+        electron|placode)
+            program=$1; shift
+            case $mode in
+                software) set -- --disable-gpu "$@" ;;
+                opengl) set -- --use-gl=angle --use-angle=gl "$@" ;;
+            esac
+            case $display in
+                wayland) set -- --ozone-platform=wayland "$@" ;;
+                xwayland) set -- --ozone-platform=x11 "$@" ;;
+            esac
+            if [ "$toolkit" = placode ]; then
+                export ELECTRON_RUN_AS_NODE=1
+                set -- /usr/lib/placode/resources/app/out/cli.js "$@"
+            fi
+            set -- "$program" "$@" ;;
+    esac
+    exec "$@"
+fi
+
+# Qt Quick: only probe Wayland surfaces for Wayland clients.
+# Respect test rigs and applications explicitly requesting a Qt backend.
+if [ "$mode" = auto ]; then
+    if [ -n "${QT_QUICK_BACKEND:-}" ]; then exec "$@"; fi
+    # A Wayland shell's Vulkan selection is not a probe for an X11 window.
+    if [ "$display" = xwayland ]; then
+        unset QT_VK_PHYSICAL_DEVICE_INDEX QSG_RHI_BACKEND
+    fi
+    case ${QSG_RHI_BACKEND:-} in
+        vulkan|opengl) mode=$QSG_RHI_BACKEND ;;
+        '') case ${PLANUX_RENDERER_REQUESTED:-} in software) mode=software ;; esac ;;
+        *) exec "$@" ;;
+    esac
+fi
+unset QT_QUICK_BACKEND QSG_RHI_BACKEND QT_VK_PHYSICAL_DEVICE_INDEX
+case ${QT_QPA_PLATFORM:-} in
+    ''|wayland*) ;;
+    *) case $mode in
+        auto) exec "$@" ;;
+        software) export QT_QUICK_BACKEND=software ;;
+        opengl) export QSG_RHI_BACKEND=opengl ;;
+        vulkan) fail 69 'Vulkan probing requires Wayland' ;;
+    esac
+    exec "$@" ;;
+esac
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ "$mode" = auto ]; then exec "$@"; fi
+
+select_backend() {
+    if [ "$mode" = auto ] || [ "$mode" = vulkan ]; then
+        if selection=$(probe vulkan "$vk"); then
+            device=${selection%% *}
+            case "$device" in
+                ''|*[!0-9]*) ;;
+                *) if [ "$selection" != "$device" ]; then
+                       driver_env vulkan
+                       export QSG_RHI_BACKEND=vulkan QT_VK_PHYSICAL_DEVICE_INDEX="$device"
+                       return 0
+                   fi ;;
+            esac
+        fi
+        [ "$mode" = auto ] || return 1
+    fi
+    if [ "$mode" = auto ] || [ "$mode" = opengl ]; then
+        if selection=$(probe opengl "$gl"); then
+            driver_env opengl
+            export QSG_RHI_BACKEND=opengl
+            return 0
+        fi
+        [ "$mode" = auto ] || return 1
+    fi
+    selection=software
+    export QT_QUICK_BACKEND=software
+}
+select_backend || { echo "Planux Qt: requested $mode unavailable" >&2; exit 69; }
+if [ "$wsl" = 1 ]; then export QSG_RENDER_LOOP="${QSG_RENDER_LOOP:-basic}"; fi
+if [ "${PLANUX_QT_TRACE:-0}" = 1 ]; then
+    export QSG_INFO=1
+    echo "Planux Qt: ${QSG_RHI_BACKEND:-software} ($selection)" >&2
+fi
+exec "$@"

@@ -1,0 +1,122 @@
+#!/usr/bin/python3 -I
+"""Planux local CUPS adapter. Administrative actions use fixed OS entry points."""
+import json
+import os
+import re
+import subprocess
+import sys
+from urllib.parse import urlsplit
+
+ENV = {"LC_ALL":"C", "PATH":"/usr/bin:/usr/sbin:/bin", "CUPS_SERVER":"/run/cups/cups.sock"}
+NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,126}")
+DRIVER = re.compile(r"[A-Za-z0-9][a-zA-Z0-9_./:+-]{0,220}")
+
+
+def run(program, *args, timeout=8, empty=False):
+    proc = subprocess.run([program, *args], text=True, encoding="utf-8", errors="replace",
+                          env=ENV, timeout=timeout, capture_output=True, stdin=subprocess.DEVNULL)
+    if proc.returncode and not (empty and "No destinations added" in proc.stderr):
+        raise ValueError("打印服务拒绝了请求，请检查权限、设备地址和连接。")
+    return proc.stdout.strip()
+
+
+def printers():
+    rows = []
+    for line in run("/usr/bin/lpstat", "-p", empty=True).splitlines():
+        match = re.match(r"printer (\S+) (.*)", line)
+        if match:
+            name, detail = match.groups()
+            status = "已暂停" if "disabled" in detail else ("打印中" if "now printing" in detail else "空闲")
+            rows.append({"name": name, "status": status})
+    return rows
+
+
+def snapshot():
+    if "is running" not in run("/usr/bin/lpstat", "-r"):
+        return {"running": False, "printers": [], "jobs": []}
+    default = run("/usr/bin/lpstat", "-d", empty=True).partition(": ")[2]
+    jobs = []
+    for line in run("/usr/bin/lpstat", "-o", empty=True).splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and fields[0].rpartition("-")[2].isdigit():
+            jobs.append({"id": fields[0], "owner": fields[1], "bytes": fields[2]})
+    return {"running": True, "printers": printers(), "defaultName": default, "jobs": jobs}
+
+
+def drivers():
+    models = [{"id": "everywhere", "label": "IPP Everywhere · 免驱动"}]
+    for line in run("/usr/sbin/lpinfo", "-m", timeout=15).splitlines():
+        key, _, label = line.partition(" ")
+        if key != "everywhere" and DRIVER.fullmatch(key) and label:
+            models.append({"id": key, "label": label})
+    return models
+
+
+def valid_uri(uri):
+    if not re.fullmatch(r"[A-Za-z0-9_.:/%?&=+~\[\]-]{1,512}", uri):
+        return False
+    target = urlsplit(uri)
+    return (target.scheme in {"ipp", "ipps", "usb", "socket", "lpd"}
+            and target.hostname and target.port != 0 and not target.username)
+
+
+def perform(op, data):
+    if op == "list":
+        return snapshot()
+    if op == "drivers":
+        return {"drivers": drivers()}
+    if op == "discover":
+        devices = []
+        for line in run("/usr/sbin/lpinfo", "--timeout", "4", "-v", timeout=12).splitlines():
+            uri = line.partition(" ")[2]
+            if valid_uri(uri):
+                devices.append(uri)
+        return {"devices": devices, "drivers": drivers(),
+                "message": "已刷新设备和驱动列表" if devices else "未发现设备，可手动输入地址"}
+    if op == "cancel":
+        job = data.get("id", "")
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*-[0-9]+", job):
+            raise ValueError("任务编号无效")
+        run("/usr/bin/cancel", job)
+    elif op == "start":
+        if not snapshot()["running"]:
+            run("/usr/sbin/cupsd")
+    elif op in ("add", "default", "remove"):
+        name = data.get("name", "")
+        if not NAME.fullmatch(name):
+            raise ValueError("名称请使用字母、数字、下划线、点或短横线")
+        exists = any(p["name"].casefold() == name.casefold() for p in printers())
+        if op == "add":
+            if exists:
+                raise ValueError("该打印机名称已被使用")
+            uri, model = data["uri"], data["driver"]
+            if not valid_uri(uri) or model not in [d["id"] for d in drivers()]:
+                raise ValueError("请检查打印机地址和驱动")
+            if model == "everywhere" and urlsplit(uri).scheme not in ("ipp", "ipps"):
+                raise ValueError("免驱动打印需要 ipp 或 ipps 地址")
+            run("/usr/sbin/lpadmin", "-p", name, "-E", "-v", uri, "-m", model,
+                "-o", "printer-is-shared=false", timeout=30)
+        elif exists:
+            run("/usr/sbin/lpadmin", "-x" if op == "remove" else "-d", name)
+        else:
+            raise ValueError("该打印机已不存在")
+    else:
+        raise ValueError("无效操作")
+    return dict(snapshot(), message="操作已完成")
+
+
+if __name__ == "__main__":
+    try:
+        action = os.path.basename(sys.argv[0])
+        if action.startswith("printer-") and os.geteuid() == 0:
+            op = action[8:]
+        else:
+            op = sys.argv[1]
+            if op not in ("list", "cancel", "drivers"):
+                raise ValueError("需要管理员授权")
+        result = perform(op, json.loads(sys.stdin.buffer.readline(8192)))
+    except subprocess.TimeoutExpired:
+        result = {"error": "打印服务响应超时，请检查设备后刷新"}
+    except (ValueError, OSError, TypeError, KeyError, IndexError) as exc:
+        result = {"error": str(exc) if type(exc) is ValueError else "无法完成打印操作，请检查打印服务"}
+    print(json.dumps(result))

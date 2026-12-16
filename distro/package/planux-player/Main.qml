@@ -6,6 +6,37 @@ import Planux.Video 1.0
 
 ApplicationWindow {
     id: root
+    property bool systemMenuReady: false
+    // Player emits a shared change signal even for playback position updates.
+    // Only invalidate the exported menu when one of its states changes.
+    readonly property bool menuReady: video.ready
+    readonly property bool menuPaused: video.paused
+    readonly property bool menuMuted: video.muted
+    readonly property var systemMenus: [
+        {label:"视频播放器", items:[
+            {label:"播放设置…", enabled:!settings.visible, run:()=>settings.open()}
+        ]},
+        {label:"文件", items:[
+            {label:"打开视频…", run:()=>root.browse(false)},
+            {label:"添加视频…", run:()=>root.browse(true)}
+        ]},
+        {label:"播放", items:[
+            {label:menuPaused ? "播放" : "暂停", enabled:menuReady, run:()=>video.toggle()},
+            {label:"快退 5 秒", enabled:menuReady, run:()=>root.skip(-5)},
+            {label:"快进 5 秒", enabled:menuReady, run:()=>root.skip(5)},
+            {label:"提高音量", run:()=>root.adjustVolume(5)},
+            {label:"降低音量", run:()=>root.adjustVolume(-5)},
+            {label:"静音", checked:menuMuted, run:()=>{ video.muted = !video.muted; root.revealControls() }}
+        ]},
+        {label:"显示", items:[
+            {label:"播放列表", checked:root.queueOpen, enabled:!root.empty, run:()=>{ root.queueOpen = !root.queueOpen }},
+            {label:root.full ? "退出全屏" : "进入全屏", run:()=>root.fullscreen()}
+        ]},
+        {label:"窗口", items:[
+            {label:"最小化", run:()=>root.showMinimized()},
+            {label:"关闭窗口", run:()=>root.close()}
+        ]}
+    ]
     visible: true
     width: 1060
     height: 660

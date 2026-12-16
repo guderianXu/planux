@@ -8,7 +8,7 @@ PLANUX_CODEX_VERSION = 0.177.3
 # Keep Buildroot's verified extra downloads. SITE_METHOD=local would bypass
 # the download and extract steps, including the V8 and voice setup below.
 PLANUX_CODEX_SOURCE =
-PLANUX_CODEX_CHECKOUT = $(BR2_EXTERNAL_PLANUX_PATH)/../3rdparty/codex
+PLANUX_CODEX_CHECKOUT = $(BR2_EXTERNAL_PLANUX_PATH)/../3rdparty/plaagent/3rdparty/codex
 PLANUX_CODEX_DL_SUBDIR = planux-codex-$(PLANUX_CODEX_VERSION)
 PLANUX_CODEX_LICENSE = Apache-2.0, LGPL-2.0+ (bubblewrap), various (voice runtime)
 PLANUX_CODEX_LICENSE_FILES = LICENSE codex-rs/vendor/bubblewrap/COPYING codex-resources/voice/NOTICE.md

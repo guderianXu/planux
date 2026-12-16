@@ -1,0 +1,605 @@
+--- a/linux-desktop/CMakeLists.txt	2026-12-16 10:03:24.993541823 +0800
++++ b/linux-desktop/CMakeLists.txt	2026-12-16 10:09:12.619539878 +0800
+@@ -143,7 +143,7 @@
+ endif()
+ 
+ qt_add_executable(macos-desktop-shell
+-    src/main.cpp
++    src/main.cpp src/plaagent_status.h
+     src/printing.h
+     src/display_settings.cpp src/display_settings.h
+     src/shell_heap_maintenance.cpp src/shell_heap_maintenance.h
+--- a/linux-desktop/compositor/compositor_application.cpp	2026-12-16 10:03:24.910051255 +0800
++++ b/linux-desktop/compositor/compositor_application.cpp	2026-12-16 10:58:54.182455386 +0800
+@@ -1,3 +1,5 @@
++#include <QTemporaryFile>
++#include <QStandardPaths>
+ #include "window_transition_log.h"
+ #include "compositor_application.h"
+ #include "../src/linux_adapters/wallpaper_video_item.h"
+@@ -627,6 +629,9 @@
+         && !parser.isSet(QStringLiteral("no-shell"));
+     const bool standaloneSession = ownedShellExpected
+         && qEnvironmentVariable("MACOS_DESKTOP_SESSION_MODE") == QStringLiteral("standalone");
++    const bool wslSession = !standaloneRequested && ownedShellExpected
++        && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")
++        && QGuiApplication::platformName() == QStringLiteral("wayland");
+     auto *control = new CompositorControl(registry, m_epoch, m_token, &compositor);
+     if (auto *video = scene->wslWallpaper()) {
+         QObject::connect(control, &CompositorControl::wallpaperRequested, video, [video](const QString &id) {
+@@ -664,12 +669,13 @@
+ 
+     auto *screenshotFilter = new ScreenshotShortcutFilter(
+         [guarded=QPointer<CompositorScene>(scene), registry]() -> bool {
+-            if (!guarded || !guarded->screenshotOverlay() || !guarded->screenshotOverlay()->start()) return false;
++            if (!registry->ordinaryAccessAllowed() || !guarded || !guarded->screenshotOverlay()
++                || !guarded->screenshotOverlay()->start()) return false;
+             registry->cancelOverviewKeyboard();
+             return true;
+         }, &compositor);
+     screenshotFilter->setTargetWindow(scene->window());
+-    screenshotFilter->setEnabled(standaloneSession);
++    screenshotFilter->setEnabled(standaloneSession || wslSession);
+     qApp->installEventFilter(screenshotFilter);
+     QObject::connect(qApp, &QCoreApplication::aboutToQuit, screenshotFilter,
+                      [screenshotFilter] { qApp->removeEventFilter(screenshotFilter); });
+@@ -809,9 +815,30 @@
+         [control=QPointer<CompositorControl>(control)](std::function<void(QImage)> done) {
+             return control && control->requestFrameCapture(std::move(done));
+         });
+-    const bool wslSession = !standaloneRequested && ownedShellExpected
+-        && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")
+-        && QGuiApplication::platformName() == QStringLiteral("wayland");
++    if (standaloneSession || wslSession) {
++        scene->screenshotOverlay()->setAgentPublisher(
++            [registry=QPointer<CompositorRegistry>(registry), &compositor](const QByteArray &png) {
++                if (!registry || !registry->ordinaryAccessAllowed()) return false;
++                const auto runtime=QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
++                if (runtime.isEmpty()) return false;
++                // Private stdin, unlinked immediately after spawn. Never change the clipboard.
++                QTemporaryFile input(runtime+"/plaagent-share-XXXXXX");
++                if (!input.open() || input.write(png)!=png.size() || !input.flush()) return false;
++                auto env=QProcessEnvironment::systemEnvironment();
++                for (const auto &key:env.keys())
++                    if (key.startsWith("MACOS_DESKTOP_COMPOSITOR_")) env.remove(key);
++                for (const auto &key:{"DISPLAY","XAUTHORITY","QT_IM_MODULE","QT_IM_MODULES","GTK_IM_MODULE"}) env.remove(key);
++                env.insert("WAYLAND_DISPLAY",QString::fromUtf8(compositor.socketName()));
++                env.insert("QT_QPA_PLATFORM","wayland");
++                env.insert("GDK_BACKEND","wayland");
++                QProcess agent;
++                agent.setProcessEnvironment(env);
++                agent.setProgram("/usr/bin/plaagent");
++                agent.setArguments({"--screenshot"});
++                agent.setStandardInputFile(input.fileName());
++                return agent.startDetached();
++            });
++    }
+     std::unique_ptr<WslClipboard> wslClipboard;
+     if ((standaloneSession || wslSession) && registry->ordinaryAccessAllowed()
+         && compositor.enableScreenshotClipboard()) {
+--- a/linux-desktop/compositor/screenshot_selection_overlay.cpp	2026-12-16 10:03:24.801791427 +0800
++++ b/linux-desktop/compositor/screenshot_selection_overlay.cpp	2026-12-16 10:10:32.386031992 +0800
+@@ -215,6 +215,7 @@
+ 
+ void ScreenshotSelectionOverlay::activateAction(Action action)
+ {
++    if (action == Action::Agent) { saveScreenshot(false,true); return; }
+     if (action == Action::Copy) { saveScreenshot(true); return; }
+     if (action == Action::Save) { saveScreenshot(); return; }
+     if (action == Action::Cancel) { cancel(); return; }
+@@ -309,6 +310,9 @@
+         path.moveTo(-7, 7); path.lineTo(6, -6); path.lineTo(6, 1);
+         path.moveTo(6, -6); path.lineTo(-1, -6); break;
+     case Action::Mask: painter.fillRect(QRectF(-7, -5, 14, 10), ink); break;
++    case Action::Agent:
++        path.moveTo(-7,-6); path.lineTo(8,0); path.lineTo(-7,6);
++        path.lineTo(-4,0); path.closeSubpath(); path.moveTo(-4,0); path.lineTo(7,0); break;
+     case Action::Copy:
+         path.addRect(QRectF(-3, -3, 10, 11));
+         path.moveTo(-7, 4); path.lineTo(-7, -7); path.lineTo(3, -7); break;
+@@ -409,7 +413,7 @@
+         QStringLiteral("重新框选"), QStringLiteral("矩形"), QStringLiteral("直线"),
+         QStringLiteral("椭圆"), QStringLiteral("箭头"), QStringLiteral("实心遮挡"),
+         QStringLiteral("撤销 Ctrl+Z"), QStringLiteral("重做 Ctrl+Shift+Z"),
+-        QStringLiteral("仅复制 Ctrl+C"), QStringLiteral("保存并复制 Enter"),
++        QStringLiteral("仅复制 Ctrl+C"), QStringLiteral("发给 PlaAgent…"), QStringLiteral("保存并复制 Enter"),
+         QStringLiteral("取消截图")
+     };
+     const auto &label = labels[int(*m_hoveredAction)];
+@@ -625,7 +629,7 @@
+     return true;
+ }
+ 
+-void ScreenshotSelectionOverlay::saveScreenshot(bool copyOnly)
++void ScreenshotSelectionOverlay::saveScreenshot(bool copyOnly, bool agent)
+ {
+     if (m_phase != Phase::Selecting) return;
+     const QRect pixels = hasSelection()
+@@ -638,12 +642,20 @@
+     const quint64 generation = m_generation;
+     auto *watcher = new QFutureWatcher<PreparedScreenshot>(this);
+     QObject::connect(watcher, &QFutureWatcher<PreparedScreenshot>::finished, this,
+-                     [self=QPointer<ScreenshotSelectionOverlay>(this), watcher, generation, copyOnly, root=m_picturesRoot] {
++                     [self=QPointer<ScreenshotSelectionOverlay>(this), watcher, generation, copyOnly, agent, root=m_picturesRoot] {
+         auto prepared = watcher->result();
+         watcher->deleteLater();
+         if (!self) return;
+         self->m_preparingImage = false;
+         if (self->m_generation != generation || self->m_phase != Phase::Preparing) return;
++        if (agent) {
++            if (prepared.png.size()>12*1024*1024 || prepared.png.isEmpty())
++                self->showToast(QStringLiteral("截图过大或无法编码，请缩小选区"));
++            else if (!self->m_publishAgent || !self->m_publishAgent(prepared.png))
++                self->showToast(QStringLiteral("PlaAgent 暂不可用"));
++            else self->showToast(QStringLiteral("请在 PlaAgent 中选择会话"));
++            return;
++        }
+         const auto publisher = self->m_publishClipboard;
+         const bool copied = publisher && !prepared.png.isEmpty() && publisher(prepared.png);
+         if (!self || self->m_generation != generation) return;
+@@ -685,7 +697,7 @@
+                                           : ScreenshotFileWriter::savePng(prepared.png, root);
+         }));
+     });
+-    watcher->setFuture(QtConcurrent::run([frame=m_frame, pixels, encode=bool(m_publishClipboard),
++    watcher->setFuture(QtConcurrent::run([frame=m_frame, pixels, encode=agent || bool(m_publishClipboard),
+                                          selection=m_selection, annotations=m_annotations, viewport=m_window->size()] {
+         auto image = pixels == frame.rect() ? frame : frame.copy(pixels);
+         if (!annotations.isEmpty() && !image.isNull()) {
+--- a/linux-desktop/compositor/screenshot_selection_overlay.h	2026-12-16 10:03:24.801677466 +0800
++++ b/linux-desktop/compositor/screenshot_selection_overlay.h	2026-12-16 10:10:32.385604975 +0800
+@@ -39,6 +39,7 @@
+      * not when a client pasted it. Empty disables publication. No I/O or
+      * return value here. Cancellation/teardown discards outstanding replies.
+      * The publisher must not throw and may cancel or destroy the overlay. */
++    void setAgentPublisher(ClipboardPublish publish) { m_publishAgent=std::move(publish); }
+     void setClipboardPublisher(ClipboardPublish publish);
+ 
+     /** Start one local screenshot from the existing screenshot shortcut.
+@@ -83,7 +84,7 @@
+ 
+ private:
+     enum class Phase { Idle, Capturing, Selecting, Preparing, Toast };
+-    enum class Action { Region, Rectangle, Line, Ellipse, Arrow, Mask, Undo, Redo, Copy, Save, Cancel, Count };
++    enum class Action { Region, Rectangle, Line, Ellipse, Arrow, Mask, Undo, Redo, Copy, Agent, Save, Cancel, Count };
+     struct Annotation {
+         Action shape;
+         QPointF start;
+@@ -94,7 +95,7 @@
+     bool hasSelection() const;
+     void clearSelection();
+     void updateDrag(const QPointF &position);
+-    void saveScreenshot(bool copyOnly = false);
++    void saveScreenshot(bool copyOnly = false, bool agent = false);
+     void resizeToWindow();
+     QRectF toolbar() const;
+     QRectF toolbarButton(Action action) const;
+@@ -110,7 +111,7 @@
+     QQuickWindow *m_window;
+     ScreenshotFrozenFrame *m_frozen;
+     CaptureRequest m_capture;
+-    ClipboardPublish m_publishClipboard;
++    ClipboardPublish m_publishClipboard, m_publishAgent;
+     QList<QPointer<QQuickPaintedItem>> m_replicas;
+     void update() {
+         QQuickPaintedItem::update();
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml	2026-12-16 10:03:24.995990647 +0800
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml	2026-12-16 11:01:52.974644469 +0800
+@@ -19,15 +19,19 @@
+     flags: desktopSession ? Qt.FramelessWindowHint : Qt.Window
+ 
+     readonly property var notificationInputRouter: typeof inputRouter !== "undefined" ? inputRouter : null
++    readonly property bool notificationSession: typeof hostNotificationSession !== "undefined"
++        ? hostNotificationSession : root.standaloneSession
+     NotificationCenter {
+         id: notificationCenter
+         parent: root.waylandMode ? waylandPanel.contentItem : root.contentItem
+         service: notificationService
+         inputRouter: root.notificationInputRouter
+-        sessionEnabled: root.standaloneSession
++        sessionEnabled: root.notificationSession
+         width: Math.min(350, parent.width - 24)
+-        x: parent.width - width - 12
+-        y: 36
++        // Keep both the task list and the notification actions reachable.
++        readonly property bool besideAgent: agentPopup.visible && agentPopup.x >= width + 20
++        x: besideAgent ? agentPopup.x - width - 8 : parent.width - width - 12
++        y: agentPopup.visible && !besideAgent ? agentPopup.y + agentPopup.height + 8 : 36
+         z: 1000
+         onInputBoundsChanged: root.scheduleAnimatedPanelUpdate()
+     }
+@@ -221,6 +225,7 @@
+         && typeof root.shellController.stateFor === "function"
+     readonly property var activeRightPopupItem: activeRightPopup === "wifi" ? wifiStatusPopup
+         : activeRightPopup === "input" ? inputSourcePopup
++        : activeRightPopup === "agent" ? agentPopup
+         : activeRightPopup === "battery" ? batteryStatusPopup
+         : activeRightPopup === "tray" ? statusNotifierMenu : null
+ 
+@@ -1349,6 +1354,67 @@
+         onCloseRequested: root.closeRightPopup()
+         onSettingsRequested: root.openSettingsRoute(wifiStatusPopup.hostNetwork ? "网络" : "Wi‑Fi")
+     }
++    StatusPopupFrame {
++        id: agentPopup
++        accessibleName: "PlaAgent 任务与额度"
++        parent: root.waylandMode ? waylandPanel.contentItem : root.contentItem
++        visible: root.activeRightPopup==="agent"
++        onHeightChanged: if (visible && root.waylandMode) root.scheduleAnimatedPanelUpdate()
++        Connections {
++            target: typeof plaAgentStatus !== "undefined" ? plaAgentStatus : null
++            function onChanged() {
++                if (agentPopup.visible && !plaAgentStatus.showStatus) root.closeRightPopup()
++            }
++        }
++        width: Math.min(338,parent.width-16); height: 88+taskRows.height+quotaRows.height; z:120
++        onCloseRequested: root.closeRightPopup()
++        Column {
++            anchors.fill:parent
++            Text {
++                height:32; text:"PlaAgent    ·    "+(taskRows.count ? taskRows.count+" 项任务" : "暂无任务")
++                font.bold:true; color:ThemeTokens.textStrong; font.pixelSize:15; verticalAlignment:Text.AlignVCenter
++            }
++            ListView {
++                id:taskRows
++                width:parent.width; height:Math.min(6,count)*36; clip:true
++                model:agentPopup.visible ? plaAgentStatus.tasks : []
++                delegate: Rectangle {
++                    required property var modelData
++                    width:taskRows.width; height:36; radius:7; activeFocusOnTab:true
++                    color: taskMouse.containsMouse || activeFocus ? ThemeTokens.divider : "transparent"
++                    function activate() { plaAgentStatus.reveal(modelData.source,modelData.key);root.closeRightPopup() }
++                    Keys.onReturnPressed:activate()
++                    Accessible.role:Accessible.Button; Accessible.name:taskName.text
++                    Accessible.onPressAction:activate()
++                    Text {
++                        id:taskName;anchors.fill:parent;anchors.leftMargin:6;verticalAlignment:Text.AlignVCenter
++                        textFormat:Text.PlainText;elide:Text.ElideRight
++                        text:(modelData.waiting ? "!  待批准    " : "◌  运行中    ")+modelData.title
++                        color:modelData.waiting ? ThemeTokens.accent : ThemeTokens.textStrong
++                    }
++                    MouseArea {id:taskMouse;anchors.fill:parent;hoverEnabled:true;onClicked:parent.activate()}
++                }
++            }
++            Text {
++                color: ThemeTokens.mutedText; height:32; verticalAlignment:Text.AlignVCenter
++                text: quotaItems.count ? "Codex 剩余额度" : "暂无额度数据"
++            }
++            Column {
++                id:quotaRows; width:parent.width
++                Repeater {
++                    id:quotaItems
++                    model:agentPopup.visible ? plaAgentStatus.quota : []
++                    delegate: Text {
++                        required property var modelData
++                        width:quotaRows.width;height:26;elide:Text.ElideRight;textFormat:Text.PlainText
++                        color:ThemeTokens.textStrong
++                        text:modelData.label+"    "+modelData.remaining+"%"+
++                            (modelData.reset ? "      "+Qt.formatDateTime(new Date(modelData.reset*1000),"MM-dd HH:mm")+" 重置" : "")
++                    }
++                }
++            }
++        }
++    }
+     BatteryStatusPopup {
+         id: batteryStatusPopup
+         parent: root.waylandMode ? waylandPanel.contentItem : root.contentItem
+@@ -1365,7 +1431,7 @@
+     }
+     ControlCenterWindow {
+         id: controlCenter
+-        notificationController: root.standaloneSession ? linuxServices : null
++        notificationController: root.notificationSession ? linuxServices : null
+         bluetoothController: root.bluetoothController
+         inputRouter: root.notificationInputRouter
+         fixtureModules: root.controlCenterModules
+@@ -1377,7 +1443,7 @@
+     }
+     ControlCenterScene {
+         id: controlCenterOverlay
+-        notificationController: root.standaloneSession ? linuxServices : null
++        notificationController: root.notificationSession ? linuxServices : null
+         bluetoothController: root.bluetoothController
+         inputRouter: root.notificationInputRouter
+         bottomInset: Math.max(0, y - desktopSurface.primaryY + height - desktopSurface.primaryHeight + root.controlCenterBottomReserve)
+--- a/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml	2026-12-16 10:03:24.644609995 +0800
++++ b/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml	2026-12-16 10:09:12.626753685 +0800
+@@ -139,6 +139,9 @@
+             item("newText", "新建文本文件", open && !!model && model.canCreateFolder),
+             unsupported("用所选项目新建文件夹"), unsupported("新建智能文件夹"), item("newTab", "新建标签页", open, "Ctrl+T"),
+             divider(), item("open", "打开", selected), item("openWith", "打开方式", selected),
++            ...(typeof plaAgentStatus!=="undefined" && plaAgentStatus.installed && selected && model.selectionCount===1
++                && model.informationForPath(model.selectedPath).directory && !model.canRestore(model.selectedPath)
++                ? [item("openAgent","使用 PlaAgent 打开",model.informationForPath(model.selectedPath).readable)] : []),
+             divider(), item("close", "关闭窗口", open),
+             item("info", "显示简介", open && !!model), item("rename", "重新命名", selected && model.selectionCount===1),
+             item("quickLook", "快速查看", selected && (model.informationForPath(model.selectedPath).text || model.informationForPath(model.selectedPath).image)), divider(), item("trash", "移到废纸篓", selected && !model.canRestore(model.selectedPath)),
+@@ -218,6 +221,7 @@
+         case "newWindow": owner.newWindowRequested(model ? model.currentPath : ""); break
+         case "newTab": owner.newTab(""); break
+         case "newFolder": model.createFolder(); break
++        case "openAgent": if (model && model.selectionCount===1 && !model.canRestore(model.selectedPath)) plaAgentStatus.openProject(model.selectedPath); break
+         case "open": model.openSelection(); break
+         case "rename": owner.renameSelected(); break
+         case "trash": model.trashSelection(); break
+--- a/linux-desktop/qml/MacosDesktop/Dock.qml	2026-12-16 10:03:24.997490325 +0800
++++ b/linux-desktop/qml/MacosDesktop/Dock.qml	2026-12-16 10:09:12.629024220 +0800
+@@ -716,6 +716,10 @@
+         var desktopId = String(app.desktopId || "")
+         var windows = nativeWindowsFor(desktopId)
+         var entries = []
++        if ((desktopId==="plaagent.desktop" || desktopId==="plaagent") && typeof plaAgentStatus!=="undefined")
++            for (const task of plaAgentStatus.tasks)
++                entries.push({id:"agent-task",label:(task.waiting ? "待批准 · " : "运行中 · ")+task.title,
++                    source:task.source,taskKey:task.key})
+         var selectedToken = String((dock.foregroundState.nativeWindow || {}).token || "")
+         var current = windows.length ? windows[0] : null
+         var canCloseAll = windows.length > 0
+@@ -813,6 +817,7 @@
+             break
+         case "quit-builtin": builtinCloseRequested(entry.title); break
+         case "text-editor-window": textEditorWindowRequested(entry.path || ""); break
++        case "agent-task": plaAgentStatus.reveal(entry.source,entry.taskKey); break
+         case "show": activateApplication({desktopId: entry.desktopId}); break
+         case "login-item":
+             if (!consumeLoginMenuIntent(entry) || !dock.visible || dock.externalMenuOpen || !loginItemsOwner || entry.loginOwner !== loginItemsOwner
+--- a/linux-desktop/qml/MacosDesktop/DockTile.qml	2026-12-16 10:03:24.981679731 +0800
++++ b/linux-desktop/qml/MacosDesktop/DockTile.qml	2026-12-16 10:09:12.627225335 +0800
+@@ -139,6 +139,23 @@
+     Item {
+         id: visualRect
+         objectName: "dockTileVisual"
++        Rectangle {
++            visible: (tile.desktopId==="plaagent.desktop" || tile.desktopId==="plaagent") &&
++                     typeof plaAgentStatus!=="undefined" && plaAgentStatus.badge
++            z: 20
++            anchors.top: parent.top; anchors.right: parent.right
++            height: Math.max(16, Math.min(24, tile.artworkSpan*0.34))
++            width: Math.max(height, agentCount.implicitWidth+9)
++            radius: height/2
++            color: visible && plaAgentStatus.waiting ? "#b94707" : "#d42c42"
++            border.color: "#ddffffff"
++            Text {
++                id: agentCount
++                anchors.centerIn: parent; color: "white"; font.bold: true; font.pixelSize: Math.round(parent.height*.64)
++                text: !parent.visible ? "" : (plaAgentStatus.tasks.length>99 ? "99+" : plaAgentStatus.tasks.length)
++                      + (plaAgentStatus.waiting ? " !" : "")
++            }
++        }
+         visible: !tile.isDivider
+         transformOrigin: !tile.verticalDock ? Item.Bottom
+             : (tile.dockOwner.dockPosition === "RIGHT" ? Item.Right : Item.Left)
+--- a/linux-desktop/qml/MacosDesktop/FinderContent.qml	2026-12-16 10:03:24.981865065 +0800
++++ b/linux-desktop/qml/MacosDesktop/FinderContent.qml	2026-12-16 10:09:12.624766411 +0800
+@@ -333,6 +333,13 @@
+                     {id: "open-terminal-tab", label: "在此文件夹打开终端标签页", enabled: info.readable,
+                         record: {directory: targetPath}}]).concat(finderMenu.actions.slice(2))
+             }
++            if (typeof plaAgentStatus !== "undefined" && plaAgentStatus.installed && info.directory && info.readable &&
++                (!contextTargetItem || content.selectionCount===1) && !content.modelObject.canRestore(targetPath)) {
++                const position=contextTargetItem ? 1 : 2
++                finderMenu.actions=finderMenu.actions.slice(0,position).concat([
++                    {id:"plaagent",label:"使用 PlaAgent 打开",record:{directory:contextTargetItem ? targetPath : currentPath}}
++                ],finderMenu.actions.slice(position))
++            }
+             if (contextTargetItem !== "" && content.modelObject.canRestore(targetPath)) {
+                 finderMenu.actions = [{id: "restore", label: "放回原处", enabled: !content.modelObject.operationBusy,
+                     record: {path: targetPath}}].concat(finderMenu.actions)
+@@ -1148,6 +1155,11 @@
+             infoDialog.openFor(content.contextTargetItem ? target : content.modelObject.currentPath)
+             return
+         }
++        if (action === "plaagent") {
++            if (!record || record.directory !== (content.contextTargetItem ? content.modelObject.selectedPath : content.modelObject.currentPath)) return
++            content.terminalOpenError = plaAgentStatus.openProject(record.directory) ? "" : "无法使用 PlaAgent 打开该目录"
++            return
++        }
+         if (action === "open-terminal" || action === "open-terminal-tab") {
+             content.terminalOpenError = ""
+             if (!record || typeof record.directory !== "string" || record.directory === "") return
+--- a/linux-desktop/qml/MacosDesktop/TopBar.qml	2026-12-16 10:03:24.984293470 +0800
++++ b/linux-desktop/qml/MacosDesktop/TopBar.qml	2026-12-16 12:13:49.604503230 +0800
+@@ -583,6 +583,7 @@
+                 var trayPoint = statusNotifierTray.mapToItem(bar, trayRect.x, trayRect.y)
+                 rects.push(Qt.rect(trayPoint.x, trayPoint.y, trayRect.width, trayRect.height))
+             }
++            append(agentTrigger)
+             append(inputSourceTrigger)
+             append(wifiStatusTrigger)
+             append(batteryStatusTrigger)
+@@ -1247,6 +1248,41 @@
+             onInputRectsChanged: bar.scheduleInputRegionLayout()
+             onContextRequested: function(row, anchor) { bar.trayMenuRequested(row, anchor) }
+         }
++        StatusTrigger {
++            id: agentTrigger
++            objectName: "plaAgentStatusTrigger"
++            readonly property int taskCount: visible ? plaAgentStatus.tasks.length : 0
++            readonly property bool waiting: visible && plaAgentStatus.waiting
++            width: Math.max(28, agentContent.implicitWidth + 10)
++            visible: typeof plaAgentStatus !== "undefined" && plaAgentStatus.showStatus
++            accessibleName: "PlaAgent 任务和额度，" + taskCount + " 项任务" + (waiting ? "，有待审批请求" : "")
++            active: bar.activeRightPopup === "agent"
++            onTriggered: bar.rightPopupRequested("agent", agentTrigger)
++            Row {
++                id: agentContent
++                anchors.centerIn: parent
++                spacing: 4
++                Image {
++                    id: agentIcon
++                    objectName: "plaAgentStatusIcon"
++                    width: 20; height: 20
++                    anchors.verticalCenter: parent.verticalCenter
++                    source: agentTrigger.visible ? "file:///usr/share/icons/hicolor/scalable/apps/plaagent.svg" : ""
++                    sourceSize: Qt.size(80, 80)
++                    fillMode: Image.PreserveAspectFit
++                    smooth: true; mipmap: true
++                    visible: status !== Image.Error
++                }
++                Text {
++                    anchors.verticalCenter: parent.verticalCenter
++                    font.pixelSize: 13; font.bold: true; color: "#f6f8fd"
++                    text: (agentIcon.status === Image.Error ? "PlaAgent " : "")
++                        + (agentTrigger.taskCount ? agentTrigger.taskCount : "")
++                        + (agentTrigger.waiting ? " !" : "")
++                    visible: text.length > 0
++                }
++            }
++        }
+         InputSourceTrigger {
+             id: inputSourceTrigger
+             controller: typeof plaosInput !== "undefined" ? plaosInput : null
+--- a/linux-desktop/src/main.cpp	2026-12-16 10:03:24.938652557 +0800
++++ b/linux-desktop/src/main.cpp	2026-12-16 10:57:37.287372631 +0800
+@@ -19,6 +19,7 @@
+ #include "widgets/widget_model.h"
+ #include "widgets/system_widget_sampler.h"
+ #include "applications/application_model.h"
++#include "plaagent_status.h"
+ #include "applications/dock_icon_provider.h"
+ #include "applications/window_model.h"
+ #ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
+@@ -287,7 +288,15 @@
+         wallpaperFile(QStringLiteral("wallpaper/macos-forest-hires.png")));
+     DisplaySettings displaySettings(standaloneShell && qgetenv("PLANUX_DESKTOP") == "plaos");
+     desktopSettings.setStandaloneSession(standaloneShell);
+-    if (standaloneShell) linuxServices.bindNotificationSettings(&desktopSettings, &notificationService);
++    // plaos-wsl creates a private session bus. Only bind desktop notifications
++    // there, without enabling the native seat's lock, logout or power actions.
++    const bool notificationSession = standaloneShell || (qtCompositorSession
++        && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")
++        && QGuiApplication::platformName().startsWith(QStringLiteral("wayland")));
++    if (notificationSession) {
++        linuxServices.bindNotificationSettings(&desktopSettings, &notificationService);
++        desktopSettings.refreshNotificationSettings();
++    }
+     WidgetModel widgetModel;
+     SystemWidgetSampler systemWidgetSampler;
+     StatusNotifierModel statusNotifierModel;
+@@ -447,7 +456,10 @@
+             timer->start(3000);
+         }
+     }
++    engine.rootContext()->setContextProperty(QStringLiteral("hostNotificationSession"), notificationSession);
+     engine.rootContext()->setContextProperty(QStringLiteral("notificationService"), &notificationService);
++    auto *agentStatus = new PlaAgentStatus(&engine);
++    engine.rootContext()->setContextProperty(QStringLiteral("plaAgentStatus"),agentStatus);
+     engine.rootContext()->setContextProperty(QStringLiteral("applicationModel"), &applicationModel);
+     engine.rootContext()->setContextProperty(QStringLiteral("windowModel"), &windowModel);
+     engine.rootContext()->setContextProperty(QStringLiteral("waylandShellEnabled"), waylandSession || qtCompositorSession);
+--- a/linux-desktop/src/plaagent_status.h	1970-01-01 08:00:00.000000000 +0800
++++ b/linux-desktop/src/plaagent_status.h	2026-12-16 10:08:32.506301156 +0800
+@@ -0,0 +1,113 @@
++#pragma once
++#include <QtDBus>
++#include <QFileInfo>
++#include <QProcess>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QTimer>
++
++// Presentation state only. Do not synthesize windows or modify ApplicationModel.
++class PlaAgentStatus : public QObject {
++    Q_OBJECT
++    Q_PROPERTY(QVariantList tasks READ tasks NOTIFY changed)
++    Q_PROPERTY(QVariantList quota READ quota NOTIFY changed)
++    Q_PROPERTY(bool waiting READ waiting NOTIFY changed)
++    Q_PROPERTY(bool badge READ badge NOTIFY changed)
++    Q_PROPERTY(bool showStatus READ showStatus NOTIFY changed)
++    Q_PROPERTY(bool installed READ installed CONSTANT)
++    const QString desktop="org.plaos.PlaAgent.Desktop",web="org.plaos.PlaAgent.Web";
++    const QString path="/org/plaos/PlaAgent",api="org.plaos.PlaAgent1";
++    QDBusConnection bus=QDBusConnection::sessionBus();
++    QDBusServiceWatcher watcher;
++    QHash<QString,QVariantMap> snapshots;
++    QHash<QString,int> generations;
++    QTimer refresh;
++    QVariantList rows,windows;
++    bool pending=false;
++    QVariantMap preferences() const {
++        return snapshots.value(snapshots.contains(desktop)?desktop:web).value("settings").toMap();
++    }
++    void merge() {
++        rows.clear(); windows.clear(); pending=false;
++        for(const auto &name:{desktop,web}) {
++            const auto snap=snapshots.value(name);
++            if(name==desktop || !snapshots.contains(desktop)) {
++                for(const auto &raw:snap.value("quota").toList()) {
++                    const auto entry=raw.toMap();
++                    const auto reset=entry.value("reset").toLongLong();
++                    if(reset && reset<=QDateTime::currentSecsSinceEpoch()) continue;
++                    windows<<entry;
++                }
++            }
++            for(auto task:snap.value("tasks").toList()) {
++                auto entry=task.toMap();
++                entry["source"]=name;
++                if(entry.value("waiting").toBool()) { pending=true; rows.prepend(entry); }
++                else rows.append(entry);
++            }
++        }
++        emit changed();
++    }
++    void read(const QString &name) {
++        const auto gen=++generations[name];
++        auto msg=QDBusMessage::createMethodCall(name,path,api,"Snapshot");
++        msg.setAutoStartService(false);
++        auto *call=new QDBusPendingCallWatcher(bus.asyncCall(msg,2500),this);
++        connect(call,&QDBusPendingCallWatcher::finished,this,[this,call,name,gen]{
++            QDBusPendingReply<QString> reply=*call;
++            call->deleteLater();
++            if(generations.value(name)!=gen) return;
++            if(reply.isError()) snapshots.remove(name);
++            else snapshots[name]=QJsonDocument::fromJson(reply.value().toUtf8()).object().toVariantMap();
++            merge();
++        });
++    }
++private slots:
++    void fetch() {read(desktop);read(web);}
++public:
++    explicit PlaAgentStatus(QObject *parent=nullptr):QObject(parent) {
++        watcher.setConnection(bus);
++        watcher.setWatchMode(QDBusServiceWatcher::WatchForOwnerChange);
++        for(const auto &name:{desktop,web}) {
++            watcher.addWatchedService(name);
++            bus.connect(name,path,api,"Changed",this,SLOT(fetch()));
++        }
++        connect(&watcher,&QDBusServiceWatcher::serviceOwnerChanged,this,[this](QString name,QString,QString owner){
++            ++generations[name];
++            snapshots.remove(name);merge();
++            if(!owner.isEmpty()) read(name);
++        });
++        connect(&refresh,&QTimer::timeout,this,&PlaAgentStatus::fetch);
++        refresh.start(60000);
++        fetch();
++    }
++    QVariantList tasks()const{return rows;}
++    QVariantList quota()const{return windows;}
++    bool waiting()const{return pending;}
++    bool badge()const{return !rows.isEmpty() && preferences().value("badge",true).toBool();}
++    bool showStatus()const{return preferences().value("status",true).toBool() &&
++        (!rows.isEmpty() || preferences().value("always").toBool());}
++    bool installed()const{return QFileInfo("/usr/bin/plaagent").isExecutable();}
++    Q_INVOKABLE bool openProject(const QString &path) {
++        QFileInfo dir(path);
++        if(!installed() || !dir.isAbsolute() || !dir.isDir() || !dir.isReadable()) return false;
++        QProcess p;
++        auto env=QProcessEnvironment::systemEnvironment();
++        for(const auto &key:env.keys()) if(key.startsWith("MACOS_DESKTOP_COMPOSITOR_")) env.remove(key);
++        p.setProcessEnvironment(env);
++        p.setProgram("/usr/bin/plaagent");
++        p.setArguments({"--open-project",dir.canonicalFilePath()});
++        return p.startDetached();
++    }
++    Q_INVOKABLE void reveal(QString name,QString key) {
++        if(name!=desktop && name!=web) return;
++        for(auto value:rows) {
++            const auto row=value.toMap();
++            if(row["source"]!=name || row["key"]!=key) continue;
++            auto msg=QDBusMessage::createMethodCall(name,path,api,"Reveal");
++            msg<<key;bus.call(msg,QDBus::NoBlock);return;
++        }
++    }
++signals:
++    void changed();
++};

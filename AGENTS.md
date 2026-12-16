@@ -6,6 +6,41 @@ Use the shared Plaos controls and menu model when the application can use them.
 For other toolkits, prefer the session theme or a supported window and menu
 protocol. Adapt self-drawn controls at the integration boundary when necessary.
 
+## Plaos 统一窗口管理
+
+新建、移植或修改应用窗口时，先确定由合成器、工具包还是应用绘制外框。每个窗口只保留一套装饰。具体尺寸、交互和接入示例见[桌面规范](docs/desktop-conventions.md)。
+
+- **实现入口**　系统级窗口行为在 Plaos 合成器统一实现。Planux 的适配沿用 [桌面包补丁链](distro/package/planux-desktop-preview/planux-desktop-preview.mk)，参考 [0107-unified-windows.patch](distro/package/planux-desktop-preview/0107-unified-windows.patch)。不要只改构建缓存，也不要为单个应用复制吸附、缩放或全屏逻辑。
+- **外框与焦点**　共用 [metrics.json](distro/window-style/metrics.json) 生成的样式参数。浮窗使用统一圆角、边框和焦点阴影，失焦不改变几何。最大化和全屏时去掉外部留白、阴影及圆角。只裁剪主窗口内容，不截断菜单和弹出层。仅自绘标题栏、没有外框和阴影留白的 Wayland 主窗口可通过 `PLANUX_CLIENT_TITLE_APPS` 接入；不要对完整自绘外框重复装饰。
+- **窗口控件**　优先复用 `SystemTitleBar` 和 `WindowControls`，其他工具包通过主题或适配层对齐尺寸、位置及命中区。普通应用左上角红、黄、绿依次关闭、最小化、切换全屏，Alt 点击绿键或双击标题栏切换最大化。保留键盘操作、无障碍名称和可拖动空白区。
+- **拖动与缩放**　应用发起系统移动或缩放请求，由合成器处理四边、四角和拖动阈值。仅在有效窗口移动中预览吸附，左右半屏、四角四分屏、顶部中段最大化。预览与松开落点按指针所在显示器的工作区计算，避开菜单栏和 Dock，遵守窗口尺寸限制。点击、内容拖拽、边缘缩放和取消操作不得触发吸附。
+- **全屏与还原**　区分最大化和独立全屏桌面。顶部最大化应可还原到拖动前的几何；退出全屏应恢复原桌面和窗口状态。过渡遵循减少动态效果设置，不由应用模拟桌面切换。
+- **验收**　修改公共窗口行为后运行 `bash distro/tests/window-style.sh` 和 `bash distro/tests/plaos-minimize.sh`。涉及合成器补丁时核对补丁顺序并编译合成器。实机检查系统标题栏和自绘标题栏、焦点切换、八向缩放、跨屏吸附与取消、最大化还原、全屏返回和弹出菜单。明确区分编译通过、自动化测试、已部署和实机验收。
+
+## Plaos 统一动效
+
+- **唯一参数来源**　桌面动效的时长、缓动曲线和弹簧参数改在 [motion.json](distro/window-style/motion.json)，通过 [生成器](distro/window-style/generate.py) 提供给 QML 的 `WindowStyle`、C++ 的 `PlanuxFrame` 和样式适配层。新增同类组件复用已有语义参数，不在各自实现中重复填写毫秒数。不要把功能超时、采样周期和输入防抖当作动画时长。
+- **中断与反向**　目标改变时从当前显示进度继续，避免先跳到端点再重播。往返共用同一进度，弹簧保留速度，清除旧的完成回调。不要用独立固定延时猜测动画何时完成。关闭必须尊重保存确认、客户端拒绝关闭和表面生命周期。
+- **减少动态效果**　遵循会话和 Qt 的减少动态效果偏好。关闭动画仍须提交最终几何、焦点、输入和可见状态，不允许停在透明、不可交互或半收起状态。检查连续点击、快速反向、播放中更改偏好；运行窗口规范中的两项测试，实机结果单独说明。
+
+## Plaos 应用生命周期
+
+- **统一入口**　桌面应用的启动、窗口映射、响应、退出与恢复统一接入 [ApplicationModel](distro/package/planux-desktop-preview/0109-application-lifecycle.patch)。Dock 和启动器使用同一份状态，不按标题、计时器或单一 PID 自行判断。详见[生命周期约定](docs/application-lifecycle.md)。
+- **身份与证据**　主进程、渲染器、图形进程与后台服务分开跟踪，复核 PID、启动时刻及父子关系。未显示窗口、窗口隐藏、未响应和崩溃是不同事件。无退出证据不得报崩溃，未知身份不得用于结束进程或自动重启。
+- **恢复与验收**　恢复操作绑定应用和启动请求，等待旧实例正常退出；兼容模式只改变本次启动的子进程环境。不记录完整命令行。修改后运行 `bash distro/tests/plaos-lifecycle.sh --with-model`，说明哪些行为仍需桌面实测。
+
+## Planux 应用菜单规范
+
+所有带命令菜单的应用以访达为基准，包括内置应用、独立窗口和随系统分发的第三方应用。新建应用、移植应用或修改菜单时，先检查前台窗口与系统顶栏的接入方式。
+
+- **位置与层级**　应用主菜单统一显示在屏幕最上沿的 Plaos 系统菜单栏。系统菜单右侧先显示当前应用名称，再横向排列命令分组。访达的顺序为「访达、文件、编辑、显示、前往、窗口、帮助」。其他应用沿用通用分组的相对顺序，按需增减专属命令。下拉菜单从对应标题下方展开。不要在窗口标题栏、红黄绿按钮旁、工具栏或内容区再绘制一排主菜单，也不要用汉堡按钮代替系统顶栏。
+- **窗口内控件**　保留窗口控制、标签页、侧栏、搜索框、常用操作按钮、视图选择器及右键上下文菜单。工具栏可提供常用命令的快捷入口，与顶栏共用动作及状态。没有命令菜单的应用无需凑齐分组。
+- **实现入口**　参考 [TopBar.qml](3rdparty/plaos/linux-desktop/qml/MacosDesktop/TopBar.qml)、[BuiltinMenuCommands.qml](3rdparty/plaos/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml) 和 [BuiltinAppMenu.qml](3rdparty/plaos/linux-desktop/qml/MacosDesktop/BuiltinAppMenu.qml)。内置应用复用 Shell 的菜单模型、弹层和键盘交互。独立进程按窗口导出菜单，优先接入 Wayland AppMenu 或会话支持的原生菜单协议。应用提供命令和状态，由 Shell 负责布局、样式、缩放、多屏和全屏显隐。禁止应用另建置顶窗口模拟系统菜单栏。
+- **焦点与命令**　顶栏跟随前台窗口，包括同一应用的不同窗口。切换、最小化、关闭窗口或回到桌面时，收起失效菜单并更新归属。激活桌面时恢复访达菜单。参考 [FinderMenuContext.qml](3rdparty/plaos/linux-desktop/qml/MacosDesktop/FinderMenuContext.qml)，按当前选择、编辑焦点和操作状态更新可用性、勾选项、快捷键及子菜单。执行前复核目标，忽略已失效的异步结果。每次操作只触发一次，不能误操作后台窗口。
+- **兼容与回退**　只有系统顶栏能完整显示并正确执行原有命令后，才隐藏窗口内的重复主菜单。未接入、协议失效或运行在无全局菜单的环境时，保留或恢复可用的本地菜单。发现重复菜单时应修复导出或接入逻辑，不能仅隐藏控件。
+- **Qt Quick 接入**　独立窗口链接 `Planux::AppMenu`，每个窗口加载后调用一次 [Planux::attachAppMenu](distro/qt-common/PlanuxAppMenu.h)。用可通知变更的 `systemMenus` 导出分组和命令，保持位置稳定。仅在该窗口的 `systemMenuReady` 为真时收起本地命令菜单，状态失效时恢复。
+- **验收**　在 Plaos 桌面上对照访达实测。切换访达、目标应用及其多个窗口，核对菜单位置、应用名、命令归属和状态。验证鼠标切换菜单、方向键、回车、Esc、快捷键、全屏显隐及导出失败时的回退。检查顶栏无重复、命令无丢失、操作只影响目标窗口。未实测的会话或平台需明确说明。
+
 ## System images
 
 Only build, rebuild, package, or modify a Planux system image when the user

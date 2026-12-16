@@ -18,6 +18,7 @@
 #include "finder/text_editor_preferences.h"
 #include "terminal/terminal_surface.h"
 #include "screenshot_selection_overlay.h"
+#include "screenshot_file_writer.h"
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -391,6 +392,42 @@ private slots:
         QVERIFY(pane.pastePaths({QUrl::fromLocalFile("/tmp/a'b")}));
         pane.closeSession();
     }
+    void finderScreenshots() {
+        if (!qEnvironmentVariableIsSet("PLANUX_ISOLATED_CHOOSER_TEST")) QSKIP("Needs isolated HOME");
+        FinderModel finder;
+        const auto folder = home + "/我的 图片/Screenshots";
+        QCOMPARE(finder.screenshotsPath(), folder);
+        const int originalColumn = finder.sortColumn();
+        const bool originalDescending = finder.sortDescending();
+        QVERIFY(!QFileInfo::exists(folder));
+        QVERIFY(finder.setPath(folder));
+        QTRY_VERIFY(!finder.loading());
+        QVERIFY(QFileInfo(folder).isDir());
+        QCOMPARE(finder.rowCount(), 0);
+        QImage frame(32, 32, QImage::Format_RGB32);
+        frame.fill(Qt::green);
+        const auto first = ScreenshotFileWriter::save(frame);
+        QVERIFY(first.ok);
+        QCOMPARE(QFileInfo(first.path).absolutePath(), folder);
+        QFile old(first.path);
+        QVERIFY(old.open(QIODevice::ReadWrite));
+        QVERIFY(old.setFileTime(QDateTime::currentDateTime().addDays(-1), QFileDevice::FileModificationTime));
+        old.close();
+        QTRY_COMPARE(finder.rowCount(), 1);
+        const auto second = ScreenshotFileWriter::save(frame);
+        QVERIFY(second.ok);
+        QTRY_COMPARE(finder.rowCount(), 2);
+        QCOMPARE(finder.pathAt(0), second.path);
+        QCOMPARE(finder.pathAt(1), first.path);
+        finder.sortByColumn(1);
+        QTRY_COMPARE(finder.pathAt(0), first.path);
+        QVERIFY(finder.setPath(home));
+        QCOMPARE(finder.sortColumn(), originalColumn);
+        QCOMPARE(finder.sortDescending(), originalDescending);
+        FinderModel reopened;
+        QVERIFY(reopened.setPath(folder));
+        QTRY_COMPARE(reopened.pathAt(0), second.path);
+    }
     void capture() {
         QQuickWindow window;
         window.resize(800, 500);
@@ -414,12 +451,13 @@ private slots:
             QTest::mouseRelease(&window, Qt::LeftButton, {}, to);
         };
         drag({100, 60}, {700, 360});
-        // Mask and arrow buttons in the selection toolbar.
-        QTest::mouseClick(&window, Qt::LeftButton, {}, {378, 396});
+        using Action = ScreenshotSelectionOverlay::Action;
+        const auto button = [&](Action action) { return overlay.toolbarButton(action).center().toPoint(); };
+        QTest::mouseClick(&window, Qt::LeftButton, {}, button(Action::Mask));
         drag({180, 120}, {280, 200});
         QTest::keyClick(&window, Qt::Key_Z, Qt::ControlModifier);
         QTest::keyClick(&window, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
-        QTest::mouseClick(&window, Qt::LeftButton, {}, {337, 396});
+        QTest::mouseClick(&window, Qt::LeftButton, {}, button(Action::Arrow));
         drag({310, 200}, {450, 200});
         QTest::keyClick(&window, Qt::Key_C, Qt::ControlModifier);
         QTRY_VERIFY(!overlay.isActive());
@@ -430,6 +468,7 @@ private slots:
         QVERIFY(overlay.start());
         QTest::keyClick(&window, Qt::Key_Return);
         QTRY_VERIFY(!overlay.isActive());
+        QTRY_COMPARE(overlay.pendingWrites(), 0);
         QCOMPARE(copied.size(), QSize(800,500));
         QDirIterator png(folder, {"*.png"}, QDir::Files, QDirIterator::Subdirectories);
         QVERIFY(png.hasNext());

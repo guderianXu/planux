@@ -22,9 +22,54 @@ Sway 会话尚缺少 Plaos 的外部 Wayland 菜单连接。应用未导出菜�
 
 窗口参数统一维护在 [metrics.json](../distro/window-style/metrics.json)。打包时由同目录的 `generate.py` 生成 QML 单例、C++ 常量、GTK 3 浅色和深色样式以及自绘标题栏的 CSS 变量。新增应用优先使用共享组件或会话主题。自绘应用按需使用相同参数，保留自己的标签栏和工具栏布局。
 
-尺寸按逻辑像素计算。标准标题栏高 40，容纳多组操作的工具栏高 48，空间不足时允许换行。标题字号 14，字重 500。首个圆点左边缘距窗口 14，圆点直径 13，中心间距 23。浮窗使用 12 的圆角和 1 的细边框。失焦时减轻投影、边框和控件的视觉强度，保持窗口位置与内容尺寸不变。最大化和全屏时取消外部留白、投影与圆角。焦点过渡为 150 毫秒，按钮反馈为 90 毫秒，按各平台的减少动态效果设置处理。
+尺寸按逻辑像素计算。标准标题栏高 40，容纳多组操作的工具栏高 48，空间不足时允许换行。标题字号 14，字重 500。首个圆点左边缘距窗口 14，圆点直径 13，中心间距 23。浮窗使用 12 的圆角和 1 的细边框。失焦时减轻投影、边框和控件的视觉强度，保持窗口位置与内容尺寸不变。最大化和全屏时取消外部留白、投影与圆角。
 
-在 Linux 下运行 `bash distro/tests/window-style.sh` 检查原生窗口控件对齐、焦点切换、减少动态效果和最大化还原。可通过 `QML_RUNNER` 指定 Qt 6 的 `qml` 路径。实机验收时还需对比 GTK、Qt 和自绘窗口在浅色、深色、前后台叠放与最大化状态下的四角和标题栏，检查缩放、拖动与弹出菜单。
+## 统一动效
+
+在 [motion.json](../distro/window-style/motion.json) 维护动效参数，尺寸和颜色仍在 `metrics.json`。修改后通过 `generate.py` 生成 QML、C++、GTK 和 Web 适配值，勿手改生成文件。以下是完整行程的默认时长，单位为毫秒：
+
+| 动效 | 参数 | 时长 |
+| --- | --- | ---: |
+| 按钮反馈 | `pressDuration` | 100 |
+| 顶栏菜单 | `menuDuration` | 160 |
+| 右键菜单 | `contextMenuDuration` | 140 |
+| 窗口出现 | `windowOpenDuration` | 220 |
+| 窗口关闭 | `windowCloseDuration` | 180 |
+| Dock 图标增减 | `dockItemDuration` | 255 |
+| 最小化与恢复 | `minimizeDuration` | 380 |
+| 全屏切换 | `fullscreenDuration` | 450 |
+| 桌面切换 | `spaceDuration` | 350 |
+| 启动器展开 | `launcherDuration` | 280 |
+
+QML 使用 `WindowStyle` 和 `MotionPopup`。中断时从当前值重新定向，按需用 `WindowStyle.remaining` 按剩余距离缩短时长。合成器和备用窗口控制器使用 `PlanuxFrame`。桌面切换使用临界阻尼弹簧，`springResponse` 控制相对于完整时长的收敛速度，反向时保留当前位移与速度。
+
+会话或 Qt 请求减少动态效果时，省略非必要动画，并将窗口及 Dock 置于目标状态。关闭动效用于由 Shell 控制生命周期的窗口；不为播放动画延迟第三方客户端退出或强留已销毁的表面。Sway 等其他窗口管理器自行处理其原生过渡。
+
+运行 `bash distro/tests/window-style.sh` 检查参数、菜单和窗口反向，运行 `bash distro/tests/plaos-minimize.sh` 检查合成器缩放、神奇效果、桌面弹簧和中途关闭动画。实机还需检查高刷新率、跨屏和多窗口下的连续操作。
+
+Plaos 为系统标题栏窗口绘制完整外框，只裁剪主窗口缓冲区，不裁剪弹出菜单。仅自绘标题栏、不自带阴影留白的 Wayland 应用，可在合成器启动前通过 `PLANUX_CLIENT_TITLE_APPS=clash-verge:应用ID` 指定。这个列表按冒号分隔，默认只有 `clash-verge`，设置后替换默认值。应用保留自己的内容和按钮，外框、焦点阴影和缩放由系统处理。已绘制整套外框的应用不要重复接入。
+
+## 拖动、缩放与全屏
+
+普通浮窗的系统缩放热区为四边 5、四角 10×10 逻辑像素。拖动系统标题栏，或由应用发起 Wayland 窗口移动，移动至少 8 个逻辑像素后可吸附。靠近左右边缘预览半屏，靠近四角预览四分屏，顶部中段预览最大化。松开左键应用，拖离热区取消。点击、拖动文档内容和边缘缩放不触发吸附。
+
+落点按指针所在显示器的工作区计算，避开保留给菜单栏和 Dock 的空间。窗口最小或最大尺寸不允许时不显示预览，也不强制改变大小。顶部最大化后还原到本次拖动前的尺寸与位置。绿键全屏进入独立桌面，退出后回到原桌面和窗口状态。
+
+## 独立应用菜单接入
+
+Qt Quick 应用链接 `Planux::AppMenu`，每个窗口加载后调用一次 `Planux::attachAppMenu(window)`。窗口声明 `property bool systemMenuReady: false` 和可通知变更的 `systemMenus`，例如：
+
+```qml
+readonly property var systemMenus: [
+    { label: "文件", items: [
+        { label: "保存", hint: "Ctrl+S", enabled: editor.modified, run: () => editor.save() }
+    ] }
+]
+```
+
+分组和命令保持固定顺序，用 `visible`、`enabled`、`checked` 表达状态。修改状态应触发菜单属性通知。每层最多 1023 项，含根节点总计最多 4096 个节点。仅在 `systemMenuReady` 为真时收起本地命令菜单。布局无效、没有可见命令或 Shell 失去服务名时恢复本地入口。其他工具包可通过 Wayland 的 `org_kde_kwin_appmenu_manager` 给对应的窗口表面关联 `com.canonical.dbusmenu` 服务和对象路径。
+
+在 Linux 下运行 `bash distro/tests/window-style.sh` 检查分屏几何、缩放热区、控件对齐、焦点、减少动态效果和最大化还原。需要 C++17 编译器及 Qt 6 开发环境，可通过 `QML_RUNNER` 指定 Qt 6 的 `qml` 路径。实机验收时还需对比 GTK、Qt 和自绘窗口在浅色、深色、前后台叠放与最大化状态下的四角和标题栏，检查跨屏拖动、全屏返回、弹出菜单及同一应用不同窗口的菜单归属。
 
 ## WSLg 桌面窗口
 

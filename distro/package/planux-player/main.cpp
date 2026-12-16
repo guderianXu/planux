@@ -1,3 +1,4 @@
+#include "PlanuxAppMenu.h"
 #include "PlanuxFileDialogs.h"
 #include "PlanuxFinder.h"
 #include "player.h"
@@ -23,6 +24,7 @@ int main(int argc, char **argv) {
     engine.rootContext()->setContextProperty("planuxFinder", &finder);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty()) return 1;
+    Planux::attachAppMenu(engine.rootObjects().first());
     auto *player = engine.rootObjects().first()->findChild<Player *>();
     if (!player) return 1;
     QList<QUrl> urls;

@@ -43,7 +43,7 @@ isolated check of a staged directory, use
 Both builds need Python 3.11 or newer, Git, and Rust 1.99.1 installed
 through rustup in WSL for Codex CLI. Install the GNU toolchain with
 `rustup toolchain install 1.99.1 --profile minimal --target x86_64-unknown-linux-gnu`.
-Initialize the CLI source with `git submodule update --init -- 3rdparty/codex`.
+Initialize PlaAgent and its pinned CLI source with `git submodule update --init --recursive -- 3rdparty/plaagent`. Both system profiles need access to the PlaAgent repository.
 Cargo downloads locked dependencies on the first build.
 
 From PowerShell, run the host tests and build the command-line kernel and
@@ -68,7 +68,8 @@ Initialize the pinned sources and build the desktop filesystem before
 creating a bootable UEFI disk image.
 
 ```powershell
-git submodule update --init -- 3rdparty/codex 3rdparty/plaagent 3rdparty/placode 3rdparty/firefox 3rdparty/plaos 3rdparty/placv 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
+git submodule update --init --recursive -- 3rdparty/plaagent
+git submodule update --init -- 3rdparty/placode 3rdparty/firefox 3rdparty/plaos 3rdparty/placv 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
 wsl.exe --exec bash /mnt/e/code/planux/distro/build-desktop.sh
 ```
 
@@ -460,7 +461,7 @@ GIO, X11, Wayland and Qt 6.4+ (Quick, Network, Test and Wayland support),
 Qt Quick QML modules and the SVG image plugin. It leaves system images untouched.
 
 Planux builds Codex CLI, its execution server, code mode host and sandbox
-from the local [Codex submodule](../3rdparty/codex) for `x86_64-unknown-linux-gnu`.
+from the local [Codex submodule](../3rdparty/plaagent/3rdparty/codex) for `x86_64-unknown-linux-gnu`.
 Both profiles include local edits and new non-ignored files in the build.
 See the [Codex development guide](docs/codex-development.md) for the directory
 layout, local checks and how to publish a fork. Planux uses
@@ -470,20 +471,21 @@ Linux npm archive. The V8 library and Rust bindings are pinned by SHA-256.
 Open a terminal and run `codex`. Once online, use `codex login --device-auth` to sign in from a browser on
 another device.
 
-### Planux Codex desktop client
+### plaagent desktop client
 
 The desktop and web client live in the private [PlaAgent repository](https://github.com/guderianXu/plaagent).
 Cloning the submodule requires access to that repository. The desktop build exports
 the commit pinned in the Planux index. Push changes to PlaAgent first, then stage
-the updated gitlink with `git add -- 3rdparty/plaagent` in Planux. The CLI remains
-a separate package from `3rdparty/codex`.
+the updated gitlink with `git add -- 3rdparty/plaagent` in Planux. PlaAgent pins Codex under
+`3rdparty/plaagent/3rdparty/codex`. The CLI package takes a separate snapshot
+of that working tree, so local Rust changes can be tested independently.
 
-Launch **Planux Codex** from the application launcher or run `planux-codex`.
+Launch **plaagent** from the application launcher or run `plaagent`.
 For a WSLg session, launch it from PowerShell with
-`wsl.exe -d planux_os -u planux --cd ~ --exec /usr/bin/planux-codex`.
+`wsl.exe -d planux_os -u planux --cd ~ --exec /usr/bin/plaagent`.
 The desktop entry and command both launch through `planux-qt-run`. On Wayland,
 automatic selection tries Vulkan, then OpenGL/EGL, then software rendering.
-Run `PLANUX_QT_TRACE=1 planux-codex` to inspect the selected backend and GPU.
+Run `PLANUX_QT_TRACE=1 plaagent` to inspect the selected backend and GPU.
 The standalone `--web` service skips display and graphics probes.
 
 This is a Planux Qt Quick client for the local `codex app-server`. It shares
@@ -517,7 +519,7 @@ limit also applies after conversion. The browser keeps drafts in memory
 and uploads photos only on send. Sent images become part of Codex history.
 
 **桌面控制** starts enabled when the local `plaos` MCP server and Wayland
-are available. Planux Codex and `codex-computer` automatically approve
+are available. plaagent and `codex-computer` automatically approve
 the Plaos tools for temporary Firefox and Notes workspaces. Command and
 file approvals are unchanged. Select **关闭控制** to turn it off in the
 desktop client. The client remembers this choice until you select **启用控制**.
@@ -558,11 +560,11 @@ browser sign-in screen. Closing the native window leaves the service running.
 Reopen settings to stop it and invalidate the code. Web access is off by default
 and does not restart automatically when the host shuts down.
 
-For a terminal-only session, run `planux-codex --web 8765`. It prints the
+For a terminal-only session, run `plaagent --web 8765`. It prints the
 access code on an interactive terminal. For remote access, use an encrypted
 tunnel to the loopback listener, or select **网络 · HTTPS** and provide a
 PEM certificate chain and matching unencrypted private key. The equivalent
-command is `planux-codex --web 8765 /path/fullchain.pem /path/privkey.pem`.
+command is `plaagent --web 8765 /path/fullchain.pem /path/privkey.pem`.
 This mode listens on all IPv4 interfaces. Use a hostname covered by the
 certificate and restrict access to trusted networks. The application does
 not change firewall rules or WSL port forwarding.

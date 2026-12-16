@@ -53,6 +53,10 @@ endef
 define PLANUX_PLACODE_INSTALL_TARGET_CMDS
 	$(INSTALL) -d $(PLANUX_PLACODE_ROOT)
 	cp -a $(@D)/VSCode-linux-x64/. $(PLANUX_PLACODE_ROOT)/
+	$(INSTALL) -m 0644 $(PLANUX_PLACODE_PKGDIR)/plaos-menu.mjs $(PLANUX_PLACODE_ROOT)/resources/app/out/
+	$(SED) '1i import "./plaos-menu.mjs";' $(PLANUX_PLACODE_ROOT)/resources/app/out/main.js
+	$(if $(filter y,$(BR2_PACKAGE_PLANUX_CODEX_DESKTOP)),$(INSTALL) -d $(PLANUX_PLACODE_ROOT)/resources/app/extensions/plaagent && \
+		$(INSTALL) -m 0644 $(PLANUX_PLACODE_PKGDIR)/plaagent/package.json $(PLANUX_PLACODE_PKGDIR)/plaagent/extension.js $(PLANUX_PLACODE_ROOT)/resources/app/extensions/plaagent/)
 	$(INSTALL) -D -m 0755 $(PLANUX_PLACODE_PKGDIR)/placode $(TARGET_DIR)/usr/bin/placode
 	$(INSTALL) -D -m 0644 $(PLANUX_PLACODE_PKGDIR)/placode.desktop $(TARGET_DIR)/usr/share/applications/placode.desktop
 	$(INSTALL) -D -m 0644 $(@D)/source/resources/linux/code.png $(TARGET_DIR)/usr/share/pixmaps/placode.png

@@ -47,7 +47,7 @@ plaagent_checkout="${repo_dir}/${plaagent_submodule}"
 if ! plaagent_ref=$(git -C "${repo_dir}" rev-parse --verify ":${plaagent_submodule}" 2>/dev/null) ||
     [[ ! -e ${plaagent_checkout}/.git ]] ||
     ! git -C "${plaagent_checkout}" cat-file -e "${plaagent_ref}:CMakeLists.txt" 2>/dev/null; then
-  printf 'Initialize the pinned PlaAgent source: git submodule update --init -- %s\n' "${plaagent_submodule}" >&2
+  printf 'Initialize PlaAgent and Codex: git submodule update --init --recursive -- %s\n' "${plaagent_submodule}" >&2
   exit 1
 fi
 placv_submodule=3rdparty/placv

@@ -1,0 +1,1213 @@
+Subject: [PATCH] Track application health, startup failures and explicit recovery
+
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -441,6 +441,7 @@
+         qml/MacosDesktop/MaterialTokens.qml
+         qml/MacosDesktop/MotionTokens.qml
+         qml/MacosDesktop/MotionPopup.qml
++        qml/MacosDesktop/ApplicationHealth.qml
+         qml/MacosDesktop/ThemeTokens.qml
+         qml/MacosDesktop/SettingsLayout.qml
+         qml/MacosDesktop/DockPreviewState.qml
+--- a/linux-desktop/compositor/compositor_registry.cpp
++++ b/linux-desktop/compositor/compositor_registry.cpp
+@@ -16,6 +16,7 @@
+ #include <QScopedValueRollback>
+ #include <QWaylandQuickItem>
+ #include <QWaylandSurface>
++#include <QWaylandClient>
+ #include <QWaylandXdgShell>
+ #include <QWaylandView>
+ #include <QQuickItem>
+@@ -109,6 +110,8 @@
+     m_translationTimer.setInterval(16);
+     connect(&m_translationTimer, &QTimer::timeout, this, &CompositorRegistry::publishTranslations);
+     m_presentationClock.start();
++    m_probeTimer.setInterval(2000);
++    connect(&m_probeTimer, &QTimer::timeout, this, &CompositorRegistry::probeWindowClients);
+     m_spaceTransitionTimer.setTimerType(Qt::PreciseTimer);
+     schedulePresentation();
+     connect(&m_spaceTransitionTimer, &QTimer::timeout,
+@@ -630,11 +633,55 @@
+     }
+ }
+ 
++void CompositorRegistry::probeWindowClients()
++{
++    if (!m_xdgShell || !ordinaryAccessAllowed()) return;
++    QSet<QWaylandClient *> clients;
++    for (auto *window : std::as_const(m_liveWindows)) {
++        if (!window || !window->mapped() || !window->xdgSurface() || !window->surface()
++            || window->closing() || !window->shellRole().isEmpty()) continue;
++        if (auto *client = window->surface()->client()) clients.insert(client);
++    }
++    bool changed = false;
++    for (auto it = m_clientProbes.begin(); it != m_clientProbes.end();) {
++        if (!it->client || !clients.contains(it.key())) {
++            changed |= it->stalled();
++            it = m_clientProbes.erase(it);
++        } else ++it;
++    }
++    for (auto *client : std::as_const(clients)) {
++        auto &probe = m_clientProbes[client];
++        if (probe.client) {
++            if (!probe.stalled()) {
++                ++probe.missed;
++                changed |= probe.stalled();
++            }
++        } else {
++            probe.client = client;
++            probe.serial = m_xdgShell->ping(client);
++        }
++    }
++    if (changed) rebuildSnapshot();
++}
++
+ void CompositorRegistry::attachXdgShell(QWaylandXdgShell *shell)
+ {
+     if (m_xdgShell == shell) return;
++    m_clientProbes.clear();
++    m_probeTimer.stop();
+     m_xdgShell = shell;
+     if (!m_xdgShell) return;
++    connect(shell, &QWaylandXdgShell::pong, this, [this, shell](uint serial) {
++        if (m_xdgShell != shell) return;
++        for (auto it = m_clientProbes.begin(); it != m_clientProbes.end(); ++it) {
++            if (it->serial != serial) continue;
++            const bool changed = it->stalled();
++            m_clientProbes.erase(it);
++            if (changed && ordinaryAccessAllowed()) rebuildSnapshot();
++            break;
++        }
++    });
++    m_probeTimer.start();
+     connect(m_xdgShell, &QWaylandXdgShell::toplevelCreated,
+             this, &CompositorRegistry::handleToplevelCreated);
+ }
+@@ -1057,6 +1104,10 @@
+     for (CompositorWindow *window : std::as_const(m_liveWindows)) {
+         if (!window) continue;
+         QVariantMap snapshot = window->toVariantMap(m_stateRevision);
++        if (window->xdgSurface() && window->surface()) {
++            const auto probe = m_clientProbes.value(window->surface()->client());
++            if (probe.client && probe.stalled()) snapshot.insert(QStringLiteral("unresponsive"), true);
++        }
+         const auto ownerId = m_transientOwnerByWindowId.value(window->windowId());
+         if (!ownerId.isEmpty()) {
+             snapshot.insert(QStringLiteral("transientParentWindowId"), ownerId);
+--- a/linux-desktop/compositor/compositor_registry.h
++++ b/linux-desktop/compositor/compositor_registry.h
+@@ -24,6 +24,7 @@
+ class QWaylandQuickItem;
+ class QWaylandSurface;
+ class QWaylandSeat;
++class QWaylandClient;
+ 
+ class CompositorRegistry final : public QObject
+ {
+@@ -357,6 +358,7 @@
+     bool revealWithoutActivation(CompositorWindow *window, QString *reason);
+     void retainOverviewFocus();
+     void registerWindow(CompositorWindow *window);
++    void probeWindowClients();
+     void publishWindow(CompositorWindow *window);
+     void settleOverview(bool visible);
+     bool selectOverviewWindow(CompositorWindow *window, bool restoreMinimized);
+@@ -400,6 +402,14 @@
+     QString m_epoch;
+     QPointer<QWaylandCompositor> m_compositor;
+     QPointer<QWaylandXdgShell> m_xdgShell;
++    struct ClientProbe {
++        QPointer<QWaylandClient> client;
++        uint serial = 0;
++        int missed = 0;
++        bool stalled() const { return missed >= 3; }
++    };
++    QTimer m_probeTimer;
++    QHash<QWaylandClient *, ClientProbe> m_clientProbes;
+     QList<CompositorWindow *> m_liveWindows;
+     QVariantList m_windows;
+     QTimer m_translationTimer;
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -652,7 +652,7 @@
+         }
+     }
+ 
+-    readonly property bool dockAppDialogOpen: dockWindowPicker.visible || dockQuitFallback.visible
++    readonly property bool dockAppDialogOpen: dockWindowPicker.visible || dockQuitFallback.visible || lifecycleDialog.visible
+     readonly property bool panelTakesFocus: (useControlCenterScene && controlCenterOpen) || root.activeRightPopup !== "" || applicationsPopup.visible
+         || root.logoutConfirmationOpen || root.systemActionConfirmationOpen || emptyTrashDialog.visible
+         || root.dockAppDialogOpen || desktopSurface.topBarItem.panelKeyboardMenuOpen
+@@ -1671,6 +1671,13 @@
+         }
+     }
+ 
++    ApplicationHealth {
++        id: lifecycleDialog
++        parent: root.waylandMode ? waylandPanel.contentItem : Overlay.overlay
++        manager: applicationModel
++        onVisibleChanged: root.scheduleAnimatedPanelUpdate()
++    }
++
+     MotionPopup {
+         id: dockQuitFallback
+         objectName: "dockQuitFallback"
+@@ -1996,7 +2003,7 @@
+         radius: 10
+         color: ThemeTokens.surfaceElevated
+         border.color: ThemeTokens.border
+-        visible: applicationModel.launchMessage !== "" && !applicationsPopup.opened
++        visible: applicationModel.launchMessage !== "" && !applicationsPopup.opened && !lifecycleDialog.visible
+         z: 180
+         Text {
+             id: launchFeedback
+--- /dev/null
++++ b/linux-desktop/qml/MacosDesktop/ApplicationHealth.qml
+@@ -0,0 +1,157 @@
++import QtQuick
++import QtQuick.Controls
++import QtQuick.Layouts
++import MacosDesktop 1.0
++
++MotionPopup {
++    id: dialog
++    objectName: "applicationHealth"
++    required property var manager
++    property string inspectedId: ""
++    property bool expanded: false
++    readonly property var issue: manager && manager.startupIssue || ({})
++    readonly property bool failed: !!issue.desktopId
++    readonly property var record: {
++        const revision = manager ? manager.windowStateRevision : 0
++        if (failed) return issue
++        return inspectedId && manager ? manager.lifecycleFor(inspectedId) : ({})
++    }
++    readonly property string requestKey: failed ? issue.desktopId + ":" + issue.attempt : inspectedId
++
++    function synchronize() {
++        if (!requestKey) {
++            close()
++            return
++        }
++        expanded = !failed
++        if (failed) inspectedId = ""
++        open()
++    }
++    function dismiss() {
++        if (failed) manager.dismissStartup(issue.desktopId, issue.attempt)
++        else inspectedId = ""
++    }
++    onRequestKeyChanged: Qt.callLater(synchronize)
++    Component.onCompleted: Qt.callLater(synchronize)
++    Connections {
++        target: dialog.manager
++        ignoreUnknownSignals: true
++        function onLifecycleRequested(desktopId) {
++            if (!dialog.failed) dialog.inspectedId = desktopId
++        }
++    }
++
++    anchors.centerIn: parent
++    width: Math.min(500, parent ? parent.width - 32 : 500)
++    padding: 20
++    modal: true
++    focus: true
++    closePolicy: Popup.NoAutoClose
++    onOpened: closeButton.forceActiveFocus()
++    background: Rectangle {
++        radius: 14
++        color: ThemeTokens.windowBackground
++        border.color: ThemeTokens.border
++    }
++    contentItem: ColumnLayout {
++        spacing: 12
++        Keys.onEscapePressed: dialog.dismiss()
++        RowLayout {
++            Layout.fillWidth: true
++            Label {
++                objectName: "healthTitle"
++                Layout.fillWidth: true
++                text: (dialog.record.name || dialog.inspectedId) + (dialog.failed ? " 无法显示窗口" : " · 运行状态")
++                textFormat: Text.PlainText
++                elide: Text.ElideMiddle
++                font.pixelSize: 17
++                font.weight: Font.DemiBold
++                color: ThemeTokens.textStrong
++            }
++            ToolButton {
++                id: closeButton
++                text: "关闭"
++                onClicked: dialog.dismiss()
++            }
++        }
++        Label {
++            visible: dialog.failed
++            Layout.fillWidth: true
++            text: dialog.record.waiting ? "正在等待旧实例正常退出，关闭此提示将取消重启。"
++                : dialog.record.reason || ""
++            textFormat: Text.PlainText
++            wrapMode: Text.Wrap
++            maximumLineCount: 5
++            elide: Text.ElideRight
++            color: ThemeTokens.textStrong
++        }
++        ColumnLayout {
++            visible: dialog.expanded
++            Layout.fillWidth: true
++            Label {
++                Layout.fillWidth: true
++                text: (dialog.record.label || "状态未确认") + "    窗口 " + (dialog.record.windowCount || 0)
++                    + (dialog.record.compatibility ? "    兼容模式" : "")
++                color: ThemeTokens.textStrong
++            }
++            Label {
++                Layout.fillWidth: true
++                text: dialog.record.desktopId || dialog.inspectedId
++                textFormat: Text.PlainText
++                elide: Text.ElideMiddle
++                color: ThemeTokens.textStrong
++            }
++            Label {
++                Layout.fillWidth: true
++                text: dialog.record.diagnosis || ""
++                visible: text !== "" && text !== dialog.record.reason
++                textFormat: Text.PlainText
++                wrapMode: Text.Wrap
++                color: ThemeTokens.textStrong
++            }
++            ListView {
++                id: processes
++                objectName: "healthProcesses"
++                Layout.fillWidth: true
++                Layout.preferredHeight: Math.min(6, count) * 28
++                clip: true
++                model: dialog.record.processes || []
++                ScrollBar.vertical: ScrollBar {}
++                delegate: Label {
++                    required property var modelData
++                    width: processes.width - 12
++                    height: 28
++                    text: modelData.role + "    PID " + modelData.pid + (modelData.confirmed ? "" : "（待确认）")
++                        + "    " + modelData.name
++                    textFormat: Text.PlainText
++                    elide: Text.ElideRight
++                    color: ThemeTokens.textStrong
++                }
++            }
++            Label {
++                visible: !processes.count
++                text: "暂无可确认的进程"
++                color: ThemeTokens.textStrong
++            }
++        }
++        RowLayout {
++            visible: dialog.failed
++            Layout.fillWidth: true
++            Button {
++                text: "重新启动"
++                enabled: !dialog.record.waiting
++                onClicked: dialog.manager.retryStartup(dialog.issue.desktopId, dialog.issue.attempt, false)
++            }
++            Button {
++                text: "兼容模式启动"
++                enabled: !dialog.record.waiting
++                onClicked: dialog.manager.retryStartup(dialog.issue.desktopId, dialog.issue.attempt, true)
++            }
++            Item { Layout.fillWidth: true }
++            Button {
++                text: dialog.expanded ? "收起详情" : "查看详情"
++                onClicked: dialog.expanded = !dialog.expanded
++            }
++        }
++    }
++}
+--- a/linux-desktop/qml/MacosDesktop/Dock.qml
++++ b/linux-desktop/qml/MacosDesktop/Dock.qml
+@@ -743,6 +743,8 @@
+             if (path) options.push({id: "reveal-dock-path", path: path, label: "在访达中显示"})
+             entries.push({label: "选项", children: options}, {separator: true})
+         }
++        if (!app.windowOnly && applicationModel.lifecycleRequested)
++            entries.push({id: "app-health", desktopId: desktopId, label: "运行状态…"})
+         if (current) {
+             entries.push({id: "show-all-windows", desktopId: desktopId, label: "显示所有窗口"})
+             if (hasVisibleWindow)
+@@ -818,6 +820,9 @@
+                     || !entry.enabled || !loginItemsOwner.requestSet(entry.key, !entry.checked, entry.loginRevision))
+                 applicationModel.reportWindowActionFailure("登录项状态已更改，请重新打开菜单")
+             break
++        case "app-health":
++            applicationModel.lifecycleRequested(entry.desktopId)
++            break
+         case "show-all-windows":
+             dockAppOverviewRequested(entry.desktopId || "", entry.bundle || "", entry.title || "")
+             break
+--- /dev/null
++++ b/linux-desktop/src/applications/application_lifecycle.h
+@@ -0,0 +1,239 @@
++#pragma once
++
++#include <QCoreApplication>
++#include <QDir>
++#include <QFile>
++#include <QFileInfo>
++#include <QHash>
++#include <QSet>
++#include <QVariantMap>
++#include <algorithm>
++#include <optional>
++#include <signal.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++namespace AppLife {
++
++enum class Role { Main, Renderer, Graphics, Service, Helper };
++
++inline Role roleFor(const QString &name, const QList<QByteArray> &arguments)
++{
++    if (name == "WebKitWebProcess" || arguments.contains("--type=renderer")) return Role::Renderer;
++    if (name == "WebKitGPUProcess" || arguments.contains("--type=gpu-process")) return Role::Graphics;
++    if (name == "WebKitNetworkProcess" || name == "clash-verge-service" || name == "mihomo"
++        || name.startsWith("verge-mihomo") || arguments.contains("--type=utility")) return Role::Service;
++    return Role::Helper;
++}
++
++inline QString roleLabel(Role role)
++{
++    switch (role) {
++    case Role::Main: return QStringLiteral("主进程");
++    case Role::Renderer: return QStringLiteral("渲染进程");
++    case Role::Graphics: return QStringLiteral("图形进程");
++    case Role::Service: return QStringLiteral("后台服务");
++    case Role::Helper: return QStringLiteral("辅助进程");
++    }
++    return {};
++}
++
++struct Sample {
++    std::optional<qulonglong> ticks;
++    QString executable;
++    qint64 parent = 0;
++    qulonglong exitedTicks = 0;
++    int fatalSignal = 0;
++    Role role = Role::Helper;
++    QList<qint64> children;
++};
++using Samples = QHash<qint64, Sample>;
++
++inline Sample parseStat(const QByteArray &data)
++{
++    const auto end = data.lastIndexOf(')');
++    if (end < 0) return {};
++    const auto fields = data.mid(end + 2).simplified().split(' ');
++    const auto ticks = fields.value(19).toULongLong();
++    if (!ticks) return {};
++    Sample result{ticks, {}, fields.value(1).toLongLong()};
++    if (fields.first() == "Z" || fields.first() == "X") {
++        result.ticks = 0;
++        result.exitedTicks = ticks;
++        const int status = fields.value(49).toInt();
++        if (WIFSIGNALED(status)) {
++            switch (WTERMSIG(status)) {
++            case SIGSEGV: case SIGABRT: case SIGILL: case SIGBUS: case SIGFPE: case SIGTRAP:
++                result.fatalSignal = WTERMSIG(status);
++            }
++        }
++    }
++    return result;
++}
++
++inline Sample readStat(const QString &base)
++{
++    QFile file(base + "/stat");
++    if (!file.open(QIODevice::ReadOnly))
++        return file.error() == QFileDevice::PermissionsError || file.exists() ? Sample{} : Sample{0, {}};
++    return parseStat(file.read(4096));
++}
++
++template<typename Cancelled>
++Samples sampleTree(const QSet<qint64> &roots, Cancelled cancelled)
++{
++    Samples result;
++    auto pending = roots.values();
++    QSet<qint64> scheduled = roots;
++    QHash<qint64, QList<qint64>> children;
++    const QDir proc("/proc");
++    int budget = 16384;
++    for (const auto &name : proc.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Unsorted)) {
++        if (--budget < 0 || cancelled()) break;
++        const auto pid = name.toLongLong();
++        if (pid <= 1 || pid == QCoreApplication::applicationPid() || pid == getppid()) continue;
++        const QString path = proc.filePath(name);
++        if (QFileInfo(path).ownerId() != geteuid()) continue;
++        const auto child = readStat(path);
++        if (child.parent > 1 && child.ticks.value_or(0)) children[child.parent].append(pid);
++    }
++    for (qsizetype index = 0; index < pending.size() && !cancelled(); ++index) {
++        const auto pid = pending.at(index);
++        const QString base = QStringLiteral("/proc/%1").arg(pid);
++        auto process = readStat(base);
++        if (process.ticks.value_or(0)) {
++            process.executable = QFile::symLinkTarget(base + "/exe");
++            if (QFileInfo(base).ownerId() == geteuid()) {
++                QFile args(base + "/cmdline");
++                if (args.open(QIODevice::ReadOnly))
++                    process.role = roleFor(QFileInfo(process.executable).fileName(), args.read(8192).split('\0'));
++                for (const auto child : children.value(pid)) {
++                    if (!scheduled.contains(child) && scheduled.size() < 4096) {
++                        scheduled.insert(child);
++                        pending.append(child);
++                    }
++                    if (scheduled.contains(child)) process.children.append(child);
++                }
++            }
++            if (readStat(base).ticks != process.ticks) process = {};
++        }
++        result.insert(pid, process);
++    }
++    return result;
++}
++
++struct Member {
++    qulonglong ticks;
++    Role role;
++    QString name;
++    bool confirmed = true;
++};
++
++struct Tracker {
++    QHash<qint64, Member> members;
++    QString crash;
++    Role crashedRole = Role::Helper;
++
++    void update(const Samples &samples, const QHash<qint64, qulonglong> &roots)
++    {
++        auto queue = roots.keys();
++        auto expected = roots;
++        for (auto it = members.cbegin(); it != members.cend(); ++it) {
++            if (!expected.contains(it.key())) {
++                expected.insert(it.key(), it->ticks);
++                queue.append(it.key());
++            }
++        }
++        QHash<qint64, Member> live;
++        QSet<Role> replacements;
++        for (qsizetype index = 0; index < queue.size(); ++index) {
++            const auto pid = queue.at(index);
++            const auto sample = samples.constFind(pid);
++            const auto ticks = expected.value(pid);
++            const auto old = members.constFind(pid);
++            if (sample == samples.cend() || !sample->ticks) {
++                if (old != members.cend() && old->ticks == ticks)
++                    live.insert(pid, {ticks, old->role, old->name, false});
++                continue;
++            }
++            if (ticks && sample->exitedTicks == ticks && sample->fatalSignal
++                && old != members.cend() && old->ticks == ticks
++                && (old->role == Role::Renderer || old->role == Role::Graphics)) {
++                crashedRole = old->role;
++                crash = QStringLiteral("%1异常退出（PID %2，信号 %3）。")
++                    .arg(roleLabel(old->role)).arg(pid).arg(sample->fatalSignal);
++            }
++            if (!ticks || *sample->ticks != ticks) continue;
++            const auto role = roots.contains(pid) ? Role::Main
++                : sample->role == Role::Helper && old != members.cend() && old->ticks == ticks
++                ? old->role : sample->role;
++            if (old == members.cend() || old->ticks != ticks || old->role != role)
++                replacements.insert(role);
++            if (role != Role::Helper)
++                live.insert(pid, {ticks, role, QFileInfo(sample->executable).fileName()});
++            for (const auto child : sample->children) {
++                const auto nested = samples.constFind(child);
++                if (nested == samples.cend() || nested->parent != pid || !nested->ticks.value_or(0)
++                    || expected.contains(child)) continue;
++                expected.insert(child, *nested->ticks);
++                queue.append(child);
++            }
++        }
++        if (replacements.contains(crashedRole)) crash.clear();
++        members = std::move(live);
++    }
++
++    QVariantList processes() const
++    {
++        auto keys = members.keys();
++        std::sort(keys.begin(), keys.end());
++        QVariantList list;
++        for (const auto pid : keys) {
++            const auto &member = members[pid];
++            list.append(QVariantMap{{"pid",pid},{"role",roleLabel(member.role)},{"name",member.name},
++                                    {"confirmed",member.confirmed}});
++        }
++        return list;
++    }
++};
++
++struct Windows {
++    bool mapped = false;
++    bool visible = false;
++    bool stalled = false;
++    explicit Windows(const QVariantList &records)
++    {
++        for (const auto &value : records) {
++            const auto record = value.toMap();
++            if (!record.value("mapped", true).toBool()) continue;
++            mapped = true;
++            visible |= !record.value("minimized").toBool() && !record.value("hidden").toBool();
++            stalled |= record.value("unresponsive").toBool();
++        }
++    }
++};
++
++inline QString phase(const Windows &windows, bool quitting, bool crashed, bool starting,
++                     bool loading, bool live, bool uncertain)
++{
++    if (quitting) return "quitting";
++    if (crashed) return "renderer-crashed";
++    if (windows.stalled) return "unresponsive";
++    if (windows.mapped) return windows.visible ? "running" : "hidden";
++    if (starting) return "starting";
++    if (loading) return "loading";
++    if (live) return "background";
++    return uncertain ? "unknown" : "exited";
++}
++
++inline QString label(const QString &phase)
++{
++    static const QHash<QString, QString> labels{
++        {"starting","正在启动"}, {"loading","正在加载界面"}, {"running","正常运行"},
++        {"background","后台运行"}, {"hidden","窗口隐藏"}, {"unresponsive","应用无响应"},
++        {"renderer-crashed","渲染进程崩溃"}, {"quitting","正在退出"}, {"exited","已完全退出"}
++    };
++    return labels.value(phase, QStringLiteral("状态未确认"));
++}
++
++}
+--- a/linux-desktop/src/applications/application_model.cpp
++++ b/linux-desktop/src/applications/application_model.cpp
+@@ -212,24 +212,24 @@
+         m_catalogReady = true;
+         m_windowIdentity.rebuild(m_entries);
+         publishLoginCandidates();
+-        return;
+     }
+-    if (QCoreApplication::instance()) QCoreApplication::instance()->installEventFilter(this);
+     connect(&m_pendingTimer, &QTimer::timeout, this, [this]() {
+         const QDateTime now = QDateTime::currentDateTime();
+-        for (auto it = m_pendingLaunches.begin(); it != m_pendingLaunches.end();) {
+-            const int index = indexForDesktopId(it.key());
++        const auto pending = m_pendingLaunches.keys();
++        QPointer<ApplicationModel> self(this);
++        for (const auto &id : pending) {
++            const int index = indexForDesktopId(id);
+             if (index >= 0 && m_entries.at(index).launchDeadline.isValid()
+-                && m_entries.at(index).launchDeadline <= now) {
+-                const QString message = QStringLiteral("已发送 %1 的启动请求，尚未确认窗口；应用可能在后台运行").arg(m_entries.at(index).name);
+-                if (canRetryWindowlessLaunch(m_entries.at(index)))
+-                    setEntryState(index, QStringLiteral("failed"),
+-                                  QStringLiteral("%1 已退出，未打开窗口").arg(m_entries.at(index).name));
+-                else
+-                    setEntryState(index, QStringLiteral("window-unconfirmed"), message);
+-                it = m_pendingLaunches.erase(it);
+-            } else {
+-                ++it;
++                && m_entries.at(index).launchDeadline <= now && m_pendingLaunches.remove(id)) {
++                auto &entry = m_entries[index];
++                if (AppLife::Windows(nativeWindowsForDesktopId(id)).mapped || dockQuitPending(id)) continue;
++                const bool exited = (entry.launchExited && entry.tracker.members.isEmpty())
++                    || canRetryWindowlessLaunch(entry);
++                entry.issue = !entry.tracker.crash.isEmpty() ? entry.tracker.crash
++                    : exited ? QStringLiteral("启动进程已退出，尚未收到窗口。")
++                    : QStringLiteral("等待窗口超过 8 秒。应用可能仍在加载或已转入后台。");
++                setEntryState(index, exited ? "failed" : "window-unconfirmed", entry.issue);
++                if (!self) return;
+             }
+         }
+         if (m_pendingLaunches.isEmpty()) m_pendingTimer.stop();
+@@ -238,6 +238,8 @@
+     connect(&m_lifecycleTimer, &QTimer::timeout, this, &ApplicationModel::refreshApplicationLifecycles);
+     m_pendingTimer.setInterval(250);
+     m_pendingTimer.setSingleShot(false);
++    if (catalog) return;
++    if (QCoreApplication::instance()) QCoreApplication::instance()->installEventFilter(this);
+     QSettings settings;
+     m_dockRecents = settings.value(QStringLiteral("dock/recentApplications")).toStringList().mid(0, 24);
+     connect(&m_dockTrashWatcher, &QFileSystemWatcher::directoryChanged,
+@@ -506,6 +508,13 @@
+             entry.launchPid = old.launchPid;
+             entry.launchStartTicks = old.launchStartTicks;
+             entry.launchExecutable = old.launchExecutable;
++            entry.tracker = old.tracker;
++            entry.issue = old.issue;
++            entry.compatibility = old.compatibility;
++            entry.launchAccepted = old.launchAccepted;
++            entry.launchExited = old.launchExited;
++            entry.recoveryDeadline = old.recoveryDeadline;
++            entry.retryCompatibility = old.retryCompatibility;
+         }
+         discovered.append(std::move(entry));
+     }
+@@ -675,10 +684,11 @@
+     if (m_pendingLaunches.isEmpty()) m_pendingTimer.stop();
+ }
+ 
+-bool ApplicationModel::launchEntry(int index, bool reopen) {
++bool ApplicationModel::launchEntry(int index, bool reopen, bool compatibility) {
+     if (index < 0 || index >= m_entries.size()) return false;
+     const QString desktopId = m_entries.at(index).desktopId;
+     const QString state = m_entries.at(index).state;
++    if (m_entries.at(index).recoveryDeadline.isValid()) return false;
+     if (m_launchWorker.contains(desktopId)) return true;
+     const auto pending = m_pendingLaunches.constFind(desktopId);
+     if (pending != m_pendingLaunches.constEnd()
+@@ -699,11 +709,18 @@
+     if (m_waylandSession || m_qtCompositorSession) backend = ExternalLaunch::Backend::WaylandDesktop;
+     else if (m_windowBackendSupported && m_windowModel && !qgetenv("DISPLAY").isEmpty())
+         backend = ExternalLaunch::Backend::X11;
+-    LaunchWorker::Work work = [desktopId, backend, baseEnvironment] {
++    LaunchWorker::Work work = [desktopId, backend, baseEnvironment, compatibility] {
+         LaunchResult result;
+         auto *info = g_desktop_app_info_new(desktopId.toUtf8().constData());
+         if (!info) { result.error = QStringLiteral("找不到桌面应用：%1").arg(desktopId); return result; }
+         auto *context = ExternalLaunch::context(desktopId, backend, baseEnvironment);
++        if (compatibility) {
++            g_app_launch_context_setenv(context, "PLANUX_APP_RENDERER", "software");
++            g_app_launch_context_setenv(context, "PLANUX_QT_RENDERER", "software");
++            g_app_launch_context_setenv(context, "LIBGL_ALWAYS_SOFTWARE", "1");
++            g_app_launch_context_setenv(context, "WEBKIT_DISABLE_COMPOSITING_MODE", "1");
++            g_app_launch_context_setenv(context, "WEBKIT_DISABLE_DMABUF_RENDERER", "1");
++        }
+         GError *error = nullptr;
+         result.ok = g_desktop_app_info_launch_uris_as_manager(
+             info, nullptr, context, G_SPAWN_SEARCH_PATH, nullptr, nullptr,
+@@ -725,15 +742,17 @@
+     if (m_launcher) work = [launcher = m_launcher, desktopId, backend, baseEnvironment] {
+         return launcher(desktopId, backend, baseEnvironment);
+     };
++    const auto previousRequest = m_launchRequests.value(desktopId);
+     const auto requestId = ++m_nextLaunchRequest;
+     m_launchRequests.insert(desktopId, requestId);
+     const auto admission = m_launchWorker.request(desktopId, std::move(work), [this, desktopId, requestId](const LaunchResult &result) {
+         QPointer<ApplicationModel> self(this);
+         const int current = indexForDesktopId(desktopId);
+         if (current < 0 || m_launchRequests.value(desktopId) != requestId) return;
+-        const bool hasWindows = !nativeWindowsForDesktopId(desktopId).isEmpty();
++        const bool hasWindows = AppLife::Windows(nativeWindowsForDesktopId(desktopId)).mapped;
+         if (!result.ok) {
+             const QString message = QStringLiteral("启动失败：%1").arg(result.error.isEmpty() ? desktopId : result.error);
++            if (!hasWindows && !dockQuitPending(desktopId)) m_entries[current].issue = message.left(512);
+             if (!hasWindows) setEntryState(current, QStringLiteral("failed"), message);
+             if (!self || m_launchRequests.value(desktopId) != requestId || dockQuitPending(desktopId)) return;
+             publishLaunchMessage(message);
+@@ -743,6 +762,7 @@
+         m_entries[current].launchPid = result.pid;
+         m_entries[current].launchStartTicks = result.startTicks;
+         m_entries[current].launchExecutable = result.executable;
++        m_entries[current].launchAccepted = true;
+         if (!hasWindows && !dockQuitPending(desktopId)) {
+             m_pendingLaunches.insert(desktopId, current);
+             m_entries[current].launchDeadline = QDateTime::currentDateTime().addSecs(8);
+@@ -750,6 +770,7 @@
+             if (!self || m_launchRequests.value(desktopId) != requestId || dockQuitPending(desktopId)) return;
+             m_pendingTimer.start();
+         }
++        requestProcessSample(true);
+         m_lifecycleTimer.start();
+         if (!dockQuitPending(desktopId)) noteDockUse(desktopId);
+     }, [this, desktopId, requestId] {
+@@ -759,11 +780,18 @@
+             setEntryState(current, QStringLiteral("launching"), QStringLiteral("启动请求仍在处理中，请勿重复启动"));
+     });
+     if (admission == LaunchWorker::Busy) {
+-        m_launchRequests.remove(desktopId);
++        if (previousRequest) m_launchRequests.insert(desktopId, previousRequest);
++        else m_launchRequests.remove(desktopId);
+         publishLaunchMessage(QStringLiteral("正在处理其他应用的启动请求，请稍后重试"));
+         return false;
+     }
+     if (admission == LaunchWorker::Duplicate) return true;
++    m_entries[index].issue.clear();
++    m_entries[index].compatibility = compatibility;
++    m_entries[index].launchAccepted = false;
++    m_entries[index].launchExited = false;
++    m_entries[index].tracker.crash.clear();
++    m_entries[index].recoveryDeadline = {};
+     m_entries[index].launchPid = 0;
+     m_entries[index].launchStartTicks = 0;
+     m_entries[index].launchExecutable.clear();
+@@ -847,6 +875,117 @@
+     return index >= 0 ? m_entries.at(index).stateMessage : QString();
+ }
+ 
++QVariantMap ApplicationModel::lifecycleFor(const QString &id) const
++{
++    const int row = indexForDesktopId(id);
++    const auto records = nativeWindowsForDesktopId(id);
++    const AppLife::Windows windows(records);
++    if (row < 0 && records.isEmpty()) return {};
++    const auto *entry = row >= 0 ? &m_entries.at(row) : nullptr;
++    bool live = false, uncertain = false;
++    if (entry) {
++        for (const auto &member : entry->tracker.members) {
++            live |= member.confirmed;
++            uncertain |= !member.confirmed;
++        }
++        uncertain |= entry->state == "window-unconfirmed" || (entry->launchPid > 1 && !live)
++            || (!windows.mapped && !m_observedProcesses.value(id).isEmpty() && !live);
++    }
++    const bool launching = m_pendingLaunches.contains(id);
++    const bool dispatch = m_launchWorker.contains(id) && entry && !entry->launchAccepted;
++    const auto phase = AppLife::phase(windows, dockQuitPending(id) || m_pendingQuitIds.contains(id)
++        || (entry && entry->recoveryDeadline.isValid()),
++        entry && !entry->tracker.crash.isEmpty() && (launching || live || windows.mapped || !entry->issue.isEmpty()),
++        dispatch, launching || !records.isEmpty(), live, uncertain);
++    return {{"desktopId",id}, {"name",nameForDesktopId(id)}, {"phase",phase},
++            {"label",AppLife::label(phase)}, {"windowCount",records.size()},
++            {"compatibility",entry && entry->compatibility},
++            {"processes",entry ? entry->tracker.processes() : QVariantList{}},
++            {"diagnosis",entry ? entry->tracker.crash : QString{}}};
++}
++
++QVariantMap ApplicationModel::startupIssue() const
++{
++    for (const auto &entry : m_entries) {
++        if (entry.issue.isEmpty()) continue;
++        const auto &id = entry.desktopId;
++        auto issue = lifecycleFor(id);
++        issue.insert("attempt", QString::number(m_launchRequests.value(id)));
++        issue.insert("reason", entry.issue);
++        issue.insert("waiting", entry.recoveryDeadline.isValid() || dockQuitPending(id) || m_pendingQuitIds.contains(id));
++        return issue;
++    }
++    return {};
++}
++
++void ApplicationModel::dismissStartup(const QString &id, const QString &attempt)
++{
++    const int row = indexForDesktopId(id);
++    if (row < 0 || attempt != QString::number(m_launchRequests.value(id))) return;
++    const bool clearMessage = !m_entries[row].issue.isEmpty() && m_entries[row].issue == m_launchMessage.left(512);
++    m_entries[row].issue.clear();
++    m_entries[row].recoveryDeadline = {};
++    QPointer<ApplicationModel> guard(this);
++    if (clearMessage) publishLaunchMessage({});
++    if (!guard) return;
++    notifyApplicationStateChanged();
++}
++
++bool ApplicationModel::retryStartup(const QString &id, const QString &attempt, bool compatibility)
++{
++    const int row = indexForDesktopId(id);
++    const auto request = m_launchRequests.value(id);
++    if (row < 0 || !request || attempt != QString::number(request) || m_launchWorker.contains(id)
++        || m_pendingLaunches.contains(id) || dockQuitPending(id) || m_pendingQuitIds.contains(id)
++        || AppLife::Windows(nativeWindowsForDesktopId(id)).mapped) return false;
++    auto &entry = m_entries[row];
++    if (entry.issue.isEmpty() || entry.recoveryDeadline.isValid()) return false;
++    if (entry.launchAccepted && !entry.launchExited && entry.launchPid <= 1
++        && applicationProcesses(id).isEmpty()) {
++        entry.issue = QStringLiteral("无法确认旧实例是否退出，请先检查托盘或后台服务。");
++        notifyApplicationStateChanged();
++        return false;
++    }
++    if ((!entry.launchAccepted || entry.launchExited) && applicationProcesses(id).isEmpty()
++        && entry.tracker.members.isEmpty() && nativeWindowsForDesktopId(id).isEmpty())
++        return launchEntry(row, true, compatibility);
++    entry.retryCompatibility = compatibility;
++    entry.recoveryDeadline = QDateTime::currentDateTime().addSecs(8);
++    QPointer<ApplicationModel> guard(this);
++    const bool accepted = quitDockApp(id);
++    if (!guard || m_launchRequests.value(id) != request) return false;
++    const int current = indexForDesktopId(id);
++    if (current < 0) return false;
++    if (!accepted) {
++        m_entries[current].recoveryDeadline = {};
++        m_entries[current].issue = QStringLiteral("无法请求旧实例正常退出。请先从托盘退出，再重新启动。");
++    } else {
++        m_lifecycleTimer.start();
++        requestProcessSample(true);
++    }
++    notifyApplicationStateChanged();
++    return accepted;
++}
++
++void ApplicationModel::finishRecovery(const QString &id, quint64 request)
++{
++    const int row = indexForDesktopId(id);
++    if (row < 0 || request != m_launchRequests.value(id)) return;
++    auto &entry = m_entries[row];
++    if (!entry.recoveryDeadline.isValid()) return;
++    if (entry.recoveryDeadline <= QDateTime::currentDateTime()) {
++        entry.recoveryDeadline = {};
++        entry.issue = QStringLiteral("旧实例尚未确认退出，本次重启已取消。");
++        notifyApplicationStateChanged();
++        return;
++    }
++    if (!entry.tracker.members.isEmpty() || !applicationProcesses(id).isEmpty()
++        || entry.launchPid > 1 || dockQuitPending(id) || m_pendingQuitIds.contains(id)
++        || !nativeWindowsForDesktopId(id).isEmpty() || m_launchWorker.contains(id)) return;
++    entry.recoveryDeadline = {};
++    launchEntry(row, true, entry.retryCompatibility);
++}
++
+ QVariantList ApplicationModel::runningApplications() const {
+     QVariantList result;
+     for (const Entry &entry : m_entries) {
+@@ -1076,8 +1215,9 @@
+         task->deleteLater();
+         m_pendingQuitIds.remove(id);
+         if (error.isEmpty() && sent) noteQuitRequest(id);
+-        else if (!quitViaTray()) reportWindowActionFailure(QStringLiteral("未能发送应用退出请求"));
++        else if (!quitViaTray()) dockQuitHandlerFailed(id);
+     });
++    notifyApplicationStateChanged();
+     return true;
+ 
+ }
+@@ -1156,7 +1296,20 @@
+ 
+ void ApplicationModel::dockQuitHandlerFailed(const QString &id)
+ {
+-    if (!m_pendingQuits.remove(id)) return;
++    const bool pending = m_pendingQuits.remove(id);
++    const int row = indexForDesktopId(id);
++    if (row >= 0 && m_entries.at(row).recoveryDeadline.isValid()) {
++        m_entries[row].recoveryDeadline = {};
++        m_entries[row].issue = QStringLiteral("无法请求旧实例正常退出。请先从托盘退出，再重新启动。");
++        notifyApplicationStateChanged();
++        return;
++    }
++    if (!pending) {
++        QPointer<ApplicationModel> guard(this);
++        notifyApplicationStateChanged();
++        if (guard) reportWindowActionFailure(QStringLiteral("未能发送应用退出请求"));
++        return;
++    }
+     notifyApplicationStateChanged();
+     const auto processes = applicationProcesses(id);
+     if (!processes.isEmpty() && std::all_of(processes.cbegin(), processes.cend(), [](const ProcessIdentity &identity) {
+@@ -1246,7 +1399,11 @@
+         if (!m_windowOnlyApps.contains(record.value("desktopId").toString()))
+             add(record.value("pid").toLongLong());
+     }
+-    for (const auto &entry : m_entries) add(entry.launchPid);
++    for (const auto &entry : m_entries) {
++        add(entry.launchPid);
++        for (auto member = entry.tracker.members.cbegin(); member != entry.tracker.members.cend(); ++member)
++            add(member.key());
++    }
+     for (const auto &known : m_observedProcesses)
+         for (const auto &process : known) add(process.pid);
+     if (pids.isEmpty()) {
+@@ -1261,25 +1418,14 @@
+     m_processRequestedPids = pids;
+     m_processTask.request([pids, reader = m_processReader] {
+         if (reader) return reader(pids);
+-        ProcessSamples result;
+-        for (const auto pid : pids) {
+-            if (BoundedTaskPool::cancellationRequested()) break;
+-            ProcessObservation value{liveProcessStartTicks(pid), {}};
+-            if (value.ticks && *value.ticks > 0) {
+-                value.executable = QFile::symLinkTarget(QStringLiteral("/proc/%1/exe").arg(pid));
+-                // A PID may be recycled while stat/exe are read separately.
+-                if (value.ticks != liveProcessStartTicks(pid)) { value.ticks.reset(); value.executable.clear(); }
+-            }
+-            result.insert(pid, value);
+-        }
+-        return result;
++        return AppLife::sampleTree(pids, [] { return BoundedTaskPool::cancellationRequested(); });
+     }, [this](ProcessSamples result, const QString &error) {
+         // Unknown on failure: never retain a stale live/dead authorization.
+         m_processSamples = error.isEmpty() ? std::move(result) : ProcessSamples{};
+         m_processSampleClock.start();
+         associateObservedWindowProcesses();
+         QPointer<ApplicationModel> guard(this);
+-        applyApplicationLifecycles();
++        applyApplicationLifecycles(true);
+         // Catch PIDs added while work was running. An unchanged interest set
+         // waits for the lifecycle timer rather than forming a completion loop.
+         if (guard) requestProcessSample();
+@@ -1312,7 +1458,7 @@
+     }
+ }
+ 
+-void ApplicationModel::applyApplicationLifecycles()
++void ApplicationModel::applyApplicationLifecycles(bool sampled)
+ {
+     ++m_applicationUpdateDepth;
+     QPointer<ApplicationModel> guard(this);
+@@ -1329,7 +1475,7 @@
+         if (changedRows.isEmpty() || changedRows.last() != row) changedRows.append(row);
+         notifyApplicationStateChanged();
+     };
+-    QSet<qint64> windowlessPids;
++    QSet<qint64> watchedPids;
+     bool needsPolling = false;
+     const auto now = QDateTime::currentDateTime();
+     for (int i = 0; i < m_entries.size(); ++i) {
+@@ -1343,12 +1489,50 @@
+             }
+         }
+         const auto processes = applicationProcesses(entry.desktopId);
++        if (sampled && (!processes.isEmpty() || entry.launchPid > 1 || !entry.tracker.members.isEmpty())) {
++            QHash<qint64, qulonglong> roots;
++            for (const auto &identity : processes)
++                if (identity.startTicks) roots.insert(identity.pid, identity.startTicks);
++            if (entry.launchPid > 1 && entry.launchPid != QCoreApplication::applicationPid()
++                && entry.launchPid != getppid() && entry.launchStartTicks)
++                roots.insert(entry.launchPid, entry.launchStartTicks);
++            const auto before = entry.tracker.processes();
++            const auto previousCrash = entry.tracker.crash;
++            entry.tracker.update(m_processSamples, roots);
++            if (previousCrash != entry.tracker.crash || before != entry.tracker.processes())
++                notifyApplicationStateChanged();
++        }
++        if (sampled && entry.launchPid > 1) {
++            const auto sample = m_processSamples.constFind(entry.launchPid);
++            if (sample != m_processSamples.cend() && sample->ticks
++                && (!*sample->ticks || (entry.launchStartTicks && *sample->ticks != entry.launchStartTicks))) {
++                entry.launchExited = true;
++                entry.launchPid = 0;
++                entry.launchStartTicks = 0;
++                entry.launchExecutable.clear();
++                notifyApplicationStateChanged();
++            }
++        }
++        if (entry.recoveryDeadline.isValid()) {
++            needsPolling = true;
++            const auto id = entry.desktopId;
++            const auto request = m_launchRequests.value(id);
++            QTimer::singleShot(0, this, [this,id,request] { finishRecovery(id, request); });
++        }
+         bool alive = false, unknown = false;
++        for (auto tracked = entry.tracker.members.cbegin(); tracked != entry.tracker.members.cend(); ++tracked) {
++            const auto &member = tracked.value();
++            alive |= member.confirmed;
++            unknown |= !member.confirmed;
++            if (member.confirmed && watchedPids.size() < 128
++                && (member.role == AppLife::Role::Renderer || member.role == AppLife::Role::Graphics))
++                watchedPids.insert(tracked.key());
++        }
+         auto &known = m_observedProcesses[entry.desktopId];
+         for (const auto &identity : processes) {
+             const auto matches = sampledProcessMatches(identity.pid, identity.startTicks, identity.executable);
+-            if (windows.isEmpty() && matches.value_or(true) && windowlessPids.size() < 128)
+-                windowlessPids.insert(identity.pid);
++            if (windows.isEmpty() && matches.value_or(true) && watchedPids.size() < 128)
++                watchedPids.insert(identity.pid);
+             alive = alive || matches.value_or(false);
+             unknown = unknown || !matches.has_value();
+         }
+@@ -1357,15 +1541,8 @@
+             const auto matches = sampledProcessMatches(identity.pid, identity.startTicks, identity.executable);
+             return matches && !*matches;
+         }), known.end());
+-        if (entry.launchPid > 0 && !entry.launchExecutable.isEmpty()) {
+-            const auto matches = sampledProcessMatches(entry.launchPid, entry.launchStartTicks, entry.launchExecutable);
+-            if (matches && !*matches) {
+-                entry.launchPid = 0;
+-                entry.launchStartTicks = 0;
+-                entry.launchExecutable.clear();
+-            }
+-        }
+-        needsPolling = needsPolling || alive || unknown || entry.launchPid > 1 || !windows.isEmpty();
++        needsPolling = needsPolling || alive || unknown || entry.launchPid > 1 || !windows.isEmpty()
++            || !entry.tracker.members.isEmpty();
+         const auto quit = m_pendingQuits.constFind(entry.desktopId);
+         if (quit != m_pendingQuits.cend()) {
+             if (windows.isEmpty() && !alive && !unknown) {
+@@ -1377,6 +1554,7 @@
+                 notifyApplicationStateChanged();
+             } else needsPolling = true;
+         }
++        if (m_pendingLaunches.contains(entry.desktopId) && !AppLife::Windows(windows).mapped) continue;
+         if (!windows.isEmpty()) {
+             const bool visible = std::any_of(windows.cbegin(), windows.cend(), [](const QVariant &value) {
+                 return !value.toMap().value(QStringLiteral("minimized")).toBool();
+@@ -1384,11 +1562,6 @@
+             setState(i, visible ? QStringLiteral("running") : QStringLiteral("minimized"));
+             continue;
+         }
+-        if (m_pendingLaunches.contains(entry.desktopId) && entry.launchDeadline > now) {
+-            if (processes.isEmpty() || alive || unknown) continue;
+-            m_pendingLaunches.remove(entry.desktopId);
+-            if (entry.state == QStringLiteral("launching")) setState(i, QStringLiteral("available"));
+-        }
+         if (alive || unknown) {
+             setState(i, alive && !unknown && m_windowBackendSupported ? QStringLiteral("running-background")
+                                                                           : QStringLiteral("window-unconfirmed"),
+@@ -1396,12 +1569,13 @@
+                                             : QStringLiteral("未发现应用窗口；进程状态尚未确认"));
+         } else if (!processes.isEmpty() || (!m_pendingLaunches.contains(entry.desktopId)
+                    && (entry.state == QStringLiteral("running") || entry.state == QStringLiteral("minimized")
+-                       || entry.state == QStringLiteral("running-background")))) {
++                       || entry.state == QStringLiteral("running-background")
++                       || (entry.state == "window-unconfirmed" && entry.launchExited)))) {
+             m_dockHiddenWindows.remove(entry.desktopId);
+             setState(i, QStringLiteral("available"));
+         }
+     }
+-    syncExitWatches(windowlessPids);
++    syncExitWatches(watchedPids);
+     if (needsPolling) {
+         if (!m_lifecycleTimer.isActive()) m_lifecycleTimer.start();
+     } else m_lifecycleTimer.stop();
+@@ -1734,6 +1908,7 @@
+ 
+ bool ApplicationModel::canRetryWindowlessLaunch(const Entry &entry) const
+ {
++    if (!entry.tracker.members.isEmpty()) return false;
+     const auto processes = applicationProcesses(entry.desktopId);
+     if (processes.isEmpty()) return false;
+     // This is also evaluated by the GUI launch-deadline timer. Only a sampled
+@@ -1903,7 +2078,12 @@
+         if (matched >= 0) {
+             seen.insert(matched);
+             if (!record.value(QStringLiteral("minimized")).toBool()) visible.insert(matched);
+-            m_pendingLaunches.remove(m_entries.at(matched).desktopId);
++            if (record.value("mapped", true).toBool()) {
++                auto &entry = m_entries[matched];
++                m_pendingLaunches.remove(entry.desktopId);
++                entry.issue.clear();
++                entry.recoveryDeadline = {};
++            }
+             if (active) { activeName = m_entries.at(matched).name; activeId = record.value(QStringLiteral("desktopId")).toString(); }
+         } else if (active && m_windowOnlyApps.contains(record.value(QStringLiteral("desktopId")).toString())) {
+             activeId = record.value(QStringLiteral("desktopId")).toString();
+--- a/linux-desktop/src/applications/application_model.h
++++ b/linux-desktop/src/applications/application_model.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ #include "../icon_file_resolver.h"
+ #include "launch_worker.h"
++#include "application_lifecycle.h"
+ #include "dock_folder_listing.h"
+ #include "external_launch_environment.h"
+ 
+@@ -37,6 +38,7 @@
+     Q_PROPERTY(QString activeApplicationName READ activeApplicationName NOTIFY activeApplicationChanged)
+     Q_PROPERTY(QString activeDesktopId READ activeDesktopId NOTIFY activeApplicationChanged)
+     Q_PROPERTY(QString launchMessage READ launchMessage NOTIFY launchMessageChanged)
++    Q_PROPERTY(QVariantMap startupIssue READ startupIssue NOTIFY applicationStateChanged)
+     Q_PROPERTY(QStringList runningTitles READ runningTitles NOTIFY applicationStateChanged)
+     Q_PROPERTY(QVariantList runningApplications READ runningApplications NOTIFY applicationStateChanged)
+     Q_PROPERTY(int windowStateRevision READ windowStateRevision NOTIFY applicationStateChanged)
+@@ -86,6 +88,10 @@
+     QString activeApplicationName() const { return m_activeApplicationName; }
+     QString activeDesktopId() const { return m_activeDesktopId; }
+     QString launchMessage() const { return m_launchMessage; }
++    QVariantMap startupIssue() const;
++    Q_INVOKABLE QVariantMap lifecycleFor(const QString &desktopId) const;
++    Q_INVOKABLE bool retryStartup(const QString &desktopId, const QString &attempt, bool compatibility);
++    Q_INVOKABLE void dismissStartup(const QString &desktopId, const QString &attempt);
+     QStringList runningTitles() const;
+     QVariantList runningApplications() const;
+     int windowStateRevision() const { return m_windowStateRevision; }
+@@ -235,6 +241,7 @@
+     void dockLibraryChanged();
+     void dockTrashChanged();
+     void applicationStateChanged();
++    void lifecycleRequested(const QString &desktopId);
+     void discoveryChanged();
+     void launchMessageChanged();
+     void fileOpenFinished(const QString &token, bool success, const QString &message);
+@@ -266,16 +273,24 @@
+         qint64 launchPid = 0;
+         qulonglong launchStartTicks = 0;
+         QString launchExecutable;
++        AppLife::Tracker tracker;
++        QString issue;
++        bool compatibility = false;
++        bool launchAccepted = false;
++        bool launchExited = false;
++        QDateTime recoveryDeadline;
++        bool retryCompatibility = false;
+     };
+ 
+     int indexForDesktopId(const QString &desktopId) const;
+     int indexForTitle(const QString &title) const;
+     QString findDesktopId(const QString &title, const QString &macBundleId) const;
+-    bool launchEntry(int index, bool reopen = false);
++    bool launchEntry(int index, bool reopen = false, bool compatibility = false);
++    void finishRecovery(const QString &desktopId, quint64 requestId);
+     bool requireCatalogForLaunch();
+     bool dispatchFileOpen(const QString &desktopId, const QList<QUrl> &urls, bool strictChooser = false, const QString &requestToken = {});
+     void refreshApplicationLifecycles();
+-    void applyApplicationLifecycles();
++    void applyApplicationLifecycles(bool sampled = false);
+     void requestProcessSample(bool force = false);
+     void syncExitWatches(const QSet<qint64> &pids);
+     void associateObservedWindowProcesses();
+@@ -341,7 +356,7 @@
+     bool m_qtCompositorSession = false;
+     QPointer<WindowModel> m_windowModel;
+     struct ProcessIdentity { qint64 pid = 0; qulonglong startTicks = 0; QString executable; };
+-    struct ProcessObservation { std::optional<qulonglong> ticks; QString executable; };
++    using ProcessObservation = AppLife::Sample;
+     using ProcessSamples = QHash<qint64, ProcessObservation>;
+     std::function<ProcessSamples(const QSet<qint64> &)> m_processReader;
+     LatestListingTask<ProcessSamples> m_processTask;
+--- a/linux-desktop/src/applications/qt_compositor_backend.cpp
++++ b/linux-desktop/src/applications/qt_compositor_backend.cpp
+@@ -633,6 +633,7 @@
+             {QStringLiteral("visibleOnCurrentSpace"), source.value(QStringLiteral("visibleOnCurrentSpace")).toBool()},
+             {QStringLiteral("closing"), source.value(QStringLiteral("closing")).toBool()},
+             {QStringLiteral("mapped"), source.value(QStringLiteral("mapped")).toBool()},
++            {QStringLiteral("unresponsive"), source.value(QStringLiteral("unresponsive")).toBool()},
+             {QStringLiteral("canClose"), !source.value(QStringLiteral("closing")).toBool()},
+             {QStringLiteral("canMinimize"), true},
+             {QStringLiteral("identityReliable"), true},
+--- a/linux-desktop/tests/probes/launch_model.cpp
++++ b/linux-desktop/tests/probes/launch_model.cpp
+@@ -14,6 +14,10 @@
+  static void catalog(ApplicationModel &m, QStringList ids) { CatalogScanController::Rows rows; for(auto id:ids){CatalogEntry e;e.desktopId=id;e.name=id;rows.append(e);} m.applyCatalog(rows); }
+  static bool busy(ApplicationModel&m){return m.m_launchWorker.contains("a");}
+  static qint64 pid(ApplicationModel&m,const QString&id){return m.m_entries.at(m.indexForDesktopId(id)).launchPid;}
++ static void expire(ApplicationModel &model) {
++  model.m_entries[model.indexForDesktopId("a")].launchDeadline = QDateTime::currentDateTime().addSecs(-1);
++  QMetaObject::invokeMethod(&model.m_pendingTimer, "timeout", Qt::DirectConnection);
++ }
+  static bool pending(ApplicationModel&m){return m.m_pendingLaunches.contains("a");}
+  static void quit(ApplicationModel&m){m.m_pendingQuits.insert("a",QDateTime::currentDateTime().addSecs(30));m.clearLaunchState("a");}
+  static void slow(ApplicationModel&m){for(auto*t:m.m_launchWorker.findChildren<QTimer*>())QMetaObject::invokeMethod(t,"timeout",Qt::DirectConnection);}
+@@ -39,14 +43,36 @@
+  ApplicationModel model(rows,{},nullptr,fake);
+  check(model.launchSelected("a"));check(spin([&]{return entered.available()>0;}));entered.acquire();
+  check(model.launchSelected("a"));check(calls==1);
++ check(model.lifecycleFor("a").value("phase") == "starting");
+  LaunchModelProbe::catalog(model,{"b","a"});release.release();check(spin([&]{return !LaunchModelProbe::busy(model);}));check(LaunchModelProbe::pid(model,"a")==123&&LaunchModelProbe::pid(model,"b")==0);check(LaunchModelProbe::pending(model));
++ check(model.lifecycleFor("a").value("phase") == "loading");
++ LaunchModelProbe::expire(model);
++ check(model.startupIssue().value("desktopId") == "a");
++ check(!model.startupIssue().value("reason").toString().contains("崩溃"));
++ model.updateWindowSnapshot({QVariantMap{{"desktopId","a"},{"windowId",18},{"unresponsive",true}}},{},{},true,{});
++ check(model.startupIssue().isEmpty() && model.lifecycleFor("a").value("phase") == "unresponsive");
++ model.updateWindowSnapshot({QVariantMap{{"desktopId","a"},{"windowId",18}}},{},{},true,{});
++ check(model.lifecycleFor("a").value("phase") == "running");
+  // Use fresh model for each lifecycle; no real launch, socket, bus or process control.
+  ApplicationModel window(rows,{},nullptr,fake);check(window.launchSelected("a"));check(spin([&]{return entered.available()>0;}));entered.acquire();
+  window.updateWindowSnapshot({QVariantMap{{"desktopId","a"},{"windowId",42},{"minimized",true}}},{},{},true,{});
+  release.release();check(spin([&]{return !LaunchModelProbe::busy(window);}));check(window.stateForTitle("a")=="minimized");check(!LaunchModelProbe::pending(window));
+- ApplicationModel quit(rows,{},nullptr,fake);check(quit.launchSelected("a"));check(spin([&]{return entered.available()>0;}));entered.acquire();LaunchModelProbe::quit(quit);LaunchModelProbe::slow(quit);check(quit.stateForTitle("a")=="available");release.release();check(spin([&]{return !LaunchModelProbe::busy(quit);}));check(!LaunchModelProbe::pending(quit));
++ ApplicationModel quit(rows,{},nullptr,fake);check(quit.launchSelected("a"));check(spin([&]{return entered.available()>0;}));entered.acquire();LaunchModelProbe::quit(quit);
++ check(quit.lifecycleFor("a").value("phase") == "quitting");
++ LaunchModelProbe::slow(quit);check(quit.stateForTitle("a")=="available");release.release();check(spin([&]{return !LaunchModelProbe::busy(quit);}));check(!LaunchModelProbe::pending(quit));
+  ApplicationModel gone(rows,{},nullptr,fake);check(gone.launchSelected("a"));check(spin([&]{return entered.available()>0;}));entered.acquire();LaunchModelProbe::catalog(gone,{"b"});LaunchModelProbe::catalog(gone,{"a","b"});release.release();check(spin([&]{return !LaunchModelProbe::busy(gone);}));check(LaunchModelProbe::pid(gone,"a")==0&&gone.stateForTitle("a")=="available");
+  fail=true;ApplicationModel failure(rows,{},nullptr,fake);check(failure.launchSelected("a"));check(spin([&]{return entered.available()>0;}));entered.acquire();release.release();check(spin([&]{return !LaunchModelProbe::busy(failure);}));check(failure.stateForTitle("a")=="failed"&&failure.launchMessage().contains("fake error"));check(!LaunchModelProbe::pending(failure));
++ check(window.lifecycleFor("a").value("phase") == "hidden");
++ const auto attempt = failure.startupIssue().value("attempt").toString();
++ check(!attempt.isEmpty() && !failure.retryStartup("a","stale",false));
++ check(failure.retryStartup("a",attempt,true));
++ check(!failure.retryStartup("a",attempt,false));
++ check(spin([&]{return entered.available()>0;}));entered.acquire();release.release();
++ check(spin([&]{return !LaunchModelProbe::busy(failure);}));
++ failure.dismissStartup("a",attempt);
++ check(failure.startupIssue().value("compatibility").toBool());
++ failure.dismissStartup("a",failure.startupIssue().value("attempt").toString());
++ check(failure.startupIssue().isEmpty());
+  fail=false;ApplicationModel successReplaced(rows,{},nullptr,fake);bool successReset=false;
+  QObject::connect(&successReplaced,&QAbstractItemModel::dataChanged,[&]{
+    if(!successReset&&LaunchModelProbe::pending(successReplaced)){

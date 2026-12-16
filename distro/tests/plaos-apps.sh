@@ -10,13 +10,14 @@ mkdir -p linux-desktop
 cp -R "$root/3rdparty/plaos/linux-desktop/"{src,compositor,qml} linux-desktop/
 for patch in "$pkg"/[0-9][0-9][0-9][0-9]-*.patch; do
     while read -r file; do
-        if [[ ! -f $file ]]; then
+        if [[ ! -f $file && -f "$root/3rdparty/plaos/$file" ]]; then
             mkdir -p "$(dirname "$file")"
             cp "$root/3rdparty/plaos/$file" "$file"
         fi
-    done < <(sed -n 's|^--- a/||p' "$patch")
+    done < <(sed -n 's|^--- a/||p' "$patch" | cut -f1)
     patch --batch --fuzz=0 -s -p1 < "$patch"
 done
+python3 "$root/distro/window-style/generate.py" cpp > linux-desktop/planuxwindowstyle.h
 cp "$pkg"/desktop_workspace.{cpp,h} linux-desktop/src/finder/
 qml=linux-desktop/qml/MacosDesktop
 
@@ -71,7 +72,7 @@ add_executable(apps-test ${src}/finder/finder_model.cpp ${src}/finder/finder_tra
     ${src}/file_job.cpp ${src}/planux_apps.cpp ${src}/planux_apps.h ${src}/desktop_input_router.cpp plaos-apps.cpp
     ${src}/image_session.cpp ${src}/image_session.h ${src}/image_decode.cpp ${src}/gis_raster.cpp
     ${src}/terminal/terminal_session.cpp ${src}/terminal/terminal_surface.cpp
-    linux-desktop/compositor/screenshot_selection_overlay.cpp linux-desktop/compositor/screenshot_file_writer.cpp
+    linux-desktop/compositor/screenshot_selection_overlay.cpp linux-desktop/compositor/screenshot_ui.cpp linux-desktop/compositor/screenshot_file_writer.cpp
     linux-desktop/compositor/screenshot_selection_geometry.cpp)
 find_path(ARCHIVE_INCLUDE archive.h HINTS ENV ARCHIVE_INCLUDE REQUIRED)
 find_library(ARCHIVE_LIB NAMES archive libarchive.so.13 REQUIRED)
@@ -94,7 +95,8 @@ cmake -S . -B build -G Ninja -DPLACV_SOURCE="$root/3rdparty/placv"
 cmake --build build --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 export HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$work/home/.local/share"
 export XDG_RUNTIME_DIR="$work" QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software
-mkdir -p "$HOME"
+mkdir -p "$XDG_CONFIG_HOME" "$HOME/我的 图片"
+echo 'XDG_PICTURES_DIR="$HOME/我的 图片"' > "$XDG_CONFIG_HOME/user-dirs.dirs"
 unset MACOS_FINDER_ROOT
 
 python3 - <<'FIXTURE'

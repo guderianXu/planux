@@ -21,7 +21,7 @@ refresh_base() {
   codex=$(input_digest "$source_dir/package/planux-codex")
   export PLANUX_CODEX_SNAPSHOT="$output_dir/planux-codex-source.tar"
   codex_tree=$(bash "$source_dir/package/planux-codex/snapshot.sh" \
-    "$source_dir/../3rdparty/codex" "$PLANUX_CODEX_SNAPSHOT") || return 1
+    "$source_dir/../3rdparty/plaagent/3rdparty/codex" "$PLANUX_CODEX_SNAPSHOT") || return 1
   refresh_package planux-base "$base" "$(grep -E '^BR2_PACKAGE_(PLANUX_DESKTOP_PREVIEW|COREUTILS)=' "$output_dir/.config")"
   for package in coreutils p7zip; do
     grep -qx "BR2_PACKAGE_${package^^}=y" "$output_dir/.config" || continue

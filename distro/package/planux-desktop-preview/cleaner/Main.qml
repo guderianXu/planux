@@ -5,6 +5,31 @@ import "."
 
 ApplicationWindow {
     id: win
+    property bool systemMenuReady: false
+    readonly property bool canNavigate: !busy && !review && !preview.visible
+        && !filterDialog.visible && !dockerDialog.visible
+    function sectionCommands(keys) {
+        return sections.filter(s=>keys.includes(s[0])).map(s=>({
+            label:s[1], checked:view===s[0], enabled:canNavigate, run:()=>win.go(s[0])
+        }))
+    }
+    readonly property var systemMenus: [
+        {label:"磁盘清理", items:[
+            {label:"设置…", enabled:canNavigate, run:()=>win.go("settings")}
+        ]},
+        {label:"文件", items:[
+            {label:"智能扫描", enabled:canNavigate && !workspaceView && view!=="settings", run:()=>win.scan()},
+            {label:"取消选择", enabled:canNavigate && chosen.length>0, run:()=>{ win.chosen=[]; win.selectionStart=-1 }}
+        ]},
+        {label:"显示", items:sectionCommands(["home","map","all","large","similar","duplicates","old","downloads"])},
+        {label:"清理", items:sectionCommands(["advice","smart","junk","cache","residue","trash"])},
+        {label:"开发", items:sectionCommands(["ws","dev","container","ai","projects","git","vhd"])},
+        {label:"维护", items:sectionCommands(["health","growth","retry","history"])},
+        {label:"窗口", items:[
+            {label:"最小化", run:()=>win.showMinimized()},
+            {label:"关闭窗口", run:()=>win.close()}
+        ]}
+    ]
     title:"磁盘清理"
     width:Math.min(1010,Screen.width-36); height:Math.min(704,Screen.height-68)
     minimumWidth:690; minimumHeight:470

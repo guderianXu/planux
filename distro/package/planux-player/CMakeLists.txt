@@ -13,7 +13,7 @@ function(player_target target entry)
     set_target_properties(${target} PROPERTIES AUTOMOC ON)
     target_compile_features(${target} PRIVATE cxx_std_17)
     target_include_directories(${target} PRIVATE ${MPV_INCLUDE_DIR})
-    target_link_libraries(${target} PRIVATE Qt6::Quick Qt6::QuickControls2 Planux::FileDialogs Planux::Finder ${MPV_LIBRARY})
+    target_link_libraries(${target} PRIVATE Qt6::Quick Qt6::QuickControls2 Planux::FileDialogs Planux::Finder Planux::AppMenu ${MPV_LIBRARY})
     qt_add_resources(${target} player_ui PREFIX "/" FILES Main.qml ActionButton.qml Timeline.qml planux-player.svg)
 endfunction()
 

@@ -4,10 +4,12 @@ set -euo pipefail
 src=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-sed -e "s@/usr/lib/plaos-wsl/gpu@$tmp@g" -e "s@/usr/libexec/@$tmp/@g" \
-  "$src/package/planux-desktop-preview/qt-render/planux-qt-run" > "$tmp/run"
+sed -e "s|/usr/share/planux/runtime|$tmp/runtime|g" -e "s@/usr/lib/plaos-wsl/gpu@$tmp@g" -e "s@/usr/libexec/@$tmp/@g" \
+  "$src/package/planux-desktop-preview/qt-render/planux-app-run" > "$tmp/planux-app-run"
+chmod +x "$tmp/planux-app-run"
+sed "s@/usr/libexec/@$tmp/@g" "$src/package/planux-desktop-preview/qt-render/planux-qt-run" > "$tmp/run"
 cd "$tmp"
-touch dzn_icd.json
+touch dzn_icd.json 50_mesa.json
 cat > probe-vulkan <<'EOF'
 #!/bin/dash
 echo vk >> attempts
@@ -51,6 +53,9 @@ check '|software|' app PLANUX_QT_RENDERER=software QSG_RHI_BACKEND=vulkan
 check 'vulkan||2' vk,app PLANUX_QT_RENDERER=vulkan QT_QUICK_BACKEND=software
 check '|software|' app QT_QUICK_BACKEND=software
 check '||' app QT_QPA_PLATFORM=offscreen
+check '||' app DISPLAY=:1 PLANUX_APP_DISPLAY=xwayland QSG_RHI_BACKEND=vulkan QT_VK_PHYSICAL_DEVICE_INDEX=9
+check 'opengl||' app DISPLAY=:1 PLANUX_APP_DISPLAY=xwayland PLANUX_APP_RENDERER=opengl
+check '|software|' app PLANUX_APP_RENDERER=software QT_VK_PHYSICAL_DEVICE_INDEX=9
 check '|software|' app PLANUX_RENDERER_REQUESTED=software
 rc=0
 run PLANUX_QT_RENDERER=vulkan FAIL_VK=1 2>/dev/null || rc=$?
@@ -60,10 +65,10 @@ run APP_EXIT=7 >/dev/null || rc=$?
 [[ $rc == 7 && $(paste -sd, attempts) == vk,app ]]
 
 # Run the installed Codex entry layout against the same isolated probes.
-codex="$src/../3rdparty/plaagent"
-grep -Fxq 'Exec=/usr/bin/planux-codex' "$codex/planux-codex.desktop"
-grep -Fxq 'TryExec=/usr/bin/planux-codex' "$codex/planux-codex.desktop"
-sed -e "s@/usr/libexec/planux-qt-run@$tmp/run@g" -e "s@/usr/libexec/planux-codex@$tmp/app@g" \
+codex="$src/../3rdparty/plaagent/packaging/linux"
+grep -Fxq 'Exec=/usr/bin/plaagent' "$codex/planux-codex.desktop"
+grep -Fxq 'TryExec=/usr/bin/plaagent' "$codex/planux-codex.desktop"
+sed -e "s|/usr/share/planux/runtime|$tmp/runtime|g" -e "s@/usr/libexec/planux-qt-run@$tmp/run@g" -e "s@/usr/libexec/plaagent@$tmp/app@g" \
     "$codex/planux-codex-launch" > planux-codex
 chmod +x run planux-codex
 entry=("$tmp/planux-codex")

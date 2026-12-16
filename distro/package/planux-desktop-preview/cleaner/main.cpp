@@ -1,3 +1,4 @@
+#include "PlanuxAppMenu.h"
 #include "PlanuxFileDialogs.h"
 #include "workspaces.h"
 #include "PlanuxFinder.h"
@@ -237,6 +238,7 @@ int main(int argc,char **argv) {
     ui.rootContext()->setContextProperty("planuxFinder",&finder);
     ui.load(QUrl("qrc:/Main.qml"));
     if (ui.rootObjects().isEmpty()) return 1;
+    Planux::attachAppMenu(ui.rootObjects().first());
 #ifdef CLEANER_CHECK_UI
     auto *window=qobject_cast<QQuickWindow*>(ui.rootObjects().first());
     int tick=0;

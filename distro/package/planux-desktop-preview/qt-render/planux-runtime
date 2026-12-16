@@ -1,0 +1,95 @@
+#!/usr/bin/python3 -I
+"""Diagnose the current session without launching desktop applications."""
+import argparse
+import os
+import socket
+import subprocess
+from pathlib import Path
+
+RUN = "/usr/libexec/planux-app-run"
+APPS = {
+    "clash-verge": ("tauri", "/usr/bin/clash-verge"),
+    "firefox": ("firefox", "/usr/lib/firefox/firefox"),
+    "placode": ("placode", "/usr/lib/placode/placode"),
+    "plaagent": ("qt", "/usr/libexec/plaagent"),
+}
+
+
+def connect(name, path):
+    if not path:
+        print(name, "not set")
+        return False
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(1)
+        try:
+            client.connect(path)
+        except OSError as error:
+            print(name, error)
+            return False
+    print(name, "socket reachable")
+    return True
+
+
+def inspect(app):
+    toolkit, path = APPS[app]
+    present = os.path.isfile(path) and os.access(path, os.X_OK)
+    print(path, "executable" if present else "missing", flush=True)
+    rc = subprocess.call([RUN, "--inspect", toolkit, path])
+    if rc or not present:
+        return rc or 1
+    # Only examine fixed package binaries, never a user-supplied executable.
+    env = os.environ.copy()
+    if app == "firefox":
+        env["LD_LIBRARY_PATH"] = "/usr/lib/firefox" + (
+            ":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
+    try:
+        result = subprocess.run(["/lib64/ld-linux-x86-64.so.2", "--list", path],
+                                env=env, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print("Dependency check failed:", error)
+        return 1
+    if result.returncode:
+        print(result.stderr.strip() or "Dependency check failed")
+        return 1
+    print("ELF dependencies resolved", flush=True)
+    return 0
+
+
+def gpu():
+    try:
+        return subprocess.call([RUN, "--gpu"], timeout=25)
+    except subprocess.TimeoutExpired:
+        print("GPU probe timeout")
+        return 124
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(required=True, dest="action")
+    commands.add_parser("doctor")
+    commands.add_parser("gpu")
+    commands.add_parser("inspect").add_argument("app", choices=APPS)
+    args = parser.parse_args()
+    if args.action == "inspect":
+        return inspect(args.app)
+    if args.action == "gpu":
+        return gpu()
+
+    wl = os.getenv("WAYLAND_DISPLAY")
+    runtime = os.getenv("XDG_RUNTIME_DIR")
+    wayland = connect("Wayland", os.path.join(runtime or "", wl)
+                      if wl and (runtime or os.path.isabs(wl)) else None)
+    display = os.getenv("DISPLAY", "").split(".")[0]
+    x11 = connect("X11", "/tmp/.X11-unix/X" + display[1:]
+                  if display.startswith(":") and display[1:].isdigit() else None)
+    print("dxg:", Path("/dev/dxg").is_char_device(), flush=True)
+    if wayland and gpu():
+        print("No usable GPU probe. Check drivers or use software rendering.")
+    if not wayland:
+        print("Skipping Wayland GPU probes")
+    errors = [inspect(app) for app in APPS]
+    return int(any(errors) or not (wayland or x11))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

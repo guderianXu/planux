@@ -1,0 +1,41 @@
+{
+  "durations": {
+    "pressDuration": 100,
+    "menuDuration": 160,
+    "contextMenuDuration": 140,
+    "windowOpenDuration": 220,
+    "windowCloseDuration": 180,
+    "dockItemDuration": 255,
+    "minimizeDuration": 380,
+    "fullscreenDuration": 450,
+    "spaceDuration": 350,
+    "launcherDuration": 280,
+    "focusDuration": 150,
+    "overviewDuration": 500,
+    "dockRetargetDuration": 75,
+    "dockLiftDuration": 105,
+    "dockDropDuration": 145,
+    "dockStackDuration": 180,
+    "controlCenterDuration": 250,
+    "attentionDuration": 550,
+    "scanDuration": 800
+  },
+  "curves": {
+    "enterCurve": "OutCubic",
+    "exitCurve": "InCubic",
+    "feedbackCurve": "OutQuad",
+    "returnCurve": "InQuad",
+    "symmetricCurve": "InOutSine",
+    "meshCurve": "Linear"
+  },
+  "spring": {
+    "springResponse": 10.5,
+    "controlSpringResponse": 0.2,
+    "auxiliaryResponse": 0.5,
+    "auxiliaryDamping": 0.85,
+    "springVelocityLimit": 12.0,
+    "springPositionTolerance": 0.0005,
+    "springVelocityTolerance": 0.01,
+    "springMaxStep": 0.25
+  }
+}

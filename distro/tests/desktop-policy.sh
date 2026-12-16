@@ -105,7 +105,7 @@ desktop_ref=plaos
 plaagent_ref=plaagent
 br=(record_clean)
 record_clean() { echo "$1" >> "$tmp/clean"; }
-codex="$tmp/3rdparty/codex"
+codex="$tmp/3rdparty/plaagent/3rdparty/codex"
 mkdir -p "$codex/codex-rs/cli/src"
 git -C "$codex" init -q
 echo 'fn main() {}' > "$codex/codex-rs/cli/src/main.rs"

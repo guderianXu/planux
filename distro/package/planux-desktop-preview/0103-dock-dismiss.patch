@@ -1,0 +1,169 @@
+Subject: [PATCH] Ease departing transient Dock slots and fade activity indicators
+
+--- a/linux-desktop/qml/MacosDesktop/Dock.qml
++++ b/linux-desktop/qml/MacosDesktop/Dock.qml
+@@ -226,6 +226,37 @@
+         && applicationModel.dockPins !== null ? applicationModel.dockPins : defaultDockPins
+     property var managedItems: []
+     property string managedItemsIdentity: ""
++    // A Repeater destroys its delegates as soon as the array changes. Keep the
++    // old slots until the outgoing artwork and the panel have settled together.
++    property var leavingKeys: []
++    property int leavingDivider: -1
++    property real exitProgress: 0
++    readonly property bool reduceExitMotion: resolvedDockValue("reduceMotion", false) === true
++    readonly property real slotCollapse: {
++        var t = Math.max(0, (exitProgress - 0.14) / 0.86)
++        return t * t * (3 - 2 * t)
++    }
++    NumberAnimation {
++        id: exitAnimation
++        target: dock
++        property: "exitProgress"
++        from: 0; to: 1; duration: 255
++        onFinished: dock.finishExit()
++    }
++    function finishExit() {
++        exitAnimation.stop()
++        // Commit just this batch. A second quit during the animation gets
++        // its own transition when we reconcile with the latest application list.
++        var remaining = managedItems.filter((row, i) =>
++            i !== leavingDivider && !leavingKeys.includes(row.key))
++        leavingKeys = []
++        leavingDivider = -1
++        exitProgress = 0
++        managedItemsIdentity = JSON.stringify(remaining)
++        managedItems = remaining
++        refreshManagedItems()
++    }
++    onReduceExitMotionChanged: if (reduceExitMotion && leavingKeys.length) finishExit()
+     function refreshManagedItems() {
+         if (draggedDockKey) return
+         var next = computedDockItems
+@@ -251,7 +282,27 @@
+             return item.transientApp ? byKey[previousKeys[cursor++]] : item
+         })
+         var identity = JSON.stringify(rows)
++        if (leavingKeys.length) {
++            // Retain the current animation across unrelated model updates.
++            // A relaunch cancels removal. Never commit a stale model snapshot.
++            if (!leavingKeys.some(key => rows.some(row => row.key === key))) return
++            exitAnimation.stop()
++            leavingKeys = []
++            leavingDivider = -1
++            exitProgress = 0
++        }
+         if (identity === managedItemsIdentity) return
++        if (!reduceExitMotion && managedDock && visible && hideProgress < 1) {
++            var gone = managedItems.filter(old => old.transientApp
++                && !rows.some(row => row.key === old.key))
++            if (gone.length) {
++                if (!rows.some(row => row.transientApp))
++                    leavingDivider = managedItems.findIndex(row => row.divider === true)
++                leavingKeys = gone.map(row => row.key)
++                exitAnimation.start()
++                return
++            }
++        }
+         managedItemsIdentity = identity
+         managedItems = rows
+     }
+@@ -343,7 +394,7 @@
+         var row = compact ? compactDockItems : fullDockItems
+         for (var i = row.children.length - 1; i >= 0; --i) {
+             var child = row.children[i]
+-            if (!child.visible || child.objectName !== "dockTile" || child.isDivider) continue
++            if (!child.visible || child.objectName !== "dockTile" || child.isDivider || child.departing) continue
+             var local = dock.mapToItem(row, point.x, point.y)
+             var rect = child.liveVisualRect
+             if (local.x >= rect.x && local.x <= rect.x + rect.width
+@@ -833,6 +884,8 @@
+     readonly property real nativeInitialTileSize: configuredTileSize + 2 * nativeInsetForSize(configuredTileSize)
+     readonly property real linuxNominalSpanUnits: visibleTileCount
+         + (itemCount - 1) * gapFraction + separatorCount / nativeInitialTileSize
++        // Flow still owns the inter-item gap until the delegate is removed.
++        - slotCollapse * (leavingKeys.length + (leavingDivider >= 0 ? 1 / nativeInitialTileSize : 0))
+     readonly property real nativeSpanUnits: linuxNominalSpanUnits + 2
+     readonly property real nativeStageAxis: parent ? (verticalDock ? parent.height : parent.width) : 1280
+     readonly property bool nativeAxisCompressed: nativeSpanUnits * nativeInitialTileSize > nativeStageAxis + 12
+@@ -1883,6 +1936,11 @@
+         id: managedTile
+         DockTile {
+             id: managedIcon
++            departing: isDivider ? index === dock.leavingDivider
++                                  : dock.leavingKeys.includes(item.key)
++            collapse: departing ? dock.slotCollapse : 0
++            opacity: departing ? Math.max(0, 1 - dock.exitProgress * 1.32) : 1
++            enabled: !departing
+             property int preparedIconRevision: 0
+             // A minimized view uses the app's artwork but retains its own
+             // activation token, context menu and position after the divider.
+--- a/linux-desktop/qml/MacosDesktop/DockTile.qml
++++ b/linux-desktop/qml/MacosDesktop/DockTile.qml
+@@ -6,6 +6,8 @@
+     objectName: "dockTile"
+     property string dockKey: ""
+     property bool isDivider: false
++    property bool departing: false
++    property real collapse: 0
+     property bool launching: false
+     property real launchLift: 0
+     onLaunchingChanged: if (launching) launchBounce.restart()
+@@ -16,7 +18,7 @@
+     }
+     Accessible.role: Accessible.Button
+     Accessible.name: title
+-    Accessible.ignored: isDivider || (!!dockOwner && dockOwner.hideProgress >= 1)
++    Accessible.ignored: isDivider || departing || (!!dockOwner && dockOwner.hideProgress >= 1)
+     Accessible.onPressAction: tile.activated()
+     property string title: ""
+     property string bundleIdentifier: ""
+@@ -63,8 +65,8 @@
+     // tile's live rect center in Dock coordinates.
+     // The fish pass samples the configured tile baseline.  Width/height are
+     // live rect outputs and must not feed back into the center calculation.
+-    property real tileCenterX: dockOwner && parent ? parent.x + x + tileSize / 2 : 0
+-    property real tileCenterY: dockOwner && parent ? parent.y + y + tileSize / 2 : 0
++    property real tileCenterX: dockOwner && parent ? parent.x + x + width / 2 : 0
++    property real tileCenterY: dockOwner && parent ? parent.y + y + height / 2 : 0
+     property real pointerAxis: verticalDock ? pointerY : pointerX
+     property real tileCenterAxis: verticalDock ? tileCenterY : tileCenterX
+     property real fishDistance: pointerAxis >= 0 ? Math.abs(pointerAxis - tileCenterAxis) : 1e9
+@@ -89,8 +91,11 @@
+     }
+     // The root is the stable baseline slot. Flow/Row placement stays fixed;
+     // the live visual rect below carries the fish displacement and expansion.
+-    width: isDivider && !verticalDock ? dockOwner.separatorThickness : tileSize
+-    height: isDivider && verticalDock ? dockOwner.separatorThickness : tileSize
++    // Keep a nonzero slot until commit so Flow never drops its spacing early.
++    readonly property real slotSpan: (isDivider ? dockOwner.separatorThickness : tileSize)
++        * Math.max(0.000001, 1 - collapse)
++    width: verticalDock ? tileSize : slotSpan
++    height: verticalDock ? slotSpan : tileSize
+     Rectangle {
+         id: dividerLine
+         visible: tile.isDivider
+@@ -126,6 +131,9 @@
+         id: visualRect
+         objectName: "dockTileVisual"
+         visible: !tile.isDivider
++        transformOrigin: !tile.verticalDock ? Item.Bottom
++            : (tile.dockOwner.dockPosition === "RIGHT" ? Item.Right : Item.Left)
++        scale: tile.departing ? 1 - 0.54 * tile.collapse : 1
+         transform: Translate {
+             x: !tile.verticalDock ? 0 : (tile.dockOwner.dockPosition === "RIGHT" ? -tile.launchLift : tile.launchLift)
+             y: tile.verticalDock ? 0 : -tile.launchLift
+@@ -162,8 +170,11 @@
+             height: width
+             radius: width / 2
+             color: ThemeTokens.isDark ? "#f7f9ff" : "#0c0b0e"
+-            visible: tile.running
+-            opacity: tile.focused ? 1.0 : 0.88
++            opacity: tile.running ? (tile.focused ? 1.0 : 0.88) : 0
++            Behavior on opacity {
++                enabled: !!tile.dockOwner && !tile.dockOwner.reduceExitMotion
++                NumberAnimation { duration: 145; easing.type: Easing.OutQuad }
++            }
+         }
+         Text {
+             anchors.centerIn: parent

@@ -57,6 +57,7 @@ define PLANUX_CLASH_VERGE_BUILD_CMDS
 endef
 
 define PLANUX_CLASH_VERGE_INSTALL_TARGET_CMDS
+	$(INSTALL) -D -m 0755 $(PLANUX_CLASH_VERGE_PKGDIR)/planux-clash-verge $(TARGET_DIR)/usr/libexec/planux-clash-verge
 	$(INSTALL) -D -m 0755 $(@D)/source/target/$(PLANUX_CLASH_VERGE_TRIPLE)/release/clash-verge \
 		$(TARGET_DIR)/usr/bin/clash-verge
 	$(INSTALL) -m 0755 $(@D)/upstream/usr/bin/verge-mihomo \
