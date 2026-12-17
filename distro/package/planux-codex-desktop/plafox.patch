@@ -7,10 +7,9 @@
                  if (reply.isError || data.error) { failed(data.error || "工作区不可用"); return }
 --- a/qml/settings/Preferences.qml
 +++ b/qml/settings/Preferences.qml
-@@ -15,3 +15,3 @@
-         {id:"web", label:"网页访问", icon:"globe", detail:"在浏览器里独立使用 Codex。关闭桌面窗口后，网页仍可继续工作。"},
--        {id:"desktop", label:"桌面控制", icon:"monitor", detail:"让 Codex 在独立的 Plaos 工作区中操作 Firefox 和临时便笺。"},
-+        {id:"desktop", label:"桌面控制", icon:"monitor", detail:"让 Codex 在独立的 Plaos 工作区中操作 Plafox 和临时便笺。"},
+@@ -16,2 +16,2 @@
+-        {id:"desktop", label:"桌面控制", icon:"monitor", detail:"让 PlaAgent 在独立的 Plaos 工作区中操作 Firefox 和临时便笺。"},
++        {id:"desktop", label:"桌面控制", icon:"monitor", detail:"让 PlaAgent 在独立的 Plaos 工作区中操作 Plafox 和临时便笺。"},
          {id:"appearance", label:"外观", icon:"appearance", detail:"选择应用的颜色和字体。更改会立即生效并自动保存。"}
 --- a/qml/workspace/Browser.qml
 +++ b/qml/workspace/Browser.qml
@@ -21,8 +20,8 @@
              } else {
 @@ -125,3 +125,3 @@
          RowLayout {
--            Hint { Layout.fillWidth: true; heading: true; text: "Firefox · Codex" }
-+            Hint { Layout.fillWidth: true; heading: true; text: "Plafox · Codex" }
+-            Hint { Layout.fillWidth: true; heading: true; text: "Firefox · PlaAgent" }
++            Hint { Layout.fillWidth: true; heading: true; text: "Plafox · PlaAgent" }
              Tool { text: panel.expanded?"还原":"展开"; onClicked: panel.expanded=!panel.expanded }
 @@ -204,3 +204,3 @@
                  onClicked:{
@@ -44,7 +43,7 @@
 --- a/web/app.js
 +++ b/web/app.js
 @@ -511,3 +511,3 @@
-   const panes=new Map([[reviewDialog,["修改对比","reviewClose"]],[$("#inlineBrowser"),["浏览器","closePage"]],
+   const panes=new Map([[$("#documentPanel"),["文档","closeDocument"]],[reviewDialog,["修改对比","reviewClose"]],[$("#inlineBrowser"),["浏览器","closePage"]],
 -                       [$("#browserPanel"),["Firefox","hideBrowser"]],[viewer,["图片","dismiss"]]]);
 +                       [$("#browserPanel"),["Plafox","hideBrowser"]],[viewer,["图片","dismiss"]]]);
    const restore=el("button","工作区");
@@ -70,8 +69,8 @@
 - <section id="browserPanel" hidden aria-label="Firefox 工作区">
 + <section id="browserPanel" hidden aria-label="Plafox 工作区">
    <div id="guestSplitter"></div>
--  <header><strong>Firefox · Codex</strong><button id="expandBrowser">展开</button>
-+  <header><strong>Plafox · Codex</strong><button id="expandBrowser">展开</button>
+-  <header><strong>Firefox · PlaAgent</strong><button id="expandBrowser">展开</button>
++  <header><strong>Plafox · PlaAgent</strong><button id="expandBrowser">展开</button>
     <button data-browser="pause">暂停</button><button data-browser="close">结束</button>
 @@ -185,3 +185,3 @@
    <div id="browserTabs" class="bar"></div>

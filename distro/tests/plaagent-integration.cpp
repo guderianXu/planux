@@ -130,6 +130,21 @@ int main(int argc,char **argv) {
     waitFor([&]{return !batch.isEmpty();});
     auto entries=QJsonDocument::fromJson(batch).array();
     assert(entries.size()==2 && entries.last().toObject()["turn"]=="t4");
-    qInfo()<<"PlaAgent status, privacy, notification actions and cleanup passed";
+    QString action;
+    QObject::connect(&publisher,&DesktopIntegration::received,[&](QString kind,QString value,QByteArray) {
+        if (kind=="background") action=value;
+    });
+    publisher.setBackground(true,true,"在线");
+    waitFor([&]{return shell.showStatus() && shell.background()["cloud"].toString()=="在线";});
+    publisher.setOption("status",false);
+    waitFor([&]{return !shell.showStatus();});
+    publisher.setWindowHidden(true);
+    waitFor([&]{return shell.showStatus();});
+    assert(!publisher.BackgroundAction("unknown"));
+    for (const auto op:{"show","settings","browser","toggle","quit"}) {
+        shell.backgroundAction(op);
+        waitFor([&]{return action==op;});
+    }
+    qInfo()<<"PlaAgent status, privacy, background actions, notification actions and cleanup passed";
 }
 #include "plaagent-integration.moc"
