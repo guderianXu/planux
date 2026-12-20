@@ -6,6 +6,22 @@
 浏览器继续使用原有的 Mozilla 配置和缓存目录，按旧的安装路径识别默认配置。
 站点兼容标识、扩展 ID 和上游发布标签保持不变。
 
+## 桌面集成
+
+默认界面语言为简体中文，缺少翻译时使用英语。用户可以在设置中更换语言。
+应用偏好安装在 `/usr/lib/plafox/browser/defaults/preferences/planux.js`，
+在浏览器内置默认值之后读取，不改写用户配置。新标签页保留搜索、常用网站
+和用户固定的快捷方式。首次启动不打开欢迎页，默认不展示赞助内容和推荐文章。
+
+Plaos 会话使用 GTK 的门户设置调用访达。Plafox 通过 Wayland AppMenu 和
+会话 D-Bus 导出每个窗口的命令，运行时需要 `planux-dbusmenu` 提供的两项库。
+Wayland 不返回顶栏加载确认，保留 Alt 调出本地菜单的入口。绿色按钮切换全屏，
+Alt 点击在普通窗口和最大化之间切换，F11 沿用浏览器全屏命令。
+
+升级 ESR 时同步更新 `planux-plafox.hash` 中对应版本的 `linux-x86_64/xpi/zh-CN.xpi`
+校验值。构建从已校验的语言包中提取翻译，应用 Plafox 品牌和窗口文案，再将两种语言
+一同打包。打包后 `check-locales.py` 检查两个 `omni.ja` 的语言注册、品牌和窗口文案。
+
 完整源码和浏览器定制由私有仓库 [Plafox](https://github.com/guderianXu/plafox) 维护。
 Planux 通过 [`3rdparty/plafox`](../../3rdparty/plafox/) 子模块固定版本。
 首次检出需要两个仓库的读取权限，在 Planux 根目录执行以下命令。

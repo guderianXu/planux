@@ -1,2 +1,4 @@
+# Mozilla SHA512SUMS, linux-x86_64/xpi/zh-CN.xpi
+sha512  2e3845481a0c8f6cfe337b156ef05e64c679e4255cd5b580abce615e73a69218381aa902dbb9bb46bf2cce8abe53b62c86e030849a0a66d9f8824cd0027a9fb4  zh-CN.xpi
 # License inventory from the verified source release.
 sha256  c236062699b8ef1a19aa5149da0d3a33ed26fd05fb10e40afb4d692571edd64e  toolkit/content/license.html

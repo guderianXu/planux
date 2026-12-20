@@ -5,13 +5,15 @@
 ################################################################################
 
 PLANUX_PLAFOX_VERSION = 153.8.0esr
-PLANUX_PLAFOX_SOURCE =
+PLANUX_PLAFOX_SITE = https://archive.mozilla.org/pub/firefox/releases/$(PLANUX_PLAFOX_VERSION)/linux-x86_64/xpi
+PLANUX_PLAFOX_SOURCE = zh-CN.xpi
+PLANUX_PLAFOX_DL_SUBDIR = planux-plafox/$(PLANUX_PLAFOX_VERSION)
 PLANUX_PLAFOX_CHECKOUT = $(BR2_EXTERNAL_PLANUX_PATH)/../3rdparty/plafox
 PLANUX_PLAFOX_LICENSE = MPL-2.0 (Plafox, based on Firefox ESR), various (bundled libraries)
 PLANUX_PLAFOX_LICENSE_FILES = toolkit/content/license.html
 PLANUX_PLAFOX_DEPENDENCIES = host-nasm host-pkgconf host-rust-bin \
 	alsa-lib dbus ffmpeg fontconfig icu libdrm libffi libgtk3 \
-	shared-mime-info wayland wayland-protocols zlib
+	planux-dbusmenu shared-mime-info wayland wayland-protocols zlib
 
 # These run on the Linux build host. Keep them out of the image.
 PLANUX_PLAFOX_LLVM_DIR ?= /usr/lib/llvm-20
@@ -46,7 +48,10 @@ PLANUX_PLAFOX_MACH_ENV = $(TARGET_MAKE_ENV) env -u GIT_DIR \
 define PLANUX_PLAFOX_BUILD_CMDS
 	cd $(@D) && $(PLANUX_PLAFOX_MACH_ENV) "$(PLANUX_PLAFOX_PYTHON)" ./mach build -j$(PLANUX_PLAFOX_JOBS)
 	bash "$(PLANUX_PLAFOX_PKGDIR)/check-gcc.sh" "$(@D)/obj"
-	cd $(@D) && $(PLANUX_PLAFOX_MACH_ENV) "$(PLANUX_PLAFOX_PYTHON)" ./mach package
+	cd $(@D) && "$(PLANUX_PLAFOX_PYTHON)" browser/branding/plafox/stage_zh_cn.py \
+		"$(PLANUX_PLAFOX_DL_DIR)/$(PLANUX_PLAFOX_SOURCE)" obj/dist/bin
+	cd $(@D) && $(PLANUX_PLAFOX_MACH_ENV) MOZ_CHROME_MULTILOCALE="en-US zh-CN" "$(PLANUX_PLAFOX_PYTHON)" ./mach package
+	"$(PLANUX_PLAFOX_PYTHON)" "$(PLANUX_PLAFOX_PKGDIR)/check-locales.py" "$(@D)/obj/dist/plafox"
 endef
 
 define PLANUX_PLAFOX_INSTALL_TARGET_CMDS
@@ -57,10 +62,13 @@ define PLANUX_PLAFOX_INSTALL_TARGET_CMDS
 	ln -sf plafox $(TARGET_DIR)/usr/bin/firefox
 	$(INSTALL) -D -m 0644 $(PLANUX_PLAFOX_PKGDIR)/plafox.desktop \
 		$(TARGET_DIR)/usr/share/applications/plafox.desktop
-	$(INSTALL) -D -m 0644 $(TARGET_DIR)/usr/lib/plafox/browser/chrome/icons/default/default128.png \
-		$(TARGET_DIR)/usr/share/icons/hicolor/128x128/apps/plafox.png
+	for size in 16 32 48 64 128; do \
+		$(INSTALL) -D -m 0644 $(TARGET_DIR)/usr/lib/plafox/browser/chrome/icons/default/default$$size.png \
+			$(TARGET_DIR)/usr/share/icons/hicolor/$${size}x$$size/apps/plafox.png || exit 1; \
+	done
+	$(RM) $(TARGET_DIR)/usr/lib/plafox/defaults/pref/planux.js
 	$(INSTALL) -D -m 0644 $(PLANUX_PLAFOX_PKGDIR)/planux-prefs.js \
-		$(TARGET_DIR)/usr/lib/plafox/defaults/pref/planux.js
+		$(TARGET_DIR)/usr/lib/plafox/browser/defaults/preferences/planux.js
 endef
 
 $(eval $(generic-package))

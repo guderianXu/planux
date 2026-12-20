@@ -9,6 +9,10 @@ config BR2_PACKAGE_PLANUX_PLAFOX
 	select BR2_PACKAGE_FFMPEG # Native H.264 and AAC playback
 	select BR2_PACKAGE_ICU
 	select BR2_PACKAGE_SHARED_MIME_INFO
+	select BR2_PACKAGE_PLANUX_DBUSMENU
 	help
 	  Build Plafox from the source submodule in 3rdparty/plafox
 	  and install it as the desktop browser. Profiles live in the user's home.
+
+config BR2_PACKAGE_PLANUX_DBUSMENU
+	bool

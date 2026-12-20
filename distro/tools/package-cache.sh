@@ -49,7 +49,7 @@ refresh_desktop() {
   for package in qt6declarative qt6shadertools qt6svg; do
     refresh_package "$package" "$development" "$qt"
   done
-  packages=(planux-clash-verge planux-desktop-preview planux-portal planux-codex-desktop planux-placode planux-plafox planux-librime planux-rime-data
+  packages=(planux-clash-verge planux-desktop-preview planux-portal planux-codex-desktop planux-placode planux-dbusmenu planux-plafox planux-librime planux-rime-data
             planux-session planux-greeter planux-desktop-menu planux-cjk-font planux-inter planux-player
             planux-nvidia planux-cuda planux-ninja python-nvidia-ml-py python-nvitop)
   if grep -qx 'BR2_PACKAGE_PLANUX_SWAY=y' "$output_dir/.config"; then
