@@ -22,8 +22,15 @@ def check(root):
         require(browser, "chrome/chrome.manifest", f"locale branding {locale} ")
         require(browser, f"localization/{locale}/branding/brand.ftl", "-brand-full-name = Plafox")
         require(browser, f"localization/{locale}/browser/browser.ftl",
-                "planux-window-enter-fullscreen-button", "planux-window-exit-fullscreen-button")
-    require(browser, "localization/zh-CN/browser/browser.ftl", "进入全屏", "退出全屏")
+                "planux-window-enter-fullscreen-button", "planux-window-exit-fullscreen-button",
+                "plafox-application-menu =",
+                *(f"plafox-window-{name} =" for name in (
+                    "menu", "minimize", "maximize", "restore", "exit-fullscreen",
+                    "prev-tab", "next-tab", "duplicate-tab")))
+    require(browser, "localization/zh-CN/browser/browser.ftl",
+            "进入全屏", "退出全屏", "复制当前标签页", "上一个标签页", "下一个标签页")
+    require(browser, "chrome/browser/content/browser/browser.xhtml", 'id="plafox-window-popup"')
+    require(browser, "chrome/browser/content/browser/browser-menubar.js", "plafox-next-tab")
 
 
 if __name__ == "__main__":

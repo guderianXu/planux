@@ -15,8 +15,17 @@
 
 Plaos 会话使用 GTK 的门户设置调用访达。Plafox 通过 Wayland AppMenu 和
 会话 D-Bus 导出每个窗口的命令，运行时需要 `planux-dbusmenu` 提供的两项库。
-Wayland 不返回顶栏加载确认，保留 Alt 调出本地菜单的入口。绿色按钮切换全屏，
-Alt 点击在普通窗口和最大化之间切换，F11 沿用浏览器全屏命令。
+只要合成器提供 AppMenu 协议，Wayland 窗口就能关联菜单，无需 X11 的
+`com.canonical.AppMenu.Registrar`。Wayland 不返回顶栏加载确认，保留 Alt
+调出本地菜单的入口。更新菜单状态时保留已有项目的编号，避免展开的菜单意外关闭。
+
+顶栏首先显示「Plafox」，提供关于、设置和退出命令。「窗口」菜单位于「帮助」之前，
+提供最小化、最大化或还原、退出全屏和标签页操作。
+只有一个可见标签页时，「上一个标签页」和「下一个标签页」不可用。窗口按钮与菜单共用浏览器命令。
+绿色按钮切换全屏，Alt 点击切换最大化，F11 沿用浏览器全屏命令。
+在 `PLANUX_WINDOW_DECORATIONS=1` 的会话中，GTK 标题栏按关闭、最小化、全屏的顺序
+在左侧排列按钮，其他环境沿用 GTK 设置。按钮命中区与拖动区分开，标准密度横向标签页
+的关闭按钮在悬停前后保持相同宽度。
 
 升级 ESR 时同步更新 `planux-plafox.hash` 中对应版本的 `linux-x86_64/xpi/zh-CN.xpi`
 校验值。构建从已校验的语言包中提取翻译，应用 Plafox 品牌和窗口文案，再将两种语言
@@ -38,6 +47,8 @@ git submodule status -- 3rdparty/plafox
 | 开发内容 | 位置 |
 | --- | --- |
 | 窗口按钮和全屏命令 | `3rdparty/plafox/browser/base/content/titlebar-items.inc.xhtml` |
+| 窗口菜单和状态 | `3rdparty/plafox/browser/base/content/browser-menubar.inc.xhtml`、`browser-menubar.js` |
+| Wayland AppMenu 和 D-Bus 菜单导出 | `3rdparty/plafox/widget/gtk/NativeMenuGtk.cpp` |
 | 标签栏与窗口样式 | `3rdparty/plafox/browser/themes/linux/browser.css` |
 | 窗口按钮的英文提示和无障碍标签 | `3rdparty/plafox/browser/locales/en-US/browser/browser.ftl` |
 | 渲染、DOM、JavaScript 引擎 | `3rdparty/plafox/layout/`、`dom/`、`js/src/` |
@@ -81,17 +92,33 @@ bash distro/tests/dock-windows.sh --plafox
 构建产物中的程序名、窗口标识、网页兼容标识和字标。Dock 单项测试使用模拟启动器，
 实际浏览器窗口和旧用户配置仍需在桌面会话里验证。
 
+## 在 Plaos 会话中测试菜单
+
+在有独立会话总线、提供 Wayland AppMenu 的 Plaos 测试桌面运行下列命令。
+第二个参数是当前合成器通过 `--state-json` 写出的状态文件。测试需要 Python 的
+`dbus` 模块、已打包中文资源的浏览器以及两个可动态加载的 dbusmenu 库。
+
+```bash
+python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json"
+```
+
+测试使用临时配置启动独立实例，核对菜单服务所属进程，再通过 D-Bus 发送打开、
+点击和关闭事件。检查标签页命令的可用性、菜单编号、多窗口归属、失焦命令以及
+最小化和最大化切换。测试期间保持测试窗口在前台。它不会操作已有的浏览器窗口。
+还需在顶栏用鼠标和键盘展开、切换和关闭菜单，检查 Alt 回退、全屏返回和跨屏拖动。
+
 ## 内存和启动验证
 
 物理内存不超过 8 GiB 时，启用站点隔离的浏览器最多预留一个空闲内容进程。
 更大内存沿用上游的预留数量，活跃站点的进程分配不受此限制。低内存时由 Gecko
 选择可卸载的后台标签页。PlaAgent 软渲染工作区关闭新标签页和内容进程预加载。
 
-在 Linux 上用同一可执行文件对比两个版本的默认偏好。脚本交替启动临时配置，
+在 Linux 上可单独测量当前版本，也可以用同一可执行文件对比两组默认偏好。脚本使用临时配置，
 通过本机回环页面测量首次两次动画帧回调完成的时间，十秒后汇总进程树 PSS。
 这项无头测试无法验证桌面首帧、硬件解码或不同浏览器二进制之间的性能变化。
 
 ```bash
+python3 distro/tests/plafox-performance.py /usr/bin/plafox --rounds 3
 git show 79dddf2f70:distro/package/planux-plafox/planux-prefs.js > "$tmp/before.js"
 python3 distro/tests/plafox-performance.py /usr/bin/plafox --before "$tmp/before.js" --rounds 4
 ```

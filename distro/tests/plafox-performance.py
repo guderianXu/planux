@@ -88,7 +88,7 @@ def run(args, server, prefs):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
-    parser.add_argument("--before", type=Path, required=True, help="Baseline defaults file")
+    parser.add_argument("--before", type=Path, help="Optional baseline defaults file for A/B runs")
     parser.add_argument("--after", type=Path, default=Path(__file__).resolve().parents[1]
                         / "package/planux-plafox/planux-prefs.js")
     parser.add_argument("--tabs", type=int, default=1)
@@ -96,7 +96,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.rounds < 1 or not 1 <= args.tabs <= 50:
         parser.error("Expected at least one round and between 1 and 50 tabs")
-    results = {"before": [], "after": []}
+    results = {"before": [], "after": []} if args.before else {"after": []}
     with HTTPServer(("127.0.0.1", 0), Page) as server:
         server.ready = threading.Event()
         threading.Thread(target=server.serve_forever, daemon=True).start()
