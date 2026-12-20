@@ -33,6 +33,8 @@ grep -Fxq 'pref("intl.locale.requested", "zh-CN,en-US");' "$prefs"
 grep -Fxq 'pref("widget.gtk.global-menu.wayland.enabled", true);' "$prefs"
 grep -Fxq 'pref("browser.newtabpage.activity-stream.showSponsoredTopSites", false);' "$prefs"
 grep -Fxq 'pref("browser.topsites.useRemoteSetting", false);' "$prefs"
+grep -Fxq 'pref("browser.tabs.unloadOnLowMemory", true);' "$prefs"
+grep -Fxq 'pref("dom.ipc.processPrelaunch.lowmem_mb", 8192);' "$prefs"
 grep -Fq 'plafox /usr/lib/plafox/plafox "$@"' "$dest/bin/plafox"
 for entry in Name=Plafox Icon=plafox 'Exec=/usr/bin/plafox %u' StartupWMClass=plafox-default; do
     grep -Fxq "$entry" "$apps/plafox.desktop"
@@ -49,11 +51,17 @@ if [[ $# == 1 ]]; then
     resources=$1/dist/bin/browser
     grep -Fxq -- '-brand-full-name = Plafox' "$resources/localization/en-US/branding/brand.ftl"
     cmp "$branding/plafox/content/about-logo.svg" "$resources/chrome/browser/content/branding/about-logo.svg"
+    grep -Fq 'PLANUX_CODEX_BROWSER' "$resources/modules/BrowserGlue.sys.mjs"
+    if grep -Fq 'PLANUX_CODEX_BROWSER' "$resources/chrome/browser/content/browser/browser-init.js"; then
+        echo 'Plafox must not initialize the workspace extension once per window' >&2
+        exit 1
+    fi
     for name in about firefox; do
         cmp "$branding/plafox/content/plafox-wordmark.svg" "$resources/chrome/browser/content/branding/$name-wordmark.svg"
     done
     if [[ -f $1/dist/plafox/omni.ja ]]; then
-        python3 "$pkg/check-locales.py" "$1/dist/plafox"
+        PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$src/../3rdparty/plafox/python/mozbuild" \
+          python3 "$pkg/check-locales.py" "$1/dist/plafox"
     fi
 fi
 echo 'Plafox package and desktop integration passed'

@@ -8,6 +8,10 @@ pref("widget.use-xdg-desktop-portal.file-picker", 2);
 // The desktop may run under C.UTF-8. A user-selected language takes precedence.
 pref("intl.locale.requested", "zh-CN,en-US");
 
+// Limit spare processes on small machines, without capping active sites.
+pref("dom.ipc.processPrelaunch.lowmem_mb", 8192);
+pref("browser.tabs.unloadOnLowMemory", true);
+
 // Open the local new tab page without a first-run promotion.
 pref("browser.aboutwelcome.enabled", false);
 pref("startup.homepage_welcome_url", "");

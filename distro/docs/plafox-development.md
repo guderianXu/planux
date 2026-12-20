@@ -43,14 +43,24 @@ git submodule status -- 3rdparty/plafox
 | 渲染、DOM、JavaScript 引擎 | `3rdparty/plafox/layout/`、`dom/`、`js/src/` |
 | Cargo 构建工具的宿主链接逻辑 | `3rdparty/plafox/build/cargo-linker` |
 | GCC 与 Rust bindgen 适配 | `3rdparty/plafox/build/moz.configure/bindgen.configure`、`config/makefiles/rust.mk`、`third_party/rust/bindgen/` |
-| Planux Codex Browser 内置扩展 | `3rdparty/plafox/browser/extensions/planux/`、`browser/base/content/browser-init.js` |
+| Planux Codex Browser 内置扩展 | `3rdparty/plafox/browser/extensions/planux/`、`browser/components/BrowserGlue.sys.mjs` |
 | 编译选项、启动器和默认偏好 | `distro/package/planux-plafox/` |
 
 ## 构建如何读取修改
 
 桌面构建复制 Plafox 的 Git 索引，在临时副本中导出当前工作树，包含已暂存和未暂存的编辑、
-文件删除以及未被忽略的新文件。Git 中的可执行权限会保留。源码树 ID、
-打包规则或共享窗口样式变化时，构建脚本会让 Plafox 的旧构建缓存失效。
+文件删除以及未被忽略的新文件。Git 中的可执行权限会保留。
+桌面构建对照上次成功构建的文件清单选择更新方式。
+
+| 改动 | 处理方式 |
+| --- | --- |
+| 启动脚本、桌面入口或默认偏好 | 仅重新安装 |
+| 已有界面脚本、样式、语言或品牌资源 | 导出差异，执行 `mach build faster` 和打包 |
+| 已有 C++、头文件或 Rust 源码 | 保留对象目录，交给 `mach build` 做依赖分析和增量编译 |
+| 文件新增、删除、移动、权限变化，或构建参数、共享样式变化 | 重新导出并清理包构建目录 |
+
+未识别的改动、超过 64 个文件的变更及中断的增量构建也会走完整流程。
+手动运行 `snapshot.sh` 时仅传入源码和输出路径，即可得到完整快照。
 共享样式只追加到 Buildroot 工作副本。当前版本使用 GCC 和 GNU ld，
 工具链选项和构建检查见 `distro/package/planux-plafox/`。
 
@@ -62,6 +72,7 @@ tmp=$(mktemp -d)
 bash distro/package/planux-plafox/snapshot.sh 3rdparty/plafox "$tmp/plafox.tar"
 tar -xOf "$tmp/plafox.tar" browser/config/version_display.txt
 bash distro/tests/desktop-policy.sh
+bash distro/tests/plafox-cache.sh
 bash distro/tests/plafox.sh
 bash distro/tests/dock-windows.sh --plafox
 ```
@@ -69,6 +80,21 @@ bash distro/tests/dock-windows.sh --plafox
 可将已生成浏览器资源的 `obj` 目录传给 `distro/tests/plafox.sh`，同时检查
 构建产物中的程序名、窗口标识、网页兼容标识和字标。Dock 单项测试使用模拟启动器，
 实际浏览器窗口和旧用户配置仍需在桌面会话里验证。
+
+## 内存和启动验证
+
+物理内存不超过 8 GiB 时，启用站点隔离的浏览器最多预留一个空闲内容进程。
+更大内存沿用上游的预留数量，活跃站点的进程分配不受此限制。低内存时由 Gecko
+选择可卸载的后台标签页。PlaAgent 软渲染工作区关闭新标签页和内容进程预加载。
+
+在 Linux 上用同一可执行文件对比两个版本的默认偏好。脚本交替启动临时配置，
+通过本机回环页面测量首次两次动画帧回调完成的时间，十秒后汇总进程树 PSS。
+这项无头测试无法验证桌面首帧、硬件解码或不同浏览器二进制之间的性能变化。
+
+```bash
+git show 79dddf2f70:distro/package/planux-plafox/planux-prefs.js > "$tmp/before.js"
+python3 distro/tests/plafox-performance.py /usr/bin/plafox --before "$tmp/before.js" --rounds 4
+```
 
 ## 导入基线
 

@@ -34,7 +34,14 @@ when available and requests ANGLE GL in Electron. GTK 3, WebKitGTK and Plafox
 control their own compositor. A driver setting cannot guarantee their backend.
 Explicit Vulkan requests outside Qt Wayland return 69. Invalid options return 64.
 On WSLg the non-Qt profiles remove the shell's private Qt directory and share
-the Mesa library paths. Only WebKitGTK and Tauri apply the DMA-BUF workaround.
+the Mesa library paths. WebKitGTK, Tauri and Plafox honor the WSLg DMA-BUF workaround.
+
+Plafox prefers Wayland when a Wayland display is available. In auto mode it
+respects MOZ_ENABLE_WAYLAND and a requested GDK backend. Hardware WebRender
+and video decoding remain subject to Gecko's driver checks. Software mode
+selects software WebRender and disables DMA-BUF and hardware decoding for
+that invocation. Check the compositor and hardware video decoding status in
+about:support, then verify the decoder during playback.
 
 ## Optional startup supervision
 
@@ -73,8 +80,8 @@ settings fail with 64. Files are never evaluated as shell commands.
 
 Display and Renderer accept the same values as the environment variables.
 The booleans accept true or false. Isolation applies to non-Qt apps and
-removes the private Plaos Qt path. WSLDisableDMABuf controls the WSLg
-WebKit workaround. Software rendering can still require it. Readiness
+removes the private Plaos Qt path. WSLDisableDMABuf controls DMA-BUF in
+the WSLg profiles above. Software mode still disables DMA-BUF. Readiness
 and retries require explicit watcher arguments and a cooperating program.
 
     planux-runtime doctor

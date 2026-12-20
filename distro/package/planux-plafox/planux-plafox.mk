@@ -25,6 +25,7 @@ PLANUX_PLAFOX_JOBS ?= $(PARALLEL_JOBS)
 define PLANUX_PLAFOX_EXTRACT_CMDS
 	$(if $(PLANUX_PLAFOX_SNAPSHOT),,bash "$(PLANUX_PLAFOX_PKGDIR)/snapshot.sh" "$(PLANUX_PLAFOX_CHECKOUT)" "$(@D)/source.tar")
 	$(TAR) -xf "$(or $(PLANUX_PLAFOX_SNAPSHOT),$(@D)/source.tar)" -C "$(@D)"
+	cp "$(or $(PLANUX_PLAFOX_SNAPSHOT),$(@D)/source.tar).tree" "$(@D)/.planux-tree"
 	grep -Fxq "$(PLANUX_PLAFOX_VERSION)" "$(@D)/browser/config/version_display.txt" || \
 		{ echo "Plafox checkout does not match Planux $(PLANUX_PLAFOX_VERSION)" >&2; exit 1; }
 endef
@@ -46,12 +47,14 @@ PLANUX_PLAFOX_MACH_ENV = $(TARGET_MAKE_ENV) env -u GIT_DIR \
 	MOZ_NOSPAM=1 MACH_BUILD_PYTHON_NATIVE_PACKAGE_SOURCE=none
 
 define PLANUX_PLAFOX_BUILD_CMDS
-	cd $(@D) && $(PLANUX_PLAFOX_MACH_ENV) "$(PLANUX_PLAFOX_PYTHON)" ./mach build -j$(PLANUX_PLAFOX_JOBS)
+	cd $(@D) && $(PLANUX_PLAFOX_MACH_ENV) "$(PLANUX_PLAFOX_PYTHON)" ./mach build -j$(PLANUX_PLAFOX_JOBS) \
+		$$(if test -f .planux-build-mode && grep -qx faster .planux-build-mode; then echo faster; fi)
 	bash "$(PLANUX_PLAFOX_PKGDIR)/check-gcc.sh" "$(@D)/obj"
 	cd $(@D) && "$(PLANUX_PLAFOX_PYTHON)" browser/branding/plafox/stage_zh_cn.py \
 		"$(PLANUX_PLAFOX_DL_DIR)/$(PLANUX_PLAFOX_SOURCE)" obj/dist/bin
 	cd $(@D) && $(PLANUX_PLAFOX_MACH_ENV) MOZ_CHROME_MULTILOCALE="en-US zh-CN" "$(PLANUX_PLAFOX_PYTHON)" ./mach package
-	"$(PLANUX_PLAFOX_PYTHON)" "$(PLANUX_PLAFOX_PKGDIR)/check-locales.py" "$(@D)/obj/dist/plafox"
+	PYTHONPATH="$(@D)/python/mozbuild" "$(PLANUX_PLAFOX_PYTHON)" "$(PLANUX_PLAFOX_PKGDIR)/check-locales.py" "$(@D)/obj/dist/plafox"
+	$(RM) $(@D)/.planux-build-mode
 endef
 
 define PLANUX_PLAFOX_INSTALL_TARGET_CMDS

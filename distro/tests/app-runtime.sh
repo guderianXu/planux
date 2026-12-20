@@ -54,6 +54,20 @@ actual=$("${base[@]}" PLANUX_APP_DISPLAY=xwayland ./plafox "${args[@]}")
 [[ $actual == "/usr/lib/plafox|x11||0
 |||
 $want" ]]
+plafox_env() {
+    "${base[@]}" "$@" "${run[@]}" plafox /bin/dash -c \
+        'echo "${MOZ_ENABLE_WAYLAND:-}|${PLANUX_PLAFOX_SOFTWARE:-}|${PLANUX_PLAFOX_NO_DMABUF:-}|${LIBGL_ALWAYS_SOFTWARE:-}"'
+}
+[[ $(plafox_env PLANUX_PLAFOX_SOFTWARE=1 PLANUX_PLAFOX_NO_DMABUF=1) == '1|||' ]]
+[[ $(plafox_env GDK_BACKEND=x11) == '0|||' ]]
+[[ $(plafox_env MOZ_ENABLE_WAYLAND=0) == '0|||' ]]
+[[ $(plafox_env WAYLAND_DISPLAY=) == '|||' ]]
+[[ $(plafox_env PLANUX_APP_RENDERER=software) == '1|1|1|1' ]]
+[[ $(plafox_env "${wsl[@]}") == '1||1|' ]]
+mkdir -p runtime/defaults
+echo WSLDisableDMABuf=false > runtime/defaults/gtk.conf
+[[ $(plafox_env "${wsl[@]}") == '1|||' ]]
+rm runtime/defaults/gtk.conf
 actual=$("${base[@]}" PLANUX_APP_DISPLAY=xwayland PLANUX_APP_RENDERER=software ./placode "${args[@]}")
 [[ $actual == "|x11||
 |1|1|

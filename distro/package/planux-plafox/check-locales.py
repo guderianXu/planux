@@ -2,18 +2,20 @@
 
 import sys
 from pathlib import Path
-from zipfile import ZipFile
+
+from mozpack.mozjar import JarReader
 
 
 def require(archive, name, *strings):
-    content = archive.read(name).decode("utf-8")
+    content = archive[name].read().decode("utf-8")
     for string in strings:
         if string not in content:
-            raise SystemExit(f"Missing {string!r} in {archive.filename}/{name}")
+            raise SystemExit(f"Missing {string!r} in {name}")
 
 
-root = Path(sys.argv[1])
-with ZipFile(root / "omni.ja") as toolkit, ZipFile(root / "browser/omni.ja") as browser:
+def check(root):
+    toolkit = JarReader(file=root / "omni.ja")
+    browser = JarReader(file=root / "browser/omni.ja")
     require(toolkit, "res/multilocale.txt", "en-US", "zh-CN")
     for locale in ("en-US", "zh-CN"):
         require(toolkit, "chrome/chrome.manifest", f"locale global {locale} ")
@@ -22,3 +24,7 @@ with ZipFile(root / "omni.ja") as toolkit, ZipFile(root / "browser/omni.ja") as 
         require(browser, f"localization/{locale}/browser/browser.ftl",
                 "planux-window-enter-fullscreen-button", "planux-window-exit-fullscreen-button")
     require(browser, "localization/zh-CN/browser/browser.ftl", "进入全屏", "退出全屏")
+
+
+if __name__ == "__main__":
+    check(Path(sys.argv[1]))

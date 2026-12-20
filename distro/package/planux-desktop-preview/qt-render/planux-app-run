@@ -158,9 +158,22 @@ if [ "$toolkit" != qt ]; then
             if [ "$mode" = software ]; then export WEBKIT_DISABLE_COMPOSITING_MODE=1; fi ;;
         plafox)
             export LD_LIBRARY_PATH="/usr/lib/plafox${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            unset PLANUX_PLAFOX_SOFTWARE PLANUX_PLAFOX_NO_DMABUF
+            if [ "$mode" = software ]; then
+                export PLANUX_PLAFOX_SOFTWARE=1 PLANUX_PLAFOX_NO_DMABUF=1
+            elif [ "$wsl" = 1 ] && [ "$dmabuf" = true ]; then
+                export PLANUX_PLAFOX_NO_DMABUF=1
+            fi
             case $display in
                 wayland) export MOZ_ENABLE_WAYLAND=1 ;;
                 xwayland) export MOZ_ENABLE_WAYLAND=0 ;;
+                auto)
+                    if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${MOZ_ENABLE_WAYLAND+x}" ]; then
+                        case ${GDK_BACKEND:-} in
+                            x11) export MOZ_ENABLE_WAYLAND=0 ;;
+                            ''|wayland) export MOZ_ENABLE_WAYLAND=1 ;;
+                        esac
+                    fi ;;
             esac ;;
         electron|placode)
             program=$1; shift

@@ -31,14 +31,66 @@ refresh_base() {
   refresh_package planux-btop "$(input_digest "$source_dir/package/planux-btop")"
 }
 
-refresh_desktop() {
-  local style qt packages package recipe features development symbol plafox_tree
-  refresh_base
+refresh_plafox() {
+  local pkg="$source_dir/package/planux-plafox" version build stamp="$output_dir/.planux-plafox-cache"
+  local recipe install previous= action tree result archive toolchain
+  version=$(awk '$1=="PLANUX_PLAFOX_VERSION" {print $3}' "$pkg/planux-plafox.mk")
+  [[ $version =~ ^[0-9][A-Za-z0-9.-]+$ ]] || return 1
+  build="$output_dir/build/planux-plafox-$version"
   export PLANUX_PLAFOX_SNAPSHOT="$output_dir/planux-plafox-source.tar"
-  plafox_tree=$(bash "$source_dir/package/planux-plafox/snapshot.sh" \
-    "$source_dir/../3rdparty/plafox" "$PLANUX_PLAFOX_SNAPSHOT") || return 1
+  archive=$PLANUX_PLAFOX_SNAPSHOT
+  install=$(input_digest "$pkg/plafox" "$pkg/plafox.desktop" "$pkg/planux-prefs.js")
+  recipe=$(find "$pkg" -type f ! -name plafox ! -name plafox.desktop ! -name planux-prefs.js \
+    ! -name '*.pyc' -print0 | sort -z | xargs -0 sha256sum | sha256sum)
+  toolchain=$(awk '/^BR2_(TOOLCHAIN_|GCC_VERSION|RUST_|TARGET_OPTIMIZATION|PACKAGE_(HOST_RUST|LIBGTK3|ICU))/' "$output_dir/.config")
+  recipe=$(printf '%s\n' "$recipe" "$1" "$toolchain" "${PLANUX_PLAFOX_LLVM_DIR:-}" \
+    "${PLANUX_PLAFOX_GCC_RESOURCE_DIR:-}" "${PLANUX_PLAFOX_PYTHON:-}" "${PLANUX_PLAFOX_TOOLS_PATH:-}" | sha256sum)
+  if [[ -f $stamp && $(head -1 "$stamp") == "$recipe" && -f $build/.stamp_built &&
+        -s $build/obj/dist/bin/libxul.so && -f $build/obj/faster/Makefile && -f $build/.planux-tree &&
+        ! -e $build/.planux-build-mode ]]; then
+    previous=$(<"$build/.planux-tree")
+  fi
+  result=$(bash "$pkg/snapshot.sh" "$source_dir/../3rdparty/plafox" "$archive" "$previous") || return 1
+  read -r action tree <<< "$result"
+  [[ $tree =~ ^[a-f0-9]{40,64}$ ]] || return 1
+  # An independent re-extraction must never consume the older full archive.
+  if [[ $action != full && ( ! -s $archive || ! -f $archive.tree || $(<"$archive.tree") != "$tree" ) ]]; then
+    unset PLANUX_PLAFOX_SNAPSHOT
+  fi
+  case $action in
+    cached)
+      if [[ $(tail -1 "$stamp") != "$install" ]]; then
+        "${br[@]}" planux-plafox-clean-for-reinstall || return 1
+      fi ;;
+    faster|build)
+      "${br[@]}" planux-plafox-clean-for-rebuild || return 1
+      printf '%s\n' "$action" > "$build/.planux-build-mode" || return 1
+      tar -mxf "$archive.delta" -C "$build" || return 1
+      if tar -tf "$archive.delta" | grep -Fx 'browser/themes/linux/browser.css' >/dev/null; then
+        python3 "$source_dir/window-style/generate.py" web >> "$build/browser/themes/linux/browser.css" || return 1
+      fi
+      printf '%s\n' "$tree" > "$build/.planux-tree" || return 1 ;;
+    full)
+      if [[ ! -f $stamp || $(head -1 "$stamp") != "$recipe" || ! -f $archive.base ||
+            $(<"$archive.base") != "$tree" || -e $build/.stamp_built || -e $build/.planux-build-mode ||
+            ( -f $build/.planux-tree && $(<"$build/.planux-tree") != "$tree" ) ]]; then
+        "${br[@]}" planux-plafox-dirclean || return 1
+      fi ;;
+    *) return 1 ;;
+  esac
+  if [[ $action != cached ]]; then
+    mv -f "$archive.next" "$archive.files" || return 1
+    printf '%s\n' "$tree" > "$archive.base" || return 1
+  fi
+  printf '%s\n' "$recipe" "$install" > "$stamp"
+}
+
+refresh_desktop() {
+  local style qt packages package recipe features development symbol
+  refresh_base
   refresh_package tzdata "$(grep '^BR2_TARGET_\(LOCALTIME\|TZ_\)' "$output_dir/.config")"
   style=$(input_digest "$source_dir/window-style")
+  refresh_plafox "$style" || return 1
   qt=$(grep -E '^BR2_PACKAGE_QT6(BASE|WAYLAND)' "$output_dir/.config")
   # Enabling Qt Test also requires a matching host Test library and qmltestrunner.
   features=$(awk '/^BR2_PACKAGE_HOST_QT6BASE/ {print}' "$output_dir/.config")
@@ -49,7 +101,7 @@ refresh_desktop() {
   for package in qt6declarative qt6shadertools qt6svg; do
     refresh_package "$package" "$development" "$qt"
   done
-  packages=(planux-clash-verge planux-desktop-preview planux-portal planux-codex-desktop planux-placode planux-dbusmenu planux-plafox planux-librime planux-rime-data
+  packages=(planux-clash-verge planux-desktop-preview planux-portal planux-codex-desktop planux-placode planux-dbusmenu planux-librime planux-rime-data
             planux-session planux-greeter planux-desktop-menu planux-cjk-font planux-inter planux-player
             planux-nvidia planux-cuda planux-ninja python-nvidia-ml-py python-nvitop)
   if grep -qx 'BR2_PACKAGE_PLANUX_SWAY=y' "$output_dir/.config"; then
@@ -77,7 +129,6 @@ refresh_desktop() {
       planux-player) refresh_package "$package" "$recipe" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-greeter) refresh_package "$package" "$recipe" "$style" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-Intro.svg")" ;;
-      planux-plafox) refresh_package "$package" "$recipe" "$style" "$plafox_tree" ;;
       planux-placode) refresh_package "$package" "$recipe" "$placode_ref" ;;
       *) refresh_package "$package" "$recipe" ;;
     esac

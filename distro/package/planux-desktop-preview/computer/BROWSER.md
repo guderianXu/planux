@@ -9,8 +9,8 @@
 
 ## 开发与验证
 
-Plafox 源码入口在 browser/base/content/browser-init.js。仅 PLANUX_CODEX_BROWSER=1 的专属配置启用内置扩展，扩展在 browser/extensions/planux。系统安装的原生消息宿主只接受指定扩展，转发到当前工作区临时目录中的 Unix 套接字。工作区在运行状态下才接收操控请求，不开放浏览器调试端口。
+Plafox 源码入口在 browser/components/BrowserGlue.sys.mjs。仅 PLANUX_CODEX_BROWSER=1 的专属配置启用内置扩展，扩展在 browser/extensions/planux。系统安装的原生消息宿主只接受指定扩展，转发到当前工作区临时目录中的 Unix 套接字。工作区在运行状态下才接收操控请求，不开放浏览器调试端口。
 
 桌面和网页统一通过 BrowserSession.qml 调用 plaos 工具。浏览器共享按会话标识分配用户私有 Unix 套接字，每个连接保存独立的截图代次，操作在工作区上串行执行。预览使用共享内存 Wayland 缓冲，客户端按需请求变更后的 PNG。远程网页不接收主桌面画面。
 
-在安装包的 Planux 图形环境运行 python3 3rdparty/plaagent/tests/codex-browser.py。它会在临时 HOME 下使用回环模拟模型、本地页面、临时 Plafox 和网页服务，不需要付费模型。发布时用同一版 Plafox 源码和 Planux 工作区组件，修改扩展要同步更新 manifest 版本和 browser-init.js 中的版本。
+在安装包的 Planux 图形环境运行 python3 3rdparty/plaagent/tests/codex-browser.py。它会在临时 HOME 下使用回环模拟模型、本地页面、临时 Plafox 和网页服务，不需要付费模型。发布时用同一版 Plafox 源码和 Planux 工作区组件，修改扩展要同步更新 manifest 版本和 BrowserGlue.sys.mjs 中的版本。
