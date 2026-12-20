@@ -15,6 +15,7 @@ globalThis.ChromeUtils = {
 globalThis.Services = {
   prefs: { getIntPref: (_, fallback) => fallback ?? 600000, getBoolPref: () => true },
   focus: {},
+  env: { get: () => "" },
   console: { logStringMessage() {} },
 };
 globalThis.Ci = { nsITimer: { TYPE_REPEATING_SLACK_LOW_PRIORITY: 4 } };
@@ -26,6 +27,7 @@ globalThis.Cc = {
         initWithCallback(callback, period, type) {
           assert.equal(period, 60000);
           assert.equal(type, 4);
+          this.delay = period;
           this.fire = callback;
         },
         cancel() { this.cancelled = true; },
@@ -270,5 +272,72 @@ assert.equal(await underway, 0);
 win.inactive = false;
 assert.equal(unloader.getIdleTabsForWindow(win).length, 3);
 console.log("Plafox stale batches, navigation, media, veto, cancellation and exclusivity passed");
+
+const realNow = Date.now;
+let now = realNow();
+Date.now = () => now;
+const recent = Array.from({ length: 1000 }, () => makeTab(0));
+const pending = Object.assign(makeTab(7200000), { pending: true });
+const pinned = Object.assign(makeTab(7200000), { pinned: true });
+const active = Object.assign(makeTab(7200000), { selected: true });
+win.gBrowser.tabs = {
+  *[Symbol.iterator]() {
+    scans++;
+    yield* [active, pending, pinned];
+    yield* recent;
+  },
+};
+win.gBrowser.prepareDiscardBrowser = async () => {};
+scans = 0;
+calls.length = 0;
+unloader.setMemorySaverEnabled(true);
+const adaptive = timers.at(-1);
+now += adaptive.delay;
+adaptive.fire();
+assert.equal(adaptive.delay, 29 * 60000);
+assert.equal(scans, 1);
+assert.equal(calls.length, 0);
+now += adaptive.delay;
+adaptive.fire();
+await Promise.resolve();
+assert.equal(adaptive.delay, 60000);
+assert.equal(scans, 2);
+assert.deepEqual(calls, [recent[0]]);
+console.log("Plafox 1000 recent tabs: two scans in 30 simulated minutes, one discard");
+
+// A timer can fire slightly before the wall-clock deadline.
+calls.length = 0;
+const almostIdle = makeTab(1800000 - 25000);
+win.gBrowser.tabs = [almostIdle];
+adaptive.fire();
+assert.equal(adaptive.delay, 25000);
+now += adaptive.delay - 1;
+adaptive.fire();
+assert.equal(adaptive.delay, 1000);
+assert.equal(calls.length, 0);
+now += adaptive.delay;
+adaptive.fire();
+await Promise.resolve();
+assert.deepEqual(calls, [almostIdle]);
+assert.equal(adaptive.delay, 60000);
+
+win.gBrowser.tabs = [makeTab(300000), makeTab(120000)];
+for (const type of ["TabOpen", "TabSelect", "TabUnpinned", "SSTabRestored", "deactivate", "unload"]) {
+  adaptive.fire();
+  assert.equal(adaptive.delay, 25 * 60000);
+  win.dispatchEvent(new Event(type));
+  assert.equal(adaptive.delay, 60000, type);
+}
+win.gBrowser.tabs.push(Object.assign(makeTab(2000000), { soundPlaying: true }));
+adaptive.fire();
+assert.equal(adaptive.delay, 60000, "media may stop at any time");
+win.gBrowser.tabs.pop();
+adaptive.fire();
+assert.equal(adaptive.delay, 25 * 60000);
+unloader.setMemorySaverEnabled(false);
+assert.ok(adaptive.cancelled);
+assert.equal(unloader._resumeSaver, null);
+Date.now = realNow;
+console.log("Plafox adaptive wake events and timer cleanup passed");
 console.log("Plafox memory saver, form protection, veto retry and cancellation passed");
 console.log("Plafox tab protection, races and memory watcher recovery passed");

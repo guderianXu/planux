@@ -64,7 +64,8 @@ class Menu:
         self.event(row[0], "clicked")
         self.event(item, "closed")
 
-    def performance(self, can_sleep, command=None, *, saver=False, kept=False, batch=0):
+    def performance(self, can_sleep, command=None, *, saver=False, kept=False, batch=0,
+                    delay=None, choose=None):
         parent = self.open("Plafox")
         submenu = self.children("Plafox", parent)["性能"][0]
         self.event(submenu, "opened")
@@ -88,6 +89,32 @@ class Menu:
 
             rows = wait_for(f"performance menu, sleep enabled={can_sleep}", ready)
             print(next(key for key in rows if key.startswith("图形信息（")), flush=True)
+            if delay is not None:
+                label = "自动休眠等待时间"
+                menu = rows[label][0]
+                self.event(menu, "opened")
+                self.remote.AboutToShow(menu, signature="i", timeout=5)
+                try:
+                    def options():
+                        items = self.children("Plafox", parent)["性能"][2]
+                        row = next(item for item in items if item[0] == menu)
+                        entries = {str(item[1]["label"]): item for item in row[2] if item[1].get("label")}
+                        for minutes in (10, 30, 60):
+                            entry = entries.get(f"{minutes} 分钟")
+                            if not entry or entry[1].get("toggle-type") != "radio":
+                                return None
+                            if entry[1].get("toggle-state") != int(minutes == delay):
+                                return None
+                        return entries
+
+                    entries = wait_for(f"automatic idle delay {delay} minutes", options)
+                    if choose is not None:
+                        target = entries[f"{choose} 分钟"]
+                        if not target[1].get("enabled", True):
+                            raise RuntimeError(f"Delay {choose} unexpectedly disabled")
+                        self.event(target[0], "clicked")
+                finally:
+                    self.event(menu, "closed")
             if command:
                 if not rows[command][1].get("enabled", True):
                     raise RuntimeError(f"{command} unexpectedly disabled")
@@ -121,8 +148,10 @@ def local_page(enabled):
                   <script>
                   window.payload = new Uint8Array(48 * 1024 * 1024);
                   window.payload.fill(7);
-                  requestAnimationFrame(() =>
-                    fetch(location.pathname + '/ready?' + performance.timeOrigin, {cache: 'no-store'}))
+                  window.addEventListener('load', () => {
+                    requestAnimationFrame(() => requestAnimationFrame(() =>
+                      fetch(location.pathname + '/ready?' + performance.timeOrigin, {cache: 'no-store'})));
+                  }, {once: true});
                   </script>""")
             else:
                 self.send_error(404)
@@ -140,7 +169,7 @@ def local_page(enabled):
             thread.join()
 
 
-def exercise(state, proc, loaded, automatic, batch):
+def exercise(state, proc, loaded, automatic, batch, deadline):
     bus = dbus.SessionBus()
 
     def windows():
@@ -178,6 +207,25 @@ def exercise(state, proc, loaded, automatic, batch):
     if loaded is not None:
         if not loaded.wait(15):
             raise RuntimeError("Test page did not load")
+        if deadline:
+            first.performance(False, "自动休眠空闲标签页")
+            first.performance(False, "标签页内存详情", saver=True)
+            started = time.monotonic()
+            loaded.clear()
+            first.performance(True, saver=True)
+            # A fixed one-minute poll would miss 135 s and sleep the tab at 180 s.
+            time.sleep(123)
+            first.performance(True, saver=True)
+            time.sleep(15)
+            first.performance(False, saver=True)
+            elapsed = time.monotonic() - started
+            if elapsed >= 165:
+                raise RuntimeError(f"Missed the idle deadline ({elapsed:.1f}s)")
+            first.click("窗口", check_tabs(first, True), "上一个标签页")
+            if not loaded.wait(15):
+                raise RuntimeError("The automatically discarded tab did not reload")
+            print(f"Plafox 135s adaptive timer and reload passed (checked at {elapsed:.1f}s)")
+            return
         if batch:
             first.performance(False, "保持当前标签页唤醒")
             for i in range(3):
@@ -244,7 +292,9 @@ def exercise(state, proc, loaded, automatic, batch):
               else "Plafox idle tab sleep and restore passed")
         return
 
-    first.performance(False, "自动休眠空闲标签页")
+    first.performance(False, delay=30, choose=10)
+    first.performance(False, "自动休眠空闲标签页", delay=10)
+    first.performance(False, saver=True, delay=10, choose=60)
     item = check_tabs(first, False)
     first.click("窗口", item, "复制当前标签页")
     item = check_tabs(first, True)
@@ -255,8 +305,9 @@ def exercise(state, proc, loaded, automatic, batch):
     first.click("文件", file_menu, "新建窗口")
     second = Menu(bus, wait_for("second active menu", lambda: active(first.path), 40), proc.pid)
     wait_for("second window localization", lambda: "窗口" in second.layout())
-    second.performance(False, "自动休眠空闲标签页", saver=True)
-    second.performance(False)
+    second.performance(False, saver=True, delay=60, choose=30)
+    second.performance(False, "自动休眠空闲标签页", saver=True, delay=30)
+    second.performance(False, delay=30)
     item = check_tabs(second, False)
     second.event(item, "closed")
     before = windows()[first.path]["maximized"]
@@ -288,11 +339,12 @@ if __name__ == "__main__":
     modes.add_argument("--idle-tab", action="store_true", help="Sleep and reload an isolated loopback page")
     modes.add_argument("--memory-saver", action="store_true", help="Exercise automatic sleep and exclusions")
     modes.add_argument("--batch-tabs", action="store_true", help="Sleep three tabs alongside a protected tab")
+    modes.add_argument("--saver-deadline", action="store_true", help="Test a 135-second idle threshold")
     args = parser.parse_args()
     if not os.environ.get("WAYLAND_DISPLAY") or not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         parser.error("Run inside a Plaos Wayland test session with a session bus")
     with tempfile.TemporaryDirectory(prefix="plafox-menu-") as tmp, local_page(
-        args.idle_tab or args.memory_saver or args.batch_tabs
+        args.idle_tab or args.memory_saver or args.batch_tabs or args.saver_deadline
     ) as (url, loaded):
         profile = Path(tmp) / "profile"
         profile.mkdir()
@@ -305,6 +357,8 @@ if __name__ == "__main__":
             settings += 'user_pref("network.proxy.type", 0);\n'
         if args.memory_saver:
             settings += 'user_pref("browser.plafox.memorySaver.delayMs", 3000);\n'
+        if args.saver_deadline:
+            settings += 'user_pref("browser.plafox.memorySaver.delayMs", 135000);\n'
         (profile / "user.js").write_text(settings)
         env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    GDK_BACKEND="wayland", MOZ_ENABLE_WAYLAND="1")
@@ -312,7 +366,7 @@ if __name__ == "__main__":
         browser = subprocess.Popen([args.binary.resolve(), "-no-remote", "-profile", profile,
                                     url], env=env)
         try:
-            exercise(args.state, browser, loaded, args.memory_saver, args.batch_tabs)
+            exercise(args.state, browser, loaded, args.memory_saver, args.batch_tabs, args.saver_deadline)
         finally:
             browser.terminate()
             try:

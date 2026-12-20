@@ -93,17 +93,26 @@ function browserWindow(count) {
   const observers = new Set();
   const prefs = {
     enabled: false,
+    delay: 1800000,
+    minimum: 600000,
+    setIntPref(key, value) {
+      assert.equal(key, "browser.plafox.memorySaver.delayMs");
+      this.delay = value;
+      for (const update of observers) update();
+    },
     getBoolPref() { return this.enabled; },
     setBoolPref(_, value) {
       this.enabled = value;
       for (const update of observers) update();
     },
-    prefIsLocked: () => false,
+    prefIsLocked(key) { return this.locked === key; },
     addObserver: (_, update) => observers.add(update),
     removeObserver: (_, update) => observers.delete(update),
   };
   win.windowUtils = { layerManagerType: "Test renderer" };
   const TabUnloader = {
+    get memorySaverDelay() { return Math.max(prefs.delay, prefs.minimum); },
+    get minimumIdleDelay() { return prefs.minimum; },
     isKeptAwake: tab => !!tab.kept,
     setKeepAwake(tab, value) { tab.kept = value; },
     getIdleTabsForWindow(target) {
@@ -183,12 +192,37 @@ const batch = perf.getElementById("plafox-sleep-batch");
 popup.dispatchEvent(new Event("popupshowing"));
 const saver = perf.getElementById("plafox-memory-saver");
 const keep = perf.getElementById("plafox-keep-awake");
+const delayPref = "browser.plafox.memorySaver.delayMs";
+const short = perf.getElementById("plafox-saver-10");
+const normal = perf.getElementById("plafox-saver-30");
+const long = perf.getElementById("plafox-saver-60");
+assert.equal(normal.checked, "true");
+short.dispatchEvent(new Event("command"));
+assert.equal(perf.prefs.delay, 600000);
+assert.equal(short.checked, "true");
+assert.equal(normal.checked, undefined);
+assert.equal(perf.prefs.enabled, false);
+perf.prefs.minimum = 1200000;
+perf.prefs.setIntPref(delayPref, 1800000);
+assert.equal(short.disabled, true);
+short.dispatchEvent(new Event("command"));
+assert.equal(perf.prefs.delay, 1800000);
+perf.prefs.locked = delayPref;
+perf.prefs.setIntPref(delayPref, 2100000);
+assert.ok(short.disabled && normal.disabled && long.disabled);
+assert.ok(!short.checked && !normal.checked && !long.checked);
+long.dispatchEvent(new Event("command"));
+assert.equal(perf.prefs.delay, 2100000);
+perf.prefs.locked = null;
+perf.prefs.setIntPref(delayPref, 1800000);
 assert.equal(saver.checked, undefined);
 saver.dispatchEvent(new Event("command"));
 assert.equal(saver.checked, "true");
 perf.prefs.setBoolPref("browser.plafox.memorySaver.enabled", false);
 assert.equal(saver.checked, undefined);
 perf.win.inactive = true;
+long.dispatchEvent(new Event("command"));
+assert.equal(perf.prefs.delay, 1800000);
 keep.dispatchEvent(new Event("command"));
 saver.dispatchEvent(new Event("command"));
 assert.equal(perf.prefs.enabled, false);
@@ -223,6 +257,8 @@ perf.change("TabClose");
 assert.equal(batch.disabled, true);
 assert.equal(batch.l10nId, "plafox-sleep-batch");
 popup.dispatchEvent(new Event("popuphidden"));
+long.dispatchEvent(new Event("command"));
+assert.equal(perf.prefs.delay, 1800000);
 assert.equal(perf.observers.size, 0);
 assert.equal(perf.change("TabAttrModified"), 0);
 for (const [id, url] of [

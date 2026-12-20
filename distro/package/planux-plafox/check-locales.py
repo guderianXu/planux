@@ -21,7 +21,7 @@ def check(root):
             "getIdleTabForWindow", "unloadIdleTabForWindow", "setMemorySaverEnabled", "isKeptAwake",
             "getIdleTabsForWindow", "unloadIdleTabsForWindow")
     require(browser, "modules/BrowserGlue.sys.mjs", "PLANUX_APP_TRACE", "Plafox graphics",
-            "browser.plafox.memorySaver.enabled")
+            "browser.plafox.memorySaver.enabled", "browser.plafox.memorySaver.delayMs")
     for locale in ("en-US", "zh-CN"):
         require(toolkit, "chrome/chrome.manifest", f"locale global {locale} ")
         require(browser, "chrome/chrome.manifest", f"locale branding {locale} ")
@@ -31,6 +31,7 @@ def check(root):
                 "plafox-application-menu =",
                 "plafox-performance =", "plafox-graphics-active =", "plafox-sleep-tab =",
                 "plafox-memory-saver =", "plafox-keep-awake =",
+                "plafox-saver-delay =", "plafox-saver-minutes =",
                 "plafox-sleep-batch =", "plafox-sleep-batch-count =",
                 *(f"plafox-window-{name} =" for name in (
                     "menu", "minimize", "maximize", "restore", "exit-fullscreen",
@@ -39,6 +40,7 @@ def check(root):
             "进入全屏", "退出全屏", "复制当前标签页", "上一个标签页", "下一个标签页")
     require(browser, "chrome/browser/content/browser/browser.xhtml",
             'id="plafox-window-popup"', 'id="plafox-performance-popup"',
+            *(f'id="plafox-saver-{minutes}"' for minutes in (10, 30, 60)),
             'id="plafox-memory-saver"', 'id="plafox-keep-awake"', 'id="plafox-sleep-batch"')
     require(browser, "chrome/browser/content/browser/browser-menubar.js",
             "plafox-next-tab", "about:support#graphics", "about:unloads", "about:processes")

@@ -103,11 +103,13 @@ python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/stat
 python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json" --idle-tab
 python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json" --memory-saver
 python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json" --batch-tabs
+python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json" --saver-deadline
 ```
 
 测试使用临时配置启动独立实例，核对菜单服务所属进程，再通过 D-Bus 发送打开、
 点击和关闭事件。检查标签页命令的可用性、菜单编号、多窗口归属、失焦命令以及
-最小化和最大化切换。测试期间保持测试窗口在前台。它不会操作已有的浏览器窗口。
+最小化和最大化切换。第一条命令还会验证 10、30、60 分钟的单选状态以及新窗口
+是否继承等待时间。测试期间保持测试窗口在前台。它不会操作已有的浏览器窗口。
 还需在顶栏用鼠标和键盘展开、切换和关闭菜单，检查 Alt 回退、全屏返回和跨屏拖动。
 
 第二条命令专测「Plafox → 性能 → 休眠一个空闲标签页」。它仅在临时配置中将
@@ -126,6 +128,10 @@ python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/stat
 切回均收到重新加载信号，回到受保护的原网页时没有新信号。每页写入 48 MiB，
 进程树的 PSS 还包括内容进程开销。另用 `bash distro/tests/plafox.sh` 验证
 1,000 个模拟标签页的遍历次数、候选顺序、五页上限和操作中断。
+
+第五条命令约需两分半钟。它在临时配置中把自动阈值设为 135 秒，手动阈值设为零。
+第 123 秒检查手动休眠命令仍可用，第 138 秒左右复查该页已休眠，随后切回验证
+重新加载。按固定的 60 秒间隔检查要等到第 180 秒才会处理该页。
 
 从终端以 `PLANUX_APP_TRACE=1 /usr/bin/plafox -no-remote -profile "$tmp/profile"`
 启动新实例（先创建空的配置目录），查看 `Plafox graphics` 日志。对照「性能」
@@ -148,11 +154,22 @@ python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/stat
 中止剩余操作。自动休眠只遍历一次标签页列表，仍在保存会话后单独复核目标。
 
 「自动休眠空闲标签页」默认关闭，开关保存在当前配置的
-`browser.plafox.memorySaver.enabled`。开启时整个浏览器共用一个低优先级定时器，
-默认每分钟检查一次前台窗口。每次最多休眠一个空闲至少 30 分钟的合格网页。
-`browser.plafox.memorySaver.delayMs` 可调整自动阈值，实际阈值不会短于
-`browser.tabs.min_inactive_duration_before_unload`。关闭时停止检查，正在等待会话
-保存的定时操作也会取消。网页拒绝卸载后，经过一个自动休眠周期才再次尝试该页。
+`browser.plafox.memorySaver.enabled`。「自动休眠等待时间」提供 10、30、60 分钟
+三个选项，默认 30 分钟。各窗口共用 `browser.plafox.memorySaver.delayMs`，实际
+阈值不会短于 `browser.tabs.min_inactive_duration_before_unload`。低于下限的选项
+会禁用，锁定偏好时不可改动。自定义值不匹配任何预设时保留原值，不勾选预设。
+
+开启时整个浏览器共用一个低优先级定时器，每次只在前台窗口中尝试休眠一个网页。
+通常每分钟检查一次。如果后台网页都未达到阈值，在同一次遍历中计算最早到期时间，
+按剩余时长安排下次检查，最短间隔为 1 秒。若定时器提前触发，仍以实际空闲时间为准。
+打开、切换、取消固定或恢复标签页以及窗口失焦时恢复常规检查。
+有达到阈值的网页时继续定期检查，以便识别停止播放等状态变化。关闭或调整等待
+时间会取消正在等待会话保存的自动操作。网页拒绝卸载后，经过一个自动休眠周期
+才再次尝试该页。
+
+开启 `PLANUX_APP_TRACE=1` 后，`Plafox memory saver` 日志中的 `nextCheckMs`
+为本轮计划的下次检查间隔，`ready` 表示是否有候选网页。网页可以在保存状态时
+拒绝卸载，因此仍需切回验证恢复行为。该日志不记录网页标题或地址。
 
 手动和定时休眠在保存会话前后都检查表单缓存。网页脚本自行保存的草稿可能无法识别。
 「保持当前标签页唤醒」只标记该标签页，不保存网址，不随浏览器重启恢复。
