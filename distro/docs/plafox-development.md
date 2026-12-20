@@ -102,6 +102,7 @@ bash distro/tests/dock-windows.sh --plafox
 python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json"
 python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json" --idle-tab
 python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json" --memory-saver
+python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json" --batch-tabs
 ```
 
 测试使用临时配置启动独立实例，核对菜单服务所属进程，再通过 D-Bus 发送打开、
@@ -120,6 +121,12 @@ python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/stat
 等待该网页自动休眠，关闭自动休眠，再切回并验证重新加载。手动和自动测试都在
 相同的标签页组合下采样 PSS。默认配置仍需以真实等待时间检查休眠时机。
 
+第四条命令将原网页标记为保持唤醒，再通过「窗口」菜单复制三次。切到内存详情页
+前后分别核对批量菜单的数量为 2 和 3。执行「休眠 3 个空闲标签页」后，检查三次
+切回均收到重新加载信号，回到受保护的原网页时没有新信号。每页写入 48 MiB，
+进程树的 PSS 还包括内容进程开销。另用 `bash distro/tests/plafox.sh` 验证
+1,000 个模拟标签页的遍历次数、候选顺序、五页上限和操作中断。
+
 从终端以 `PLANUX_APP_TRACE=1 /usr/bin/plafox -no-remote -profile "$tmp/profile"`
 启动新实例（先创建空的配置目录），查看 `Plafox graphics` 日志。对照「性能」
 菜单中的实际渲染器和图形信息页，检查窗口协议、WebRender、DMA-BUF 和硬件视频
@@ -132,8 +139,13 @@ python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/stat
 更大内存沿用上游的预留数量，活跃站点的进程分配不受此限制。低内存时由 Gecko
 选择可卸载的后台标签页。PlaAgent 软渲染工作区关闭新标签页和内容进程预加载。
 性能菜单的手动休眠只处理前台窗口中空闲至少 10 分钟（默认值）的普通 HTTP(S)
-网页。每次最多卸载一个，跳过固定、分屏、隐私、正在发声、画中画和实时通信等
-标签页。切回后需要重新加载，网页内存中的临时状态可能丢失。
+网页。单页命令只处理最久未访问的合格网页。批量命令按空闲时间从长到短选出
+最多 5 个网页，不足 2 个时禁用。两项命令都跳过固定、分屏、隐私、正在发声、
+画中画和实时通信等标签页。切回后需要重新加载，网页内存中的临时状态可能丢失。
+
+菜单展开时只保留本次候选。点击后重新核对名单，逐页保存并复核状态。处理中发生
+导航、页面开始播放或拒绝卸载时跳过该页，不另选网页补位。切换标签页或窗口时
+中止剩余操作。自动休眠只遍历一次标签页列表，仍在保存会话后单独复核目标。
 
 「自动休眠空闲标签页」默认关闭，开关保存在当前配置的
 `browser.plafox.memorySaver.enabled`。开启时整个浏览器共用一个低优先级定时器，

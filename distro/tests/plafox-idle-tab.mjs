@@ -42,7 +42,7 @@ const { TabUnloader: unloader } = await import(
   "../../3rdparty/plafox/browser/components/tabbrowser/TabUnloader.sys.mjs"
 );
 const calls = [];
-const win = {
+const win = Object.assign(new EventTarget(), {
   document: { hasFocus: () => !win.inactive },
   gBrowser: {
     tabs: [],
@@ -53,7 +53,7 @@ const win = {
       return !tab.veto;
     },
   },
-};
+});
 function makeTab(age) {
   return {
     ownerDocument: win.document,
@@ -199,5 +199,76 @@ assert.equal(unloader.isDiscardable(entry), false);
 assert.equal(calls.length, 3);
 unloader.setKeepAwake(protectedTab, false);
 assert.equal(unloader.isDiscardable((await unloader.getSortedTabs())[0]), true);
+
+const many = Array.from({ length: 1000 }, (_, i) => makeTab(2000000 + i * 100));
+const mixed = [3, 4, 9, 1, 4, 2, 8, 4, 4].map(age =>
+  Object.assign(makeTab(0), { lastAccessed: 10000 - age })
+);
+mixed[2].pinned = true;
+win.gBrowser.tabs = mixed;
+const sorted = mixed.filter(tab => !tab.pinned).sort((a, b) => a.lastAccessed - b.lastAccessed);
+for (const [index, tab] of unloader.getIdleTabsForWindow(win).entries()) {
+  assert.equal(tab, sorted[index], "equal timestamps retain tab strip order");
+}
+let scans = 0;
+win.gBrowser.tabs = {
+  *[Symbol.iterator]() {
+    scans++;
+    yield* many;
+  },
+};
+win.gBrowser.prepareDiscardBrowser = async () => {};
+calls.length = 0;
+unloader.setMemorySaverEnabled(true);
+timers.at(-1).fire();
+await Promise.resolve();
+assert.equal(scans, 1);
+assert.deepEqual(calls, [many.at(-1)]);
+unloader.setMemorySaverEnabled(false);
+calls.length = 0;
+const targets = unloader.getIdleTabsForWindow(win);
+assert.deepEqual(targets, many.slice(-5).reverse());
+assert.equal(await unloader.unloadIdleTabsForWindow(win, [...targets, many[0]]), 0);
+assert.equal(await unloader.unloadIdleTabsForWindow(win, targets), 5);
+assert.deepEqual(calls, targets);
+assert.equal(scans, 3, "one menu scan and one command scan for the entire batch");
+console.log("Plafox 1000-tab scan counts, oldest-first order and batch limit passed");
+
+calls.length = 0;
+win.gBrowser.tabs = targets;
+targets[0].pinned = true;
+assert.equal(await unloader.unloadIdleTabsForWindow(win, targets), 0);
+targets[0].pinned = false;
+const prepared = [];
+win.gBrowser.prepareDiscardBrowser = async tab => {
+  prepared.push(tab);
+  if (tab === targets[0]) {
+    targets[1].linkedBrowser.browsingContext.currentWindowGlobal = {};
+    targets[2].soundPlaying = true;
+    targets[3].veto = true;
+  }
+};
+assert.equal(await unloader.unloadIdleTabsForWindow(win, targets), 2);
+assert.deepEqual(prepared, [targets[0], targets[3], targets[4]]);
+assert.deepEqual(calls, prepared);
+
+for (const event of ["TabSelect", "deactivate"]) {
+  calls.length = 0;
+  win.gBrowser.tabs = [makeTab(910000), makeTab(890000), makeTab(880000)];
+  win.gBrowser.prepareDiscardBrowser = async tab => {
+    if (tab === win.gBrowser.tabs[1]) win.dispatchEvent(new Event(event));
+  };
+  assert.equal(await unloader.unloadIdleTabsForWindow(win, win.gBrowser.tabs), 1);
+  assert.deepEqual(calls, [win.gBrowser.tabs[0]]);
+}
+win.gBrowser.prepareDiscardBrowser = () => new Promise(resolve => { finish = resolve; });
+const underway = unloader.unloadIdleTabsForWindow(win, win.gBrowser.tabs);
+assert.equal(await unloader.unloadIdleTabsForWindow(win, win.gBrowser.tabs), 0);
+win.inactive = true;
+finish();
+assert.equal(await underway, 0);
+win.inactive = false;
+assert.equal(unloader.getIdleTabsForWindow(win).length, 3);
+console.log("Plafox stale batches, navigation, media, veto, cancellation and exclusivity passed");
 console.log("Plafox memory saver, form protection, veto retry and cancellation passed");
 console.log("Plafox tab protection, races and memory watcher recovery passed");

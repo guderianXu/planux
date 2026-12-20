@@ -64,7 +64,7 @@ class Menu:
         self.event(row[0], "clicked")
         self.event(item, "closed")
 
-    def performance(self, can_sleep, command=None, *, saver=False, kept=False):
+    def performance(self, can_sleep, command=None, *, saver=False, kept=False, batch=0):
         parent = self.open("Plafox")
         submenu = self.children("Plafox", parent)["性能"][0]
         self.event(submenu, "opened")
@@ -76,6 +76,9 @@ class Menu:
                     raise RuntimeError("Performance menu changed identity")
                 rows = {str(row[1]["label"]): row for row in children if row[1].get("label")}
                 if bool(rows["休眠一个空闲标签页"][1].get("enabled", True)) != can_sleep:
+                    return None
+                label = f"休眠 {batch} 个空闲标签页" if batch else "批量休眠空闲标签页"
+                if label not in rows or bool(rows[label][1].get("enabled", True)) != bool(batch):
                     return None
                 for label, expected in (("自动休眠空闲标签页", saver), ("保持当前标签页唤醒", kept)):
                     props = rows[label][1]
@@ -137,7 +140,7 @@ def local_page(enabled):
             thread.join()
 
 
-def exercise(state, proc, loaded, automatic):
+def exercise(state, proc, loaded, automatic, batch):
     bus = dbus.SessionBus()
 
     def windows():
@@ -175,6 +178,34 @@ def exercise(state, proc, loaded, automatic):
     if loaded is not None:
         if not loaded.wait(15):
             raise RuntimeError("Test page did not load")
+        if batch:
+            first.performance(False, "保持当前标签页唤醒")
+            for i in range(3):
+                loaded.clear()
+                first.click("窗口", check_tabs(first, i > 0), "复制当前标签页")
+                if not loaded.wait(15):
+                    raise RuntimeError(f"Duplicate {i + 1} did not load")
+            first.performance(True, "标签页内存详情", batch=2)
+            time.sleep(5)
+            before, n_before = memory(proc.pid)
+            first.performance(True, "休眠 3 个空闲标签页", batch=3)
+            time.sleep(5)
+            first.performance(False)
+            after, n_after = memory(proc.pid)
+            print(f"Batch PSS: {before:.1f} MiB ({n_before} processes) -> "
+                  f"{after:.1f} MiB ({n_after} processes), delta {after - before:+.1f} MiB")
+            for i in range(3):
+                loaded.clear()
+                first.click("窗口", check_tabs(first, True), "上一个标签页")
+                if not loaded.wait(15):
+                    raise RuntimeError(f"Sleeping tab {i + 1} did not reload")
+            loaded.clear()
+            first.click("窗口", check_tabs(first, True), "上一个标签页")
+            first.performance(True, kept=True, batch=3)
+            if loaded.wait(1):
+                raise RuntimeError("The protected tab reloaded during batch sleep")
+            print("Plafox batch sleep, three reloads and protected tab passed")
+            return
         if automatic:
             first.performance(False, "保持当前标签页唤醒")
             first.performance(False, "自动休眠空闲标签页", kept=True)
@@ -256,11 +287,12 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--idle-tab", action="store_true", help="Sleep and reload an isolated loopback page")
     modes.add_argument("--memory-saver", action="store_true", help="Exercise automatic sleep and exclusions")
+    modes.add_argument("--batch-tabs", action="store_true", help="Sleep three tabs alongside a protected tab")
     args = parser.parse_args()
     if not os.environ.get("WAYLAND_DISPLAY") or not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         parser.error("Run inside a Plaos Wayland test session with a session bus")
     with tempfile.TemporaryDirectory(prefix="plafox-menu-") as tmp, local_page(
-        args.idle_tab or args.memory_saver
+        args.idle_tab or args.memory_saver or args.batch_tabs
     ) as (url, loaded):
         profile = Path(tmp) / "profile"
         profile.mkdir()
@@ -280,7 +312,7 @@ if __name__ == "__main__":
         browser = subprocess.Popen([args.binary.resolve(), "-no-remote", "-profile", profile,
                                     url], env=env)
         try:
-            exercise(args.state, browser, loaded, args.memory_saver)
+            exercise(args.state, browser, loaded, args.memory_saver, args.batch_tabs)
         finally:
             browser.terminate()
             try:

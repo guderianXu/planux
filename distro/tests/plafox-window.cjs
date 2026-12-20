@@ -106,12 +106,15 @@ function browserWindow(count) {
   const TabUnloader = {
     isKeptAwake: tab => !!tab.kept,
     setKeepAwake(tab, value) { tab.kept = value; },
-    getIdleTabForWindow(target) {
+    getIdleTabsForWindow(target) {
       assert.equal(target, win);
-      return browser.candidate;
+      return browser.candidates || [];
     },
     async unloadIdleTabForWindow(target, tab) {
       slept.push([target, tab]);
+    },
+    async unloadIdleTabsForWindow(target, tabs) {
+      slept.push([target, ...tabs]);
     },
   };
   const pending = [];
@@ -121,7 +124,11 @@ function browserWindow(count) {
     ChromeUtils: { importESModule: () => ({ TabUnloader }) },
     document: {
       getElementById, addEventListener: (type, fn) => fn(), hasFocus: () => !win.inactive,
-      l10n: { setAttributes: (node, id, args) => { node.renderer = args.renderer; } },
+      l10n: { setAttributes(node, id, args) {
+        node.renderer = args?.renderer;
+        node.count = args?.count;
+        node.l10nId = id;
+      } },
     },
   });
   return {
@@ -172,6 +179,7 @@ first.check("restore", true);
 const perf = browserWindow(1);
 const popup = perf.getElementById("plafox-performance-popup");
 const sleep = perf.getElementById("plafox-sleep-tab");
+const batch = perf.getElementById("plafox-sleep-batch");
 popup.dispatchEvent(new Event("popupshowing"));
 const saver = perf.getElementById("plafox-memory-saver");
 const keep = perf.getElementById("plafox-keep-awake");
@@ -192,12 +200,28 @@ keep.dispatchEvent(new Event("command"));
 assert.equal(keep.checked, undefined);
 assert.equal(perf.getElementById("plafox-graphics").renderer, "Test renderer");
 assert.equal(sleep.disabled, true);
-perf.browser.candidate = perf.browser.visibleTabs[0];
+assert.equal(batch.disabled, true);
+perf.browser.candidates = [perf.browser.visibleTabs[0]];
 assert.equal(perf.change("TabUnpinned"), 1);
 assert.equal(sleep.disabled, false);
 sleep.dispatchEvent(new Event("command"));
 sleep.dispatchEvent(new Event("command"));
-assert.deepEqual(perf.slept, [[perf.win, perf.browser.candidate]]);
+assert.deepEqual(perf.slept, [[perf.win, ...perf.browser.candidates]]);
+assert.equal(batch.disabled, true);
+perf.browser.candidates = [{}, {}, {}];
+perf.change("TabUnpinned");
+assert.equal(batch.disabled, false);
+assert.equal(batch.count, 3);
+assert.equal(batch.l10nId, "plafox-sleep-batch-count");
+batch.dispatchEvent(new Event("command"));
+batch.dispatchEvent(new Event("command"));
+sleep.dispatchEvent(new Event("command"));
+assert.equal(perf.slept.length, 2);
+assert.deepEqual(perf.slept[1], [perf.win, ...perf.browser.candidates]);
+perf.browser.candidates = [];
+perf.change("TabClose");
+assert.equal(batch.disabled, true);
+assert.equal(batch.l10nId, "plafox-sleep-batch");
 popup.dispatchEvent(new Event("popuphidden"));
 assert.equal(perf.observers.size, 0);
 assert.equal(perf.change("TabAttrModified"), 0);
