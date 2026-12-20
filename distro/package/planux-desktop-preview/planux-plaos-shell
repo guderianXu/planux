@@ -39,4 +39,9 @@ case "${MACOS_DESKTOP_RENDER_MODE:?}" in
         export QT_QUICK_BACKEND=software MACOS_SHELL_RENDER_MODE=software ;;
     *) exit 2 ;;
 esac
+if [ "${PLANUX_DESKTOP:-}" = plaos-wsl ] && [ -n "${PLANUX_DEV_SHELL_BINARY:-}" ]; then
+    binary=$PLANUX_DEV_SHELL_BINARY
+    unset PLANUX_DEV_SHELL_BINARY PLANUX_DEV_SHELL_WRAPPER
+    exec "$binary" "$@"
+fi
 exec /usr/bin/macos-desktop-shell "$@"

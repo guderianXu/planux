@@ -28,6 +28,10 @@ endef
 PLANUX_CLASH_VERGE_POST_PATCH_HOOKS += PLANUX_CLASH_VERGE_WINDOW_STYLE
 
 define PLANUX_CLASH_VERGE_CONFIGURE_CMDS
+	cp $(PLANUX_CLASH_VERGE_PKGDIR)/icons/* $(@D)/source/src-tauri/icons/
+	for theme in light dark; do \
+		cp $(PLANUX_CLASH_VERGE_PKGDIR)/flower.svg $(@D)/source/src/assets/image/icon_$$theme.svg || exit 1; \
+	done
 	$(INSTALL) -d $(@D)/source/src-tauri/sidecar $(@D)/source/src-tauri/resources
 	cp -a "$(@D)/upstream/usr/lib/Clash Verge/resources/." $(@D)/source/src-tauri/resources/
 	for core in verge-mihomo verge-mihomo-alpha; do \
@@ -64,7 +68,15 @@ define PLANUX_CLASH_VERGE_INSTALL_TARGET_CMDS
 		$(@D)/upstream/usr/bin/verge-mihomo-alpha $(TARGET_DIR)/usr/bin/
 	$(INSTALL) -d "$(TARGET_DIR)/usr/lib/Clash Verge/resources"
 	cp -a "$(@D)/upstream/usr/lib/Clash Verge/resources/." "$(TARGET_DIR)/usr/lib/Clash Verge/resources/"
-	cp -a $(@D)/upstream/usr/share/icons $(TARGET_DIR)/usr/share/
+	for size in 32 128 256 512; do \
+		case $$size in \
+			256) icon=128x128@2x ;; \
+			512) icon=icon ;; \
+			*) icon=$${size}x$$size ;; \
+		esac; \
+		$(INSTALL) -D -m 0644 $(PLANUX_CLASH_VERGE_PKGDIR)/icons/$$icon.png \
+			$(TARGET_DIR)/usr/share/icons/hicolor/$${size}x$$size/apps/clash-verge.png || exit 1; \
+	done
 	$(INSTALL) -D -m 0644 $(PLANUX_CLASH_VERGE_PKGDIR)/clash-verge.desktop \
 		$(TARGET_DIR)/usr/share/applications/clash-verge.desktop
 endef

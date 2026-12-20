@@ -1,0 +1,158 @@
+#!/usr/bin/python3 -I
+"""Try a prebuilt Planux x86-64 EFI kernel and matching modules for one boot."""
+import argparse
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import uuid
+
+MODULES = Path("/lib/modules")
+EFI = Path("/sys/firmware/efi/efivars")
+GUID = "-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+
+
+def require(condition, reason):
+    if not condition:
+        raise SystemExit(reason)
+
+
+def run(*args):
+    return subprocess.check_output(args, text=True, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                                                         "LC_ALL": "C"}).strip()
+
+
+def trusted(path):
+    for item in (path, *path.parents):
+        info = item.lstat()
+        require(info.st_uid == 0 and not info.st_mode & 0o022 and not item.is_symlink(),
+                f"Use root-owned staging without writable parents or links: {item}")
+
+
+def inspect(kernel, modules, privileged=False):
+    if privileged:
+        trusted(kernel)
+        trusted(modules)
+    with kernel.open("rb") as stream:
+        header = stream.read(65536)
+    require(header[:2] == b"MZ" and header[0x202:0x206] == b"HdrS", "Not an EFI Linux bzImage")
+    pe = int.from_bytes(header[60:64], "little")
+    require(header[pe:pe+6] == b"PE\0\0\x64\x86", "Expected x86-64 PE")
+    offset = 0x200 + int.from_bytes(header[0x20e:0x210], "little")
+    release = header[offset:].split(b"\0")[0].partition(b" ")[0].decode("ascii")
+    require(re.fullmatch(r"[0-9][A-Za-z0-9_.+-]{0,95}", release) and modules.name == release,
+            "Kernel and module directory versions differ")
+    require(modules.is_dir() and not modules.is_symlink(), "Expected a modules_install directory")
+    count = 0
+    for path in modules.rglob("*"):
+        if privileged:
+            info = path.lstat()
+            require(info.st_uid == 0 and not info.st_mode & 0o022, f"Untrusted module file: {path}")
+        require(not path.is_symlink() and (path.is_file() or path.is_dir()),
+                f"Remove links or special files from staging: {path}")
+        if re.search(r"\.ko(\.(xz|gz|zst))?$", path.name):
+            require(run("modinfo", "-F", "vermagic", path).partition(" ")[0] == release,
+                    f"Incompatible module: {path}")
+            count += 1
+    require(count and (modules / "modules.order").is_file(), "Incomplete module set")
+    return release
+
+
+def variable(name):
+    return (EFI / (name + GUID)).read_bytes()[4:]
+
+
+def next_boot():
+    try:
+        value = variable("BootNext")
+    except FileNotFoundError:
+        return None
+    require(len(value) == 2, "Invalid BootNext")
+    return f"{int.from_bytes(value, 'little'):04X}"
+
+
+def trial(kernel, modules, esp):
+    release = inspect(kernel, modules, privileged=True)
+    require(next_boot() is None, "BootNext already set")
+    require(run("findmnt", "-nro", "FSTYPE", "-M", esp) == "vfat", "Mount the Planux ESP first")
+    device = run("findmnt", "-nro", "SOURCE", "-M", esp)
+    root = run("findmnt", "-nro", "SOURCE", "-M", "/")
+    root_id = uuid.UUID(run("blkid", "-s", "PARTUUID", "-o", "value", root))
+    esp_id = uuid.UUID(run("blkid", "-s", "PARTUUID", "-o", "value", device))
+    disk, part = run("lsblk", "-ndo", "PKNAME,PARTN", device).split()
+    require(part.isdecimal() and Path(disk).name == disk, "Expected a physical EFI partition")
+    order = variable("BootOrder")
+    require(len(order) >= 2, "Missing default boot entry")
+    default = variable(f"Boot{int.from_bytes(order[:2], 'little'):04X}")
+    options = f"root=PARTUUID={root_id}"
+    require(esp_id.bytes_le in default and options.encode("utf-16-le") in default
+            and r"\EFI\Planux\linux.efi".encode("utf-16-le") in default
+            and (esp / "EFI/Planux/linux.efi").is_file(), "Cannot verify default Planux boot entry")
+    target = MODULES / release
+    loader = f"linux-{release}.efi"
+    dest = esp / "EFI/Planux" / loader
+    require(release != os.uname().release and not target.exists() and not dest.exists()
+            and not target.is_symlink() and not dest.is_symlink(),
+            "Use a new, unique kernel release")
+    shutil.copytree(modules, target, symlinks=True)
+    run("depmod", "-a", release)
+    with dest.open("xb") as out, kernel.open("rb") as src:
+        shutil.copyfileobj(src, out)
+    os.sync()
+    require(hashlib.sha256(kernel.read_bytes()).digest() == hashlib.sha256(dest.read_bytes()).digest(),
+            "EFI copy verification failed")
+    label = "Planux-dev-" + uuid.uuid4().hex[:12]
+    run("efibootmgr", "--create-only", "--disk", "/dev/" + disk, "--part", part,
+        "--label", label, "--loader", "\\EFI\\Planux\\" + loader, "--unicode", options + " rw noresume")
+    matches = re.findall(r"^Boot([0-9A-Fa-f]{4})\*?\s+" + label + r"\b", run("efibootmgr"), re.M)
+    require(len(matches) == 1 and variable("BootOrder") == order and next_boot() is None,
+            "Failed to verify new entry or boot order")
+    number = matches[0].upper()
+    entry = variable("Boot" + number)
+    require(esp_id.bytes_le in entry and loader.encode("utf-16-le") in entry
+            and options.encode("utf-16-le") in entry, "Invalid trial entry")
+    run("efibootmgr", "--bootnext", number)
+    require(next_boot() == number, "BootNext verification failed")
+    print("One-time boot", number, release, "Default unchanged. No reboot requested.")
+
+
+def cancel():
+    number = next_boot()
+    require(number and re.search(r"^Boot" + number + r"\*?\s+Planux-dev-[0-9a-f]{12}\b",
+                                 run("efibootmgr"), re.M), "No Planux development trial pending")
+    run("efibootmgr", "--delete-bootnext")
+    require(next_boot() is None, "Failed to clear BootNext")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    commands.add_parser("cancel")
+    for action in ("check", "trial"):
+        p = commands.add_parser(action)
+        p.add_argument("kernel", type=Path)
+        p.add_argument("modules", type=Path)
+        if action == "trial":
+            p.add_argument("--esp", type=Path, required=True)
+    args = parser.parse_args()
+    if args.action == "check":
+        print(inspect(args.kernel.absolute(), args.modules.absolute()))
+        return
+    require(os.geteuid() == 0 and EFI.is_dir(), "Requires root on a native UEFI system")
+    with Path("/run/planux-dev-boot.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.action == "cancel":
+            cancel()
+        else:
+            trial(args.kernel.absolute(), args.modules.absolute(), args.esp.resolve())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(str(exc))

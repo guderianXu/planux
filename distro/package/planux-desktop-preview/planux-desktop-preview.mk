@@ -60,7 +60,8 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 		0100-wsl-clipboard.patch 0101-dock-exit.patch 0102-terminal-ui.patch 0103-dock-dismiss.patch \
 		0104-printing.patch 0105-placode-menu.patch 0106-client-title-frame.patch \
 		0107-unified-windows.patch 0108-shared-motion.patch 0109-application-lifecycle.patch 0110-plaagent.patch \
-		0111-screenshot-tools.patch 0112-screenshot-interface.patch 0113-finder-screenshots.patch
+		0111-screenshot-tools.patch 0112-screenshot-interface.patch 0113-finder-screenshots.patch \
+		0114-mapped-launch-windows.patch
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/placode_menu.h $(@D)/linux-desktop/src/
 	$(INSTALL) -m 0644 $(PLANUX_PRINT_DIR)/printing.h $(@D)/linux-desktop/src/
 	$(INSTALL) -m 0644 $(PLANUX_PRINT_DIR)/PrinterSettingsPane.qml $(@D)/linux-desktop/qml/MacosDesktop/

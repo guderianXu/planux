@@ -67,6 +67,9 @@ export GSETTINGS_BACKEND=keyfile WEBKIT_DISABLE_DMABUF_RENDERER=1
 unset MACOS_DESKTOP_SESSION_MODE QSG_RHI_BACKEND QT_QUICK_BACKEND MACOS_DESKTOP_GPU_CLIENTS
 unset MACOS_SHELL_VULKAN_DEVICE_UUID PLANUX_RENDER_NODE PLANUX_SHELL_READY
 trap 'rm -rf "$runtime"' EXIT
+if [ -n "${PLANUX_DEV_SHELL_WRAPPER:-}" ]; then
+    trap 'exit 143' TERM
+fi
 gpu=/usr/lib/plaos-wsl/gpu
 adapter=${MESA_D3D12_DEFAULT_ADAPTER_NAME:-}
 gpu_environment() {
@@ -83,7 +86,7 @@ probe_gpu() {
 }
 run_desktop() {
     dbus-run-session -- /usr/bin/macos-desktop-compositor \
-        --shell /usr/libexec/planux-plaos-shell \
+        --shell "${PLANUX_DEV_SHELL_WRAPPER:-/usr/libexec/planux-plaos-shell}" \
         --state-json "$XDG_RUNTIME_DIR/plaos/state.json" \
         --ime-rime --ime-helper /usr/bin/macos-desktop-ime-engine \
         --ime-state-json "$XDG_RUNTIME_DIR/plaos/ime-state.json" "$@" 2>"$runtime/session.log"

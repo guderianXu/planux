@@ -1,0 +1,34 @@
+--- a/linux-desktop/src/applications/application_model.cpp
++++ b/linux-desktop/src/applications/application_model.cpp
+@@ -1999,6 +1999,12 @@
+     QStringList windowOnlyOrder;
+     for (const QVariant &value : windows) {
+         QVariantMap record = value.toMap();
++        // A known desktop ID can match an xdg toplevel before its first buffer
++        // or after hide(). Keep those surfaces in the compositor backend for
++        // binding, but never confirm a launch or focus them from the app list.
++        // Legacy backends omit mapped. Minimized windows remain restorable.
++        if (!record.value(QStringLiteral("mapped"), true).toBool()
++            || record.value(QStringLiteral("closing")).toBool()) continue;
+         const qint64 pid = record.value(QStringLiteral("pid")).toLongLong();
+         if (pid == QCoreApplication::applicationPid()) continue;
+         const int matched = m_windowIdentity.match(record);
+--- a/linux-desktop/tests/probes/launch_model.cpp
++++ b/linux-desktop/tests/probes/launch_model.cpp
+@@ -55,7 +55,15 @@
+  check(model.lifecycleFor("a").value("phase") == "running");
+  // Use fresh model for each lifecycle; no real launch, socket, bus or process control.
+  ApplicationModel window(rows,{},nullptr,fake);check(window.launchSelected("a"));check(spin([&]{return entered.available()>0;}));entered.acquire();
+- window.updateWindowSnapshot({QVariantMap{{"desktopId","a"},{"windowId",42},{"minimized",true}}},{},{},true,{});
++ QVariantMap hidden{{"desktopId","a"},{"windowId",41},{"mapped",false},{"mru",99}};
++ QVariantMap closing{{"desktopId","a"},{"windowId",43},{"mapped",true},{"closing",true}};
++ window.updateWindowSnapshot({hidden,closing},{},{},true,{});
++ check(window.nativeWindowsForDesktopId("a").isEmpty());
++ check(window.lifecycleFor("a").value("phase")=="starting");
++ QVariantMap minimized{{"desktopId","a"},{"windowId",42},{"mapped",true},{"minimized",true}};
++ window.updateWindowSnapshot({hidden,closing,minimized},{},{},true,{});
++ check(window.nativeWindowsForDesktopId("a").size()==1);
++ check(window.nativeWindowsForDesktopId("a").first().toMap().value("windowId").toInt()==42);
+  release.release();check(spin([&]{return !LaunchModelProbe::busy(window);}));check(window.stateForTitle("a")=="minimized");check(!LaunchModelProbe::pending(window));
+  ApplicationModel quit(rows,{},nullptr,fake);check(quit.launchSelected("a"));check(spin([&]{return entered.available()>0;}));entered.acquire();LaunchModelProbe::quit(quit);
+  check(quit.lifecycleFor("a").value("phase") == "quitting");

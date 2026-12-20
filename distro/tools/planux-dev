@@ -1,0 +1,418 @@
+#!/usr/bin/python3
+"""Build and try Planux desktop apps without modifying the installed system."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+APPS = {
+    "player": ("planux-player", "视频播放器"),
+    "cleaner": ("planux-desktop-preview/cleaner", "磁盘清理"),
+}
+RUNNER = Path("/usr/libexec/planux-qt-run")
+DATA = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share").absolute()
+CACHE = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache").absolute() / "planux-dev"
+MARK = "X-Planux-Dev-Release="
+SHELL = ("shell", "finder", "settings", "dock", "topbar")
+SHELL_BIN = "macos-desktop-shell"
+
+
+def prepare_vterm(repo, folder):
+    spec = repo / "distro/package/planux-vterm/planux-vterm.hash"
+    algorithm, digest, name = spec.read_text().split()
+    if algorithm != "sha256" or Path(name).name != name:
+        raise SystemExit("Unsupported libvterm source")
+    log = folder / "build.log"
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        archive = Path(temp) / name
+        logged(["curl", "-fsSL", "--max-time", "120", "-o", archive,
+                "https://www.leonerd.org.uk/code/libvterm/" + name], log)
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
+            raise SystemExit("libvterm checksum mismatch")
+        with tarfile.open(archive) as bundle:
+            bundle.extractall(temp, filter="data")
+        src = Path(temp) / name.removesuffix(".tar.gz")
+        objects = []
+        for c in sorted((src / "src").glob("*.c")):
+            obj = c.with_suffix(".o")
+            logged(["cc", "-fPIC", "-O2", "-I", src / "include", "-c", c, "-o", obj], log)
+            objects.append(obj)
+        (src / "lib").mkdir()
+        logged(["ar", "rcs", src / "lib/libvterm.a", *objects], log)
+        logged(["rsync", "-rc", src / "include", src / "lib", folder / "vterm"], log)
+
+
+def session(repo, folder, releases, entry, args):
+    request = folder / "restart"
+    with (folder / "session.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if args.command != "restart":
+                raise SystemExit("Development session already running")
+            request.touch()
+            print("Restart requested")
+            return
+        if args.command == "restart":
+            raise SystemExit("No managed development session")
+        request.unlink(missing_ok=True)
+        with (folder / "run.log").open("ab") as log:
+            supervise(repo, releases, entry, request, log, args.wsl)
+
+
+def supervise(repo, releases, entry, request, log, nested):
+    def shutdown(signum, frame):
+        raise SystemExit(128 + signum)
+
+    def event(message):
+        line = time.strftime("[%F %T] ") + (rev or "system") + " " + message
+        print(line, flush=True)
+        log.write((line + "\n").encode())
+        log.flush()
+
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, shutdown)
+    fallback = None
+    while True:
+        rev = active(entry) if fallback is None else fallback
+        binary = releases / rev / SHELL_BIN if rev else Path("/usr/bin") / SHELL_BIN
+        env = os.environ.copy()
+        command = [binary, "--preview"]
+        if nested:
+            command = ["/bin/dash", repo / "distro/tools/plaos-wsl"]
+            env["PLANUX_DEV_SHELL_WRAPPER"] = str(repo / "distro/package/planux-desktop-preview/planux-plaos-shell")
+            env["PLANUX_DEV_SHELL_BINARY"] = str(binary)
+        event("launch " + ("wsl" if nested else "preview"))
+        try:
+            proc = subprocess.Popen(command, env=env, start_new_session=True,
+                                    stdout=log, stderr=subprocess.STDOUT)
+        except OSError as error:
+            event(str(error))
+            code = 127
+        else:
+            try:
+                while proc.poll() is None and not request.exists():
+                    time.sleep(0.2)
+                if request.exists():
+                    request.unlink()
+                    event("restart requested")
+                    fallback = None
+                    continue
+                code = proc.returncode
+            finally:
+                if proc.poll() is None:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                        proc.wait()
+        event(f"exit {code}")
+        if code == 0:
+            return
+        if fallback is not None or not rev or code in (-signal.SIGTERM, -signal.SIGINT, -signal.SIGHUP):
+            raise SystemExit(code if code > 0 else 128 - code)
+        fallback = (releases / rev / "previous").read_text()
+        if fallback and (not fallback.startswith("rev-") or Path(fallback).name != fallback):
+            raise SystemExit("Invalid fallback")
+        event("retry once with " + (fallback or "system"))
+
+
+def report(folder, repo, app, current):
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        info = {"app": app, "active": current, "kernel": os.uname().release,
+                "commit": git(repo, "rev-parse", "HEAD")}
+        (Path(tmp) / "info.json").write_text(json.dumps(info, indent=2))
+        for log in folder.glob("*.log"):
+            with log.open("rb") as src:
+                src.seek(max(0, log.stat().st_size - 65536))
+                (Path(tmp) / log.name).write_bytes(src.read())
+        with tempfile.NamedTemporaryFile(dir=folder, prefix="report-", suffix=".tar.gz", delete=False) as out:
+            with tarfile.open(fileobj=out, mode="w:gz") as tar:
+                for item in Path(tmp).iterdir():
+                    tar.add(item, arcname=item.name)
+            print(out.name)
+
+
+def build_shell(repo, folder, jobs):
+    module = repo / "3rdparty/plaos"
+    if not (module / ".git").exists() or git(module, "rev-parse", "HEAD") != git(repo, "rev-parse", ":3rdparty/plaos"):
+        raise SystemExit("Check the pinned Plaos checkout with init --plaos")
+    log = folder / "build.log"
+    # Run the package's own preparation hook in a disposable tree. Only
+    # propagate changed files so Ninja keeps unaffected object files.
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        stage = Path(tmp)
+        shutil.copytree(module / "linux-desktop", stage / "linux-desktop",
+                        ignore=shutil.ignore_patterns("build", "build-*", ".git"))
+        (stage / "distro").symlink_to(repo / "distro")
+        (stage / "prepare.mk").write_text(r"""
+BR2_EXTERNAL_PLANUX_PATH := distro
+INSTALL := install
+PLANUX_WINDOW_STYLE := python3 distro/window-style/generate.py
+APPLY_PATCHES = ./patches
+include distro/package/planux-desktop-preview/planux-desktop-preview.mk
+.PHONY: prepare
+prepare:
+	$(PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE)
+""")
+        script = stage / "patches"
+        script.write_text("""#!/bin/sh
+set -eu
+dest=$1
+pkg=$2
+shift 2
+for p do
+    echo "$p"
+    patch --batch --forward --fuzz=0 -p1 -d "$dest" < "$pkg/$p"
+done
+""")
+        script.chmod(0o700)
+        logged(["make", "-C", stage, "-f", "prepare.mk", "prepare"], log)
+        source = folder / "source"
+        logged(["rsync", "-rc", "--delete", str(stage / "linux-desktop") + "/", source], log)
+    out = folder / "ninja"
+    vterm = folder / "vterm" if (folder / "vterm/lib/libvterm.a").exists() else Path("/usr")
+    configure = ["cmake", "-S", source, "-B", out, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug",
+            "-DBUILD_TESTING=OFF", "-DMACOS_DESKTOP_ENABLE_WAYLAND=OFF",
+            "-DMACOS_DESKTOP_ENABLE_QT_COMPOSITOR=OFF",
+            "-DMACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT=ON",
+            "-DMACOS_DESKTOP_ENABLE_NATIVE_COMPONENTS=OFF",
+            "-DWAYLAND_PROTOCOLS_DIR=/usr/share/wayland-protocols",
+            "-DPLANUX_WAYLAND_PROTOCOLS_DIR=/usr/share/wayland-protocols",
+            "-DVTERM_ROOT=" + os.getenv("VTERM_ROOT", str(vterm))]
+    stamp = folder / "configure.json"
+    options = json.dumps(list(map(str, configure)))
+    if not (out / "build.ninja").exists() or not stamp.exists() or stamp.read_text() != options:
+        logged(configure + ["-UVTERM_INCLUDE_DIR", "-UVTERM_STATIC_LIBRARY"], log)
+        stamp.write_text(options)
+    logged(["cmake", "--build", out, "--target", SHELL_BIN, "-j", str(jobs)], log)
+    return out / SHELL_BIN
+
+
+def repository():
+    if os.getenv("PLANUX_REPO"):
+        return Path(os.environ["PLANUX_REPO"]).resolve()
+    for folder in (Path.cwd(), *Path.cwd().parents, Path(__file__).resolve().parent.parent.parent):
+        if (folder / "distro/package/planux-player/CMakeLists.txt").is_file():
+            return folder
+    return Path.home() / "src/planux"
+
+
+def git(repo, *args):
+    return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+
+
+def sync(repo, args):
+    if args.command == "init" and not repo.exists():
+        subprocess.run(["git", "clone", "--", args.url, repo], check=True)
+    if Path(git(repo, "rev-parse", "--show-toplevel")).resolve() != repo:
+        raise SystemExit("Expected a Planux repository root")
+    if not (repo / "distro/package/planux-player/CMakeLists.txt").is_file():
+        raise SystemExit("Missing Planux sources")
+    if args.command == "pull":
+        if git(repo, "status", "--porcelain", "--ignore-submodules=none"):
+            raise SystemExit("Local changes detected. Review git status before pulling.")
+        subprocess.run(["git", "-C", repo, "pull", "--ff-only", "--no-rebase",
+                        "--no-recurse-submodules"], check=True)
+    if args.cleaner:
+        module = repo / "3rdparty/plaos"
+        if (module / ".git").exists() and git(module, "status", "--porcelain"):
+            raise SystemExit("Local Plaos changes detected. Review 3rdparty/plaos before updating.")
+        subprocess.run(["git", "-C", repo, "submodule", "update", "--init",
+                        "--checkout", "--", "3rdparty/plaos"], check=True)
+    print(repo, git(repo, "rev-parse", "--short", "HEAD"))
+
+
+def logged(command, log):
+    print("+", *command, flush=True)
+    with log.open("ab") as out:
+        out.write(time.strftime("\n[%F %T] ").encode() + os.fsencode(str(command)) + b"\n")
+        out.flush()
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+            for line in proc.stdout:
+                out.write(line)
+                sys.stdout.buffer.write(line)
+                sys.stdout.buffer.flush()
+    if proc.returncode:
+        print(f"Exit {proc.returncode}. See {log}", file=sys.stderr)
+        raise SystemExit(proc.returncode if proc.returncode > 0 else 128 - proc.returncode)
+
+
+def build(repo, app, folder, jobs):
+    source = repo / "distro/package" / APPS[app][0]
+    if not (source / "CMakeLists.txt").is_file():
+        raise SystemExit(f"Missing {source}. Run init or set PLANUX_REPO.")
+    if app == "cleaner":
+        ref = git(repo, "rev-parse", ":3rdparty/plaos")
+        module = repo / "3rdparty/plaos"
+        if not (module / ".git").exists() or git(module, "rev-parse", "HEAD") != ref:
+            raise SystemExit("Plaos is missing or mismatched. Review it, then run init --cleaner.")
+    log = folder / "build.log"
+    if not (folder / "build.ninja").exists():
+        logged(["cmake", "-S", source, "-B", folder, "-G", "Ninja",
+                "-DCMAKE_BUILD_TYPE=Debug"], log)
+    target = "planux-" + app
+    logged(["cmake", "--build", folder, "--target", target, "-j", str(jobs)], log)
+    return folder / target
+
+
+def active(entry):
+    if not entry.exists():
+        return ""
+    for line in entry.read_text().splitlines():
+        if line.startswith(MARK):
+            value = line[len(MARK):]
+            if value.startswith("rev-") and Path(value).name == value:
+                return value
+    raise SystemExit(f"Refusing to overwrite unrelated desktop entry {entry}")
+
+
+def select(entry, releases, rev, app):
+    if not rev:
+        entry.unlink()
+        return
+    if not rev.startswith("rev-") or Path(rev).name != rev:
+        raise SystemExit("Invalid release")
+    binary = releases / rev / (SHELL_BIN if app == "shell" else "planux-" + app)
+    if not os.access(binary, os.X_OK):
+        raise SystemExit(f"Missing executable {binary}")
+    if app == "shell":
+        with tempfile.NamedTemporaryFile("w", dir=releases, delete=False) as f:
+            f.write(MARK + rev + "\n")
+        os.replace(f.name, entry)
+        return
+    # Desktop Entry Exec has two escaping layers. Quote the path as one argument.
+    path = str(binary)
+    if any(c in path for c in '\r\n%"$`\\'):
+        raise SystemExit("Unsupported character in XDG data path")
+    args = " %F" if app == "player" else ""
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=entry.parent, delete=False) as f:
+        f.write(f"""[Desktop Entry]
+Type=Application
+Name=Planux {app.title()} (Dev)
+Name[zh_CN]={APPS[app][1]}（开发版）
+Exec={RUNNER} "{binary}"{args}
+Icon=planux-{app}
+Terminal=false
+Categories=Development;
+{MARK}{rev}
+""")
+    os.replace(f.name, entry)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("init", "pull"):
+        p = sub.add_parser(name)
+        p.add_argument("--cleaner", "--plaos", action="store_true", help="check out pinned Plaos submodule")
+        if name == "init":
+            p.add_argument("--url", default="https://github.com/guderianXu/planux.git")
+    sub.add_parser("doctor")
+    for name in ("session", "restart", "deps"):
+        p = sub.add_parser(name)
+        p.add_argument("app", choices=SHELL)
+        if name == "session":
+            p.add_argument("--wsl", action="store_true", help="run a nested WSLg desktop")
+    actions = {
+        "report": "collect local diagnostic log tails and revision metadata",
+        "build": "incrementally compile a debug binary",
+        "run": "build and launch with optional file arguments",
+        "apply": "publish a development app entry or select a managed Shell release",
+        "status": "show build directory and active development release",
+        "logs": "show the tail of build and run logs",
+        "rollback": "restore the previous development release or remove the first",
+    }
+    for name, help_text in actions.items():
+        p = sub.add_parser(name, help=help_text)
+        if name in ("build", "run", "apply"):
+            p.add_argument("-j", type=int, default=min(os.cpu_count() or 1, 4))
+        p.add_argument("app", choices=(*APPS, *SHELL) if name != "run" else APPS)
+        if name == "run":
+            p.add_argument("args", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    cmd = args.command
+    repo = repository()
+    if cmd in ("init", "pull"):
+        return sync(repo, args)
+    if cmd == "doctor":
+        print("Repository:", repo)
+        missing = False
+        for tool in ("git", "cmake", "ninja", "c++", str(RUNNER)):
+            found = shutil.which(tool)
+            print(tool, found or "MISSING")
+            missing |= not found
+        raise SystemExit(int(missing))
+    app = "shell" if args.app in SHELL else args.app
+    key = hashlib.sha256(os.fsencode(repo)).hexdigest()[:16]
+    folder = CACHE / key / app
+    releases = DATA / "planux-dev" / app
+    entry = DATA / "applications" / f"planux-dev-{app}.desktop"
+    if app == "shell":
+        entry = releases / "active"
+    folder.mkdir(parents=True, exist_ok=True)
+    if cmd == "report":
+        return report(folder, repo, app, active(entry))
+    if cmd == "status":
+        print("Build:", folder, "\nActive:", active(entry) or "system only")
+        if app == "shell":
+            print("Selection applies to managed sessions on next start or restart.")
+        return
+    if cmd == "logs":
+        for log in sorted(folder.glob("*.log")):
+            print(log, flush=True)
+            with log.open("rb") as stream:
+                stream.seek(max(0, log.stat().st_size - 16384))
+                shutil.copyfileobj(stream, sys.stdout.buffer)
+        return
+    releases.mkdir(parents=True, exist_ok=True)
+    if cmd in ("session", "restart"):
+        return session(repo, folder, releases, entry, args)
+    with (releases / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if cmd == "deps":
+            return prepare_vterm(repo, folder)
+        if cmd == "rollback":
+            current = active(entry)
+            if not current:
+                raise SystemExit("No development release active")
+            previous = (releases / current / "previous").read_text()
+            select(entry, releases, previous, app)
+            print("Active:", previous or "system only")
+            return
+        if args.j < 1:
+            raise SystemExit("-j must be positive")
+        binary = build_shell(repo, folder, args.j) if app == "shell" else build(repo, app, folder, args.j)
+        if cmd == "build":
+            print(binary)
+            return
+        if app != "shell" and not os.access(RUNNER, os.X_OK):
+            raise SystemExit(f"Missing Qt launcher {RUNNER}")
+        if cmd == "apply":
+            previous = active(entry)
+            commit = git(repo, "rev-parse", "--short", "HEAD")
+            dest = Path(tempfile.mkdtemp(prefix=f"rev-{commit}-", dir=releases))
+            shutil.copy2(binary, dest / binary.name)
+            (dest / "previous").write_text(previous)
+            select(entry, releases, dest.name, app)
+            print("Activated:", dest, "via", entry)
+            return
+    logged([RUNNER, binary, *args.args], folder / "run.log")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))

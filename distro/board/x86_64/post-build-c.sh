@@ -22,5 +22,7 @@ if [ -n "${BR2_CONFIG:-}" ] && grep -qx 'BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW=y' "
         "$target_dir" "$STAGING_DIR" "$HOST_DIR"
     /usr/bin/python3 "$(dirname "$0")/../../tools/install-gcc.py" \
         "$target_dir" "$STAGING_DIR" "$HOST_DIR"
+    install -D -m 0755 "$(dirname "$0")/../../tools/planux-dev" "$target_dir/usr/bin/planux-dev"
+    install -D -m 0755 "$(dirname "$0")/../../tools/planux-dev-boot" "$target_dir/usr/sbin/planux-dev-boot"
     /bin/sh "$(dirname "$0")/../../tests/command-tools.sh" --check-root "$target_dir"
 fi

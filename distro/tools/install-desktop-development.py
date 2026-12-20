@@ -48,6 +48,7 @@ def install(target, staging, host):
     # Qt's imported targets validate static helper archives even for shared apps.
     for archive in (source / "lib").glob("libQt6*.a"):
         shutil.copy2(archive, usr / "lib")
+    shutil.copy2(source / "lib/libvterm.a", usr / "lib")
 
     # Undo cross-build prefixes in pkg-config and Qt's fallback tool paths.
     prefixes = (str(host / "bin/.." / staging.relative_to(host)), str(staging))

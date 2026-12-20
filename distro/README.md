@@ -2,6 +2,15 @@
 
 Planux 0.2 is a source-built x86_64 Linux system with a command-line image and a desktop image that boots directly on UEFI hardware. Its commands, shell, and init are maintained as C source in `src/`. The system omits BusyBox, Ubuntu, systemd, and a package manager. Buildroot runs on the build host and cross-compiles the image from pinned upstream release archives.
 
+## Native application development
+
+See [Planux 实机开发与回退](../docs/planux-dev.md) for the installed desktop workflow.
+`planux-dev run player` and `planux-dev run cleaner` build and launch individual
+applications. No Buildroot image build or system file replacement is needed.
+`planux-dev apply shell` selects a development Shell for `planux-dev session shell`.
+Use `--wsl` with the session command for a nested WSLg desktop. The separate
+`planux-dev-boot` utility checks prebuilt kernel and module sets for one-time UEFI trials.
+
 ## Components
 
 | Component | Selection |
