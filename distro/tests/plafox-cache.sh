@@ -17,6 +17,11 @@ touch "$output_dir/.config" "$checkout"/{mach,browser/config/version_display.txt
 css=browser/themes/linux/browser.css
 echo first > "$checkout/$css"
 echo original > "$checkout/browser/base/content/has space.js"
+module=browser/components/tabbrowser/TabUnloader.sys.mjs
+mkdir -p "$checkout/browser/components/"{tabbrowser,search}
+echo original > "$checkout/PLAFOX.md"
+echo original > "$checkout/browser/components/search/SearchSERPTelemetry.sys.mjs"
+echo original > "$checkout/$module"
 echo old > "$checkout/browser/native.cpp"
 git -C "$checkout" init -q
 git -C "$checkout" add .
@@ -54,9 +59,15 @@ echo second > "$checkout/$css"
 git -C "$checkout" add "$css"
 echo third > "$checkout/$css"
 echo modified > "$checkout/browser/base/content/has space.js"
+echo updated > "$checkout/$module"
+echo updated > "$checkout/PLAFOX.md"
+echo updated > "$checkout/browser/components/search/SearchSERPTelemetry.sys.mjs"
 check planux-plafox-clean-for-rebuild
 [[ $(<"$build/.planux-build-mode") == faster && $(head -1 "$build/$css") == third ]]
 [[ $(<"$build/browser/base/content/has space.js") == modified ]]
+[[ $(<"$build/$module") == updated ]]
+[[ $(<"$build/PLAFOX.md") == updated ]]
+[[ $(<"$build/browser/components/search/SearchSERPTelemetry.sys.mjs") == updated ]]
 [[ $(git -C "$checkout" show ":$css") == second ]]
 finish_build
 check

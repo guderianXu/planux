@@ -74,14 +74,36 @@ function browserWindow(count) {
   const win = Object.assign(new EventTarget(), {
     STATE_MAXIMIZED: 1, windowState: 0, fullScreen: false,
   });
-  const browser = { visibleTabs: Array(count) };
+  const browser = {
+    visibleTabs: Array.from({ length: count }, () => ({})),
+    addTrustedTab(spec) {
+      const tab = { linkedBrowser: { currentURI: { spec } } };
+      this.visibleTabs.push(tab);
+      return tab;
+    },
+  };
+  const slept = [];
+  win.windowUtils = { layerManagerType: "Test renderer" };
+  const TabUnloader = {
+    getIdleTabForWindow(target) {
+      assert.equal(target, win);
+      return browser.candidate;
+    },
+    async unloadIdleTabForWindow(target, tab) {
+      slept.push([target, tab]);
+    },
+  };
   const pending = [];
   vm.runInNewContext(read("browser-menubar.js"), {
     window: win, gBrowser: browser, queueMicrotask: fn => pending.push(fn),
-    document: { getElementById, addEventListener: (type, fn) => fn() },
+    ChromeUtils: { importESModule: () => ({ TabUnloader }) },
+    document: {
+      getElementById, addEventListener: (type, fn) => fn(),
+      l10n: { setAttributes: (node, id, args) => { node.renderer = args.renderer; } },
+    },
   });
   return {
-    win, browser,
+    win, browser, slept, getElementById,
     popup: type => getElementById("plafox-window-popup").dispatchEvent(new Event(type)),
     change(type) {
       win.dispatchEvent(new Event(type));
@@ -124,6 +146,35 @@ assert.equal(first.change("TabClose"), 0);
 first.win.fullScreen = false;
 first.popup("popupshowing");
 first.check("restore", true);
+
+const perf = browserWindow(1);
+const popup = perf.getElementById("plafox-performance-popup");
+const sleep = perf.getElementById("plafox-sleep-tab");
+popup.dispatchEvent(new Event("popupshowing"));
+assert.equal(perf.getElementById("plafox-graphics").renderer, "Test renderer");
+assert.equal(sleep.disabled, true);
+perf.browser.candidate = perf.browser.visibleTabs[0];
+assert.equal(perf.change("TabUnpinned"), 1);
+assert.equal(sleep.disabled, false);
+sleep.dispatchEvent(new Event("command"));
+sleep.dispatchEvent(new Event("command"));
+assert.deepEqual(perf.slept, [[perf.win, perf.browser.candidate]]);
+popup.dispatchEvent(new Event("popuphidden"));
+assert.equal(perf.change("TabAttrModified"), 0);
+for (const [id, url] of [
+  ["plafox-processes", "about:processes"],
+  ["plafox-graphics", "about:support#graphics"],
+  ["plafox-tab-memory", "about:unloads"],
+]) {
+  const item = perf.getElementById(id);
+  item.dispatchEvent(new Event("command"));
+  const tab = perf.browser.selectedTab;
+  assert.equal(tab.linkedBrowser.currentURI.spec, url);
+  perf.browser.selectedTab = null;
+  item.dispatchEvent(new Event("command"));
+  assert.equal(perf.browser.selectedTab, tab);
+}
+assert.equal(perf.browser.visibleTabs.length, 4);
 
 const toolbar = new EventTarget();
 const attributes = new Set(["autohide"]);

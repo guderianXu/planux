@@ -5,10 +5,16 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from secrets import token_hex
 
 import dbus
+
+from plafox_memory import memory
 
 
 def wait_for(description, probe, timeout=15):
@@ -58,8 +64,74 @@ class Menu:
         self.event(row[0], "clicked")
         self.event(item, "closed")
 
+    def performance(self, can_sleep, command=None):
+        parent = self.open("Plafox")
+        submenu = self.children("Plafox", parent)["性能"][0]
+        self.event(submenu, "opened")
+        self.remote.AboutToShow(submenu, signature="i", timeout=5)
+        try:
+            def ready():
+                item, _, children = self.children("Plafox", parent)["性能"]
+                if item != submenu:
+                    raise RuntimeError("Performance menu changed identity")
+                rows = {str(row[1]["label"]): row for row in children if row[1].get("label")}
+                if bool(rows["休眠一个空闲标签页"][1].get("enabled", True)) != can_sleep:
+                    return None
+                return rows if any(key.startswith("图形信息（") for key in rows) else None
 
-def exercise(state, proc):
+            rows = wait_for(f"performance menu, sleep enabled={can_sleep}", ready)
+            print(next(key for key in rows if key.startswith("图形信息（")), flush=True)
+            if command:
+                self.event(rows[command][0], "clicked")
+        finally:
+            self.event(submenu, "closed")
+            self.event(parent, "closed")
+
+
+@contextmanager
+def local_page(enabled):
+    if not enabled:
+        yield "about:blank", None
+        return
+    path = "/" + token_hex(16)
+    loaded = threading.Event()
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith(path + "/ready?"):
+                loaded.set()
+                self.send_response(204)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+            elif self.path == path:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(b"""<!doctype html><title>Plafox idle tab test</title>
+                  <script>
+                  window.payload = new Uint8Array(48 * 1024 * 1024);
+                  window.payload.fill(7);
+                  requestAnimationFrame(() =>
+                    fetch(location.pathname + '/ready?' + performance.timeOrigin, {cache: 'no-store'}))
+                  </script>""")
+            else:
+                self.send_error(404)
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Page) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}{path}", loaded
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def exercise(state, proc, loaded):
     bus = dbus.SessionBus()
 
     def windows():
@@ -94,6 +166,29 @@ def exercise(state, proc):
         wait_for(f"tab commands enabled={multiple}", ready)
         return item
 
+    if loaded is not None:
+        if not loaded.wait(15):
+            raise RuntimeError("Test page did not load")
+        first.performance(False, "标签页内存详情")
+        check = check_tabs(first, True)
+        first.event(check, "closed")
+        # Allow startup and process preallocation to settle before sampling.
+        time.sleep(5)
+        before, n_before = memory(proc.pid)
+        loaded.clear()
+        first.performance(True, "休眠一个空闲标签页")
+        first.performance(False)
+        time.sleep(5)
+        after, n_after = memory(proc.pid)
+        print(f"Idle tab PSS: {before:.1f} MiB ({n_before} processes) -> "
+              f"{after:.1f} MiB ({n_after} processes), delta {after - before:+.1f} MiB")
+        first.click("窗口", check_tabs(first, True), "上一个标签页")
+        if not loaded.wait(15):
+            raise RuntimeError("Returning to the sleeping tab did not reload it")
+        print("Plafox idle tab sleep and restore passed")
+        return
+
+    first.performance(False)
     item = check_tabs(first, False)
     first.click("窗口", item, "复制当前标签页")
     item = check_tabs(first, True)
@@ -131,21 +226,26 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("state", type=Path, help="Plaos compositor --state-json output")
+    parser.add_argument("--idle-tab", action="store_true", help="Sleep and reload an isolated loopback page")
     args = parser.parse_args()
     if not os.environ.get("WAYLAND_DISPLAY") or not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         parser.error("Run inside a Plaos Wayland test session with a session bus")
-    with tempfile.TemporaryDirectory(prefix="plafox-menu-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="plafox-menu-") as tmp, local_page(args.idle_tab) as (url, loaded):
         profile = Path(tmp) / "profile"
         profile.mkdir()
         prefs = Path(__file__).resolve().parents[1] / "package/planux-plafox/planux-prefs.js"
-        (profile / "user.js").write_text(prefs.read_text().replace("pref(", "user_pref("))
+        settings = prefs.read_text().replace("pref(", "user_pref(")
+        if args.idle_tab:
+            settings += '\nuser_pref("browser.tabs.min_inactive_duration_before_unload", 0);\n'
+            settings += 'user_pref("network.proxy.type", 0);\n'
+        (profile / "user.js").write_text(settings)
         env = dict(os.environ, HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    GDK_BACKEND="wayland", MOZ_ENABLE_WAYLAND="1")
         env.pop("PLANUX_CODEX_BROWSER", None)
         browser = subprocess.Popen([args.binary.resolve(), "-no-remote", "-profile", profile,
-                                    "about:blank"], env=env)
+                                    url], env=env)
         try:
-            exercise(args.state, browser)
+            exercise(args.state, browser, loaded)
         finally:
             browser.terminate()
             try:

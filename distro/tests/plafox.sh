@@ -43,6 +43,7 @@ for type in text/html application/xhtml+xml x-scheme-handler/{http,https}; do
     grep -Fxq "$type=plafox.desktop;" "$src/board/x86_64/overlay-desktop/etc/xdg/mimeapps.list"
 done
 node "$src/tests/plafox-window.cjs" "$src/../3rdparty/plafox/browser/base/content"
+node "$src/tests/plafox-idle-tab.mjs"
 if [[ $# == 1 ]]; then
     for key in BASENAME=Plafox DISPLAYNAME=Plafox NAME=plafox REMOTINGNAME=plafox-default VENDOR=Planux UA_NAME=Firefox; do
         grep -Fxq "MOZ_APP_${key/=/ = }" "$1/config/autoconf.mk"

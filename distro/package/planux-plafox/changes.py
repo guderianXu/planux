@@ -33,7 +33,12 @@ def classify(previous, current):
             return None
         if path.suffix in {".cpp", ".cc", ".h", ".rs"} and not name.startswith(("third_party/", "build/")):
             mode = "build"
-        elif name != "browser/components/BrowserGlue.sys.mjs" and not (
+        elif name not in {
+            "PLAFOX.md",
+            "browser/components/BrowserGlue.sys.mjs",
+            "browser/components/search/SearchSERPTelemetry.sys.mjs",
+            "browser/components/tabbrowser/TabUnloader.sys.mjs",
+        } and not (
             name.startswith(("browser/base/content/", "browser/themes/", "browser/locales/en-US/",
                              "browser/branding/plafox/", "browser/extensions/planux/extension/"))
             and path.suffix in {".css", ".js", ".mjs", ".xhtml", ".ftl", ".properties", ".svg", ".png", ".ico"}

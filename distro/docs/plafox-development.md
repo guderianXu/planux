@@ -100,6 +100,7 @@ bash distro/tests/dock-windows.sh --plafox
 
 ```bash
 python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json"
+python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json" --idle-tab
 ```
 
 测试使用临时配置启动独立实例，核对菜单服务所属进程，再通过 D-Bus 发送打开、
@@ -107,11 +108,26 @@ python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/stat
 最小化和最大化切换。测试期间保持测试窗口在前台。它不会操作已有的浏览器窗口。
 还需在顶栏用鼠标和键盘展开、切换和关闭菜单，检查 Alt 回退、全屏返回和跨屏拖动。
 
+第二条命令专测「Plafox → 性能 → 休眠一个空闲标签页」。它仅在临时配置中将
+空闲阈值设为零，用回环网页分配并写入 48 MiB 内存，切到标签页内存详情后请求
+休眠，再切回原网页等待新的加载信号。脚本在休眠前后各等待 5 秒，记录浏览器
+进程树的 PSS 和进程数。预分配、进程退出及共享内存都会影响差值，验收依据是
+命令状态和网页恢复，内存读数仅供对比。
+
+从终端以 `PLANUX_APP_TRACE=1 /usr/bin/plafox -no-remote -profile "$tmp/profile"`
+启动新实例（先创建空的配置目录），查看 `Plafox graphics` 日志。对照「性能」
+菜单中的实际渲染器和图形信息页，检查窗口协议、WebRender、DMA-BUF 和硬件视频
+解码的状态与回退原因。可另用 `PLANUX_APP_RENDERER=software` 做对照。识别到
+硬件适配器仍可能使用软件合成，实际视频解码还需播放相应格式的视频验证。
+
 ## 内存和启动验证
 
 物理内存不超过 8 GiB 时，启用站点隔离的浏览器最多预留一个空闲内容进程。
 更大内存沿用上游的预留数量，活跃站点的进程分配不受此限制。低内存时由 Gecko
 选择可卸载的后台标签页。PlaAgent 软渲染工作区关闭新标签页和内容进程预加载。
+性能菜单的手动休眠只处理前台窗口中空闲至少 10 分钟（默认值）的普通 HTTP(S)
+网页。每次最多卸载一个，跳过固定、分屏、隐私、正在发声、画中画和实时通信等
+标签页。切回后需要重新加载，网页内存中的临时状态可能丢失。
 
 在 Linux 上可单独测量当前版本，也可以用同一可执行文件对比两组默认偏好。脚本使用临时配置，
 通过本机回环页面测量首次两次动画帧回调完成的时间，十秒后汇总进程树 PSS。

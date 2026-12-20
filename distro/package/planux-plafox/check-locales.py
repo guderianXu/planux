@@ -17,6 +17,9 @@ def check(root):
     toolkit = JarReader(file=root / "omni.ja")
     browser = JarReader(file=root / "browser/omni.ja")
     require(toolkit, "res/multilocale.txt", "en-US", "zh-CN")
+    require(toolkit, "moz-src/browser/components/tabbrowser/TabUnloader.sys.mjs",
+            "getIdleTabForWindow", "unloadIdleTabForWindow")
+    require(browser, "modules/BrowserGlue.sys.mjs", "PLANUX_APP_TRACE", "Plafox graphics")
     for locale in ("en-US", "zh-CN"):
         require(toolkit, "chrome/chrome.manifest", f"locale global {locale} ")
         require(browser, "chrome/chrome.manifest", f"locale branding {locale} ")
@@ -24,13 +27,16 @@ def check(root):
         require(browser, f"localization/{locale}/browser/browser.ftl",
                 "planux-window-enter-fullscreen-button", "planux-window-exit-fullscreen-button",
                 "plafox-application-menu =",
+                "plafox-performance =", "plafox-graphics-active =", "plafox-sleep-tab =",
                 *(f"plafox-window-{name} =" for name in (
                     "menu", "minimize", "maximize", "restore", "exit-fullscreen",
                     "prev-tab", "next-tab", "duplicate-tab")))
     require(browser, "localization/zh-CN/browser/browser.ftl",
             "进入全屏", "退出全屏", "复制当前标签页", "上一个标签页", "下一个标签页")
-    require(browser, "chrome/browser/content/browser/browser.xhtml", 'id="plafox-window-popup"')
-    require(browser, "chrome/browser/content/browser/browser-menubar.js", "plafox-next-tab")
+    require(browser, "chrome/browser/content/browser/browser.xhtml",
+            'id="plafox-window-popup"', 'id="plafox-performance-popup"')
+    require(browser, "chrome/browser/content/browser/browser-menubar.js",
+            "plafox-next-tab", "about:support#graphics", "about:unloads", "about:processes")
 
 
 if __name__ == "__main__":
