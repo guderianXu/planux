@@ -104,6 +104,7 @@ python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/stat
 python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json" --memory-saver
 python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json" --batch-tabs
 python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json" --saver-deadline
+python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json" --site-awake
 ```
 
 测试使用临时配置启动独立实例，核对菜单服务所属进程，再通过 D-Bus 发送打开、
@@ -132,6 +133,10 @@ python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/stat
 第五条命令约需两分半钟。它在临时配置中把自动阈值设为 135 秒，手动阈值设为零。
 第 123 秒检查手动休眠命令仍可用，第 138 秒左右复查该页已休眠，随后切回验证
 重新加载。按固定的 60 秒间隔检查要等到第 180 秒才会处理该页。
+
+第六条命令用同一个临时配置启动六次浏览器。保存网站规则后，用 `-private-window`
+和 `-private` 分别验证选项已禁用，再检查不同端口不继承规则。回到原网站后，
+确认同源标签页均受保护，取消规则后能休眠并重新加载，最后重启验证规则已移除。
 
 从终端以 `PLANUX_APP_TRACE=1 /usr/bin/plafox -no-remote -profile "$tmp/profile"`
 启动新实例（先创建空的配置目录），查看 `Plafox graphics` 日志。对照「性能」
@@ -174,6 +179,12 @@ python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/stat
 手动和定时休眠在保存会话前后都检查表单缓存。网页脚本自行保存的草稿可能无法识别。
 「保持当前标签页唤醒」只标记该标签页，不保存网址，不随浏览器重启恢复。
 该标记同时阻止 Plafox 手动休眠、定时休眠和 Gecko 低内存卸载，不影响用户关闭网页。
+
+「始终保持此网站唤醒」独立于单个标签页的标记。普通 HTTP(S) 页面使用 Gecko
+权限管理器保存 `plafox-keep-awake`，仅匹配相同协议、主机和端口，不保存路径或
+查询参数。会话、窗口或页面主体任一标记为隐私浏览时，均不读取或修改网站规则。
+打开菜单后切换页面会使旧命令失效。每次扫描仅在本轮同步遍历中复用同源查询结果，
+异步保存标签页状态后再次检查保护，避免误休眠刚受保护的页面。
 
 在 Linux 上可单独测量当前版本，也可以用同一可执行文件对比两组默认偏好。脚本使用临时配置，
 通过本机回环页面测量首次两次动画帧回调完成的时间，十秒后汇总进程树 PSS。

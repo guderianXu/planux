@@ -4,21 +4,43 @@ import assert from "node:assert/strict";
 const completed = [];
 const timers = [];
 const state = new WeakMap();
+const privacy = { isBrowserPrivate: browser => browser.private };
+const sites = new Set();
+let permissionReads = 0;
 globalThis.ChromeUtils = {
   defineESModuleGetters(lazy) {
     lazy.TabStateCache = state;
-    lazy.PrivateBrowsingUtils = { isBrowserPrivate: browser => browser.private };
+    lazy.PrivateBrowsingUtils = privacy;
     lazy.webrtcUI = { browserHasStreams: browser => browser.sharing };
   },
   generateQI() {},
 };
 globalThis.Services = {
+  perms: {
+    testExactPermissionFromPrincipal(principal, type) {
+      assert.equal(type, "plafox-keep-awake");
+      permissionReads++;
+      return Number(sites.has(principal.origin));
+    },
+    addFromPrincipal(principal, type, value) {
+      assert.equal(type, "plafox-keep-awake");
+      assert.equal(value, 1);
+      sites.add(principal.origin);
+    },
+    removeFromPrincipal(principal, type) {
+      assert.equal(type, "plafox-keep-awake");
+      sites.delete(principal.origin);
+    },
+  },
   prefs: { getIntPref: (_, fallback) => fallback ?? 600000, getBoolPref: () => true },
   focus: {},
   env: { get: () => "" },
   console: { logStringMessage() {} },
 };
-globalThis.Ci = { nsITimer: { TYPE_REPEATING_SLACK_LOW_PRIORITY: 4 } };
+globalThis.Ci = {
+  nsITimer: { TYPE_REPEATING_SLACK_LOW_PRIORITY: 4 },
+  nsIPermissionManager: { ALLOW_ACTION: 1 },
+};
 globalThis.Cr = { NS_ERROR_FAILURE: 1, NS_ERROR_ABORT: 2, NS_OK: 0, NS_ERROR_NOT_AVAILABLE: 3 };
 globalThis.Cc = {
   "@mozilla.org/timer;1": {
@@ -338,6 +360,68 @@ unloader.setMemorySaverEnabled(false);
 assert.ok(adaptive.cancelled);
 assert.equal(unloader._resumeSaver, null);
 Date.now = realNow;
+function siteTab(origin = "https://example.org") {
+  const tab = makeTab(2400000);
+  tab.linkedBrowser.contentPrincipal = {
+    origin, originNoSuffix: origin, isContentPrincipal: true, originAttributes: {},
+  };
+  tab.linkedBrowser.currentURI = {
+    prePath: origin,
+    schemeIs: scheme => origin.startsWith(scheme + ":"),
+  };
+  return tab;
+}
+
+const page = tab => tab.linkedBrowser.browsingContext.currentWindowGlobal;
+const source = siteTab();
+const sibling = siteTab();
+const excluded = [
+  siteTab("about:config"),
+  siteTab("file:///tmp"),
+  siteTab(),
+  siteTab(),
+  siteTab(),
+  siteTab(),
+];
+excluded[2].linkedBrowser.private = true;
+excluded[3].linkedBrowser.contentPrincipal.isContentPrincipal = false;
+excluded[4].linkedBrowser.currentURI.prePath = "https://changed.example.org";
+excluded[5].linkedBrowser.contentPrincipal.originAttributes.privateBrowsingId = 1;
+for (const tab of excluded) {
+  assert.equal(unloader.getSiteKeepAwakeState(tab), null);
+  unloader.setSiteKeepAwake(tab, page(tab), true);
+}
+unloader.setSiteKeepAwake(source, {}, true);
+privacy.permanentPrivateBrowsing = true;
+assert.equal(unloader.getSiteKeepAwakeState(source), null);
+unloader.setSiteKeepAwake(source, page(source), true);
+privacy.permanentPrivateBrowsing = false;
+assert.equal(sites.size, 0);
+unloader.setSiteKeepAwake(source, page(source), true);
+assert.equal(unloader.isKeptAwake(sibling), false);
+assert.equal(unloader.isProtectedFromUnload(sibling), true);
+for (const origin of ["https://sub.example.org", "https://example.org:8443", "http://example.org"]) {
+  assert.equal(unloader.isProtectedFromUnload(siteTab(origin)), false);
+}
+win.gBrowser.tabs = Array.from({ length: 1000 }, () => siteTab());
+permissionReads = 0;
+assert.deepEqual(unloader.getIdleTabsForWindow(win), []);
+assert.equal(permissionReads, 1);
+assert.equal(unloader.getIdleTabForWindow(win, true), null);
+assert.equal(permissionReads, 2, "new scans recheck permissions");
+win.gBrowser.tabs = [sibling];
+assert.equal(unloader.isDiscardable((await unloader.getSortedTabs())[0]), false);
+unloader.setKeepAwake(sibling, true);
+unloader.setSiteKeepAwake(source, page(source), false);
+assert.ok(unloader.isProtectedFromUnload(sibling));
+unloader.setKeepAwake(sibling, false);
+assert.equal(unloader.getIdleTabForWindow(win), sibling);
+win.gBrowser.prepareDiscardBrowser = async () => unloader.setSiteKeepAwake(source, page(source), true);
+assert.equal(await unloader.unloadIdleTabForWindow(win, sibling), false);
+unloader.setSiteKeepAwake(source, page(source), false);
+assert.equal(await unloader.unloadLeastRecentlyUsedTab(), false);
+assert.equal(sibling.unloaded, undefined);
+console.log("Plafox exact site scope, private browsing, shared lookups and mid-flush changes passed");
 console.log("Plafox adaptive wake events and timer cleanup passed");
 console.log("Plafox memory saver, form protection, veto retry and cancellation passed");
 console.log("Plafox tab protection, races and memory watcher recovery passed");

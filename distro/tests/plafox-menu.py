@@ -65,7 +65,7 @@ class Menu:
         self.event(item, "closed")
 
     def performance(self, can_sleep, command=None, *, saver=False, kept=False, batch=0,
-                    delay=None, choose=None):
+                    delay=None, choose=None, site=False, site_enabled=None):
         parent = self.open("Plafox")
         submenu = self.children("Plafox", parent)["性能"][0]
         self.event(submenu, "opened")
@@ -81,9 +81,14 @@ class Menu:
                 label = f"休眠 {batch} 个空闲标签页" if batch else "批量休眠空闲标签页"
                 if label not in rows or bool(rows[label][1].get("enabled", True)) != bool(batch):
                     return None
-                for label, expected in (("自动休眠空闲标签页", saver), ("保持当前标签页唤醒", kept)):
+                for label, expected in (("自动休眠空闲标签页", saver), ("保持当前标签页唤醒", kept),
+                                        ("始终保持此网站唤醒", site)):
                     props = rows[label][1]
                     if props.get("toggle-type") != "checkmark" or props.get("toggle-state") != int(expected):
+                        return None
+                if site_enabled is not None:
+                    enabled = bool(rows["始终保持此网站唤醒"][1].get("enabled", True))
+                    if enabled != site_enabled:
                         return None
                 return rows if any(key.startswith("图形信息（") for key in rows) else None
 
@@ -139,7 +144,7 @@ def local_page(enabled):
                 self.send_response(204)
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
-            elif self.path == path:
+            elif self.path.partition("?")[0] == path:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.send_header("Cache-Control", "no-store")
@@ -169,14 +174,14 @@ def local_page(enabled):
             thread.join()
 
 
-def exercise(state, proc, loaded, automatic, batch, deadline):
+def exercise(args, proc, loaded, site_pass):
     bus = dbus.SessionBus()
 
     def windows():
         if proc.poll() is not None:
             raise RuntimeError(f"Browser exited with {proc.returncode}")
         try:
-            rows = json.loads(state.read_text())["windows"]
+            rows = json.loads(args.state.read_text())["windows"]
         except (FileNotFoundError, json.JSONDecodeError):
             return {}
         return {row["applicationMenu"]["path"]: row for row in rows
@@ -207,7 +212,37 @@ def exercise(state, proc, loaded, automatic, batch, deadline):
     if loaded is not None:
         if not loaded.wait(15):
             raise RuntimeError("Test page did not load")
-        if deadline:
+        if site_pass:
+            if site_pass == "save":
+                first.performance(False, "始终保持此网站唤醒", site_enabled=True)
+                first.performance(False, "保持当前标签页唤醒", site=True)
+                first.performance(False, site=True, kept=True)
+            elif site_pass in ("private", "private-window"):
+                first.performance(False, site_enabled=False)
+            elif site_pass == "remove":
+                first.performance(False, site=True, site_enabled=True)
+                loaded.clear()
+                first.click("窗口", check_tabs(first, False), "复制当前标签页")
+                if not loaded.wait(15):
+                    raise RuntimeError("Same-origin duplicate did not load")
+                first.performance(False, "始终保持此网站唤醒", site=True)
+                first.performance(True, "休眠一个空闲标签页", site_enabled=True)
+                first.performance(False)
+                loaded.clear()
+                first.click("窗口", check_tabs(first, True), "上一个标签页")
+                if not loaded.wait(15):
+                    raise RuntimeError("Removing site protection did not restore tab sleep")
+            else:
+                first.performance(False, site_enabled=True)
+            parent = first.open("Plafox")
+            quit_row = next(row for key, row in first.children("Plafox", parent).items()
+                            if key.startswith("退出"))
+            first.event(quit_row[0], "clicked")
+            if proc.wait(20) != 0:
+                raise RuntimeError("Browser did not exit cleanly")
+            print(f"Plafox site exception {site_pass} passed", flush=True)
+            return
+        if args.saver_deadline:
             first.performance(False, "自动休眠空闲标签页")
             first.performance(False, "标签页内存详情", saver=True)
             started = time.monotonic()
@@ -226,7 +261,7 @@ def exercise(state, proc, loaded, automatic, batch, deadline):
                 raise RuntimeError("The automatically discarded tab did not reload")
             print(f"Plafox 135s adaptive timer and reload passed (checked at {elapsed:.1f}s)")
             return
-        if batch:
+        if args.batch_tabs:
             first.performance(False, "保持当前标签页唤醒")
             for i in range(3):
                 loaded.clear()
@@ -254,6 +289,7 @@ def exercise(state, proc, loaded, automatic, batch, deadline):
                 raise RuntimeError("The protected tab reloaded during batch sleep")
             print("Plafox batch sleep, three reloads and protected tab passed")
             return
+        automatic = args.memory_saver
         if automatic:
             first.performance(False, "保持当前标签页唤醒")
             first.performance(False, "自动休眠空闲标签页", kept=True)
@@ -292,7 +328,7 @@ def exercise(state, proc, loaded, automatic, batch, deadline):
               else "Plafox idle tab sleep and restore passed")
         return
 
-    first.performance(False, delay=30, choose=10)
+    first.performance(False, delay=30, choose=10, site_enabled=False)
     first.performance(False, "自动休眠空闲标签页", delay=10)
     first.performance(False, saver=True, delay=10, choose=60)
     item = check_tabs(first, False)
@@ -340,19 +376,23 @@ if __name__ == "__main__":
     modes.add_argument("--memory-saver", action="store_true", help="Exercise automatic sleep and exclusions")
     modes.add_argument("--batch-tabs", action="store_true", help="Sleep three tabs alongside a protected tab")
     modes.add_argument("--saver-deadline", action="store_true", help="Test a 135-second idle threshold")
+    modes.add_argument("--site-awake", action="store_true", help="Check site protection across restarts")
     args = parser.parse_args()
     if not os.environ.get("WAYLAND_DISPLAY") or not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         parser.error("Run inside a Plaos Wayland test session with a session bus")
-    with tempfile.TemporaryDirectory(prefix="plafox-menu-") as tmp, local_page(
-        args.idle_tab or args.memory_saver or args.batch_tabs or args.saver_deadline
-    ) as (url, loaded):
+    use_page = args.idle_tab or args.memory_saver or args.batch_tabs or args.saver_deadline or args.site_awake
+    with (
+        tempfile.TemporaryDirectory(prefix="plafox-menu-") as tmp,
+        local_page(use_page) as primary,
+        local_page(args.site_awake) as alternate,
+    ):
         profile = Path(tmp) / "profile"
         profile.mkdir()
         (Path(tmp) / "Documents").mkdir()
         (Path(tmp) / "user-dirs.dirs").write_text('XDG_DOCUMENTS_DIR="$HOME/Documents"\n')
         prefs = Path(__file__).resolve().parents[1] / "package/planux-plafox/planux-prefs.js"
         settings = prefs.read_text().replace("pref(", "user_pref(")
-        if loaded is not None:
+        if use_page:
             settings += '\nuser_pref("browser.tabs.min_inactive_duration_before_unload", 0);\n'
             settings += 'user_pref("network.proxy.type", 0);\n'
         if args.memory_saver:
@@ -363,14 +403,25 @@ if __name__ == "__main__":
         env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    GDK_BACKEND="wayland", MOZ_ENABLE_WAYLAND="1")
         env.pop("PLANUX_CODEX_BROWSER", None)
-        browser = subprocess.Popen([args.binary.resolve(), "-no-remote", "-profile", profile,
-                                    url], env=env)
-        try:
-            exercise(args.state, browser, loaded, args.memory_saver, args.batch_tabs, args.saver_deadline)
-        finally:
-            browser.terminate()
+        passes = ("save", "private-window", "private", "other-port", "remove", "verify") if args.site_awake else (None,)
+        for site_pass in passes:
+            url, loaded = alternate if site_pass == "other-port" else primary
+            command = [args.binary.resolve(), "-no-remote", "-profile", profile]
+            if site_pass:
+                loaded.clear()
+                if site_pass in ("private", "private-window"):
+                    command.append(f"-{site_pass}")
+                command.append(f"{url}?visit={site_pass}")
+            else:
+                command.append(url)
+            browser = subprocess.Popen(command, env=env)
             try:
-                browser.wait(10)
-            except subprocess.TimeoutExpired:
-                browser.kill()
-                browser.wait()
+                exercise(args, browser, loaded, site_pass)
+            finally:
+                if browser.poll() is None:
+                    browser.terminate()
+                    try:
+                        browser.wait(10)
+                    except subprocess.TimeoutExpired:
+                        browser.kill()
+                        browser.wait()

@@ -19,7 +19,8 @@ def check(root):
     require(toolkit, "res/multilocale.txt", "en-US", "zh-CN")
     require(toolkit, "moz-src/browser/components/tabbrowser/TabUnloader.sys.mjs",
             "getIdleTabForWindow", "unloadIdleTabForWindow", "setMemorySaverEnabled", "isKeptAwake",
-            "getIdleTabsForWindow", "unloadIdleTabsForWindow")
+            "getIdleTabsForWindow", "unloadIdleTabsForWindow", "setSiteKeepAwake",
+            "testExactPermissionFromPrincipal")
     require(browser, "modules/BrowserGlue.sys.mjs", "PLANUX_APP_TRACE", "Plafox graphics",
             "browser.plafox.memorySaver.enabled", "browser.plafox.memorySaver.delayMs")
     for locale in ("en-US", "zh-CN"):
@@ -30,7 +31,7 @@ def check(root):
                 "planux-window-enter-fullscreen-button", "planux-window-exit-fullscreen-button",
                 "plafox-application-menu =",
                 "plafox-performance =", "plafox-graphics-active =", "plafox-sleep-tab =",
-                "plafox-memory-saver =", "plafox-keep-awake =",
+                "plafox-memory-saver =", "plafox-keep-awake =", "plafox-keep-site-awake =",
                 "plafox-saver-delay =", "plafox-saver-minutes =",
                 "plafox-sleep-batch =", "plafox-sleep-batch-count =",
                 *(f"plafox-window-{name} =" for name in (
@@ -41,7 +42,8 @@ def check(root):
     require(browser, "chrome/browser/content/browser/browser.xhtml",
             'id="plafox-window-popup"', 'id="plafox-performance-popup"',
             *(f'id="plafox-saver-{minutes}"' for minutes in (10, 30, 60)),
-            'id="plafox-memory-saver"', 'id="plafox-keep-awake"', 'id="plafox-sleep-batch"')
+            'id="plafox-memory-saver"', 'id="plafox-keep-awake"', 'id="plafox-keep-site-awake"',
+            'id="plafox-sleep-batch"')
     require(browser, "chrome/browser/content/browser/browser-menubar.js",
             "plafox-next-tab", "about:support#graphics", "about:unloads", "about:processes")
 

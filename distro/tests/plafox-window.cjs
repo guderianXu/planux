@@ -90,7 +90,16 @@ function browserWindow(count) {
   const slept = [];
   browser.selectedTab = browser.visibleTabs[0];
   browser.selectedTab.linkedBrowser = { currentURI: { schemeIs: s => s === "https" } };
+  browser.selectedBrowser = browser.selectedTab.linkedBrowser;
+  browser.selectedBrowser.browsingContext = { currentWindowGlobal: {} };
   const observers = new Set();
+  const obs = {
+    addObserver(update, topic) {
+      assert.equal(topic, "perm-changed");
+      observers.add(update);
+    },
+    removeObserver(update) { observers.delete(update); },
+  };
   const prefs = {
     enabled: false,
     delay: 1800000,
@@ -115,6 +124,11 @@ function browserWindow(count) {
     get minimumIdleDelay() { return prefs.minimum; },
     isKeptAwake: tab => !!tab.kept,
     setKeepAwake(tab, value) { tab.kept = value; },
+    getSiteKeepAwakeState: tab => tab.private ? null : !!tab.siteKept,
+    setSiteKeepAwake(tab, page, value) {
+      assert.equal(page, browser.selectedBrowser.browsingContext.currentWindowGlobal);
+      tab.siteKept = value;
+    },
     getIdleTabsForWindow(target) {
       assert.equal(target, win);
       return browser.candidates || [];
@@ -128,7 +142,7 @@ function browserWindow(count) {
   };
   const pending = [];
   vm.runInNewContext(read("browser-menubar.js"), {
-    Services: { prefs },
+    Services: { prefs, obs },
     window: win, gBrowser: browser, queueMicrotask: fn => pending.push(fn),
     ChromeUtils: { importESModule: () => ({ TabUnloader }) },
     document: {
@@ -192,6 +206,19 @@ const batch = perf.getElementById("plafox-sleep-batch");
 popup.dispatchEvent(new Event("popupshowing"));
 const saver = perf.getElementById("plafox-memory-saver");
 const keep = perf.getElementById("plafox-keep-awake");
+const keepSite = perf.getElementById("plafox-keep-site-awake");
+assert.equal(keepSite.disabled, false);
+keepSite.dispatchEvent(new Event("command"));
+perf.change("TabAttrModified");
+assert.equal(keepSite.checked, "true");
+assert.equal(keep.checked, undefined);
+perf.browser.selectedBrowser.browsingContext.currentWindowGlobal = {};
+keepSite.dispatchEvent(new Event("command"));
+assert.equal(perf.browser.selectedTab.siteKept, true, "ignore a command after navigation");
+perf.change("TabAttrModified");
+assert.equal(keepSite.disabled, true);
+popup.dispatchEvent(new Event("popuphidden"));
+popup.dispatchEvent(new Event("popupshowing"));
 const delayPref = "browser.plafox.memorySaver.delayMs";
 const short = perf.getElementById("plafox-saver-10");
 const normal = perf.getElementById("plafox-saver-30");
@@ -221,6 +248,8 @@ assert.equal(saver.checked, "true");
 perf.prefs.setBoolPref("browser.plafox.memorySaver.enabled", false);
 assert.equal(saver.checked, undefined);
 perf.win.inactive = true;
+keepSite.dispatchEvent(new Event("command"));
+assert.equal(perf.browser.selectedTab.siteKept, true);
 long.dispatchEvent(new Event("command"));
 assert.equal(perf.prefs.delay, 1800000);
 keep.dispatchEvent(new Event("command"));
@@ -258,6 +287,8 @@ assert.equal(batch.disabled, true);
 assert.equal(batch.l10nId, "plafox-sleep-batch");
 popup.dispatchEvent(new Event("popuphidden"));
 long.dispatchEvent(new Event("command"));
+keepSite.dispatchEvent(new Event("command"));
+assert.equal(perf.browser.selectedTab.siteKept, true);
 assert.equal(perf.prefs.delay, 1800000);
 assert.equal(perf.observers.size, 0);
 assert.equal(perf.change("TabAttrModified"), 0);
