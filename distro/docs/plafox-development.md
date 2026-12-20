@@ -19,7 +19,7 @@ Plaos 会话使用 GTK 的门户设置调用访达。Plafox 通过 Wayland AppMe
 `com.canonical.AppMenu.Registrar`。Wayland 不返回顶栏加载确认，保留 Alt
 调出本地菜单的入口。更新菜单状态时保留已有项目的编号，避免展开的菜单意外关闭。
 
-顶栏首先显示「Plafox」，提供关于、设置和退出命令。「窗口」菜单位于「帮助」之前，
+顶栏首先显示「Plafox」，提供关于、设置、性能和退出命令。「窗口」菜单位于「帮助」之前，
 提供最小化、最大化或还原、退出全屏和标签页操作。
 只有一个可见标签页时，「上一个标签页」和「下一个标签页」不可用。窗口按钮与菜单共用浏览器命令。
 绿色按钮切换全屏，Alt 点击切换最大化，F11 沿用浏览器全屏命令。
@@ -101,6 +101,7 @@ bash distro/tests/dock-windows.sh --plafox
 ```bash
 python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json"
 python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json" --idle-tab
+python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/state.json" --memory-saver
 ```
 
 测试使用临时配置启动独立实例，核对菜单服务所属进程，再通过 D-Bus 发送打开、
@@ -113,6 +114,11 @@ python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/stat
 休眠，再切回原网页等待新的加载信号。脚本在休眠前后各等待 5 秒，记录浏览器
 进程树的 PSS 和进程数。预分配、进程退出及共享内存都会影响差值，验收依据是
 命令状态和网页恢复，内存读数仅供对比。
+
+第三条命令在临时配置中把自动休眠阈值缩短为 3 秒。它用系统菜单勾选「保持当前
+标签页唤醒」并开启自动休眠，检查过了两轮定时检查后网页仍在。随后取消保护，
+等待该网页自动休眠，关闭自动休眠，再切回并验证重新加载。手动和自动测试都在
+相同的标签页组合下采样 PSS。默认配置仍需以真实等待时间检查休眠时机。
 
 从终端以 `PLANUX_APP_TRACE=1 /usr/bin/plafox -no-remote -profile "$tmp/profile"`
 启动新实例（先创建空的配置目录），查看 `Plafox graphics` 日志。对照「性能」
@@ -128,6 +134,17 @@ python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/stat
 性能菜单的手动休眠只处理前台窗口中空闲至少 10 分钟（默认值）的普通 HTTP(S)
 网页。每次最多卸载一个，跳过固定、分屏、隐私、正在发声、画中画和实时通信等
 标签页。切回后需要重新加载，网页内存中的临时状态可能丢失。
+
+「自动休眠空闲标签页」默认关闭，开关保存在当前配置的
+`browser.plafox.memorySaver.enabled`。开启时整个浏览器共用一个低优先级定时器，
+默认每分钟检查一次前台窗口。每次最多休眠一个空闲至少 30 分钟的合格网页。
+`browser.plafox.memorySaver.delayMs` 可调整自动阈值，实际阈值不会短于
+`browser.tabs.min_inactive_duration_before_unload`。关闭时停止检查，正在等待会话
+保存的定时操作也会取消。网页拒绝卸载后，经过一个自动休眠周期才再次尝试该页。
+
+手动和定时休眠在保存会话前后都检查表单缓存。网页脚本自行保存的草稿可能无法识别。
+「保持当前标签页唤醒」只标记该标签页，不保存网址，不随浏览器重启恢复。
+该标记同时阻止 Plafox 手动休眠、定时休眠和 Gecko 低内存卸载，不影响用户关闭网页。
 
 在 Linux 上可单独测量当前版本，也可以用同一可执行文件对比两组默认偏好。脚本使用临时配置，
 通过本机回环页面测量首次两次动画帧回调完成的时间，十秒后汇总进程树 PSS。

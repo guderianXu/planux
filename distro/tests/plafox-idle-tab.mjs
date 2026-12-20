@@ -2,20 +2,38 @@
 import assert from "node:assert/strict";
 
 const completed = [];
+const timers = [];
+const state = new WeakMap();
 globalThis.ChromeUtils = {
   defineESModuleGetters(lazy) {
+    lazy.TabStateCache = state;
     lazy.PrivateBrowsingUtils = { isBrowserPrivate: browser => browser.private };
     lazy.webrtcUI = { browserHasStreams: browser => browser.sharing };
   },
   generateQI() {},
 };
 globalThis.Services = {
-  prefs: { getIntPref: () => 600000, getBoolPref: () => true },
+  prefs: { getIntPref: (_, fallback) => fallback ?? 600000, getBoolPref: () => true },
+  focus: {},
   console: { logStringMessage() {} },
 };
-globalThis.Ci = {};
+globalThis.Ci = { nsITimer: { TYPE_REPEATING_SLACK_LOW_PRIORITY: 4 } };
 globalThis.Cr = { NS_ERROR_FAILURE: 1, NS_ERROR_ABORT: 2, NS_OK: 0, NS_ERROR_NOT_AVAILABLE: 3 };
 globalThis.Cc = {
+  "@mozilla.org/timer;1": {
+    createInstance() {
+      const timer = {
+        initWithCallback(callback, period, type) {
+          assert.equal(period, 60000);
+          assert.equal(type, 4);
+          this.fire = callback;
+        },
+        cancel() { this.cancelled = true; },
+      };
+      timers.push(timer);
+      return timer;
+    },
+  },
   "@mozilla.org/xpcom/memory-watcher;1": {
     getService: () => ({ onUnloadAttemptCompleted: status => completed.push(status) }),
   },
@@ -43,6 +61,7 @@ function makeTab(age) {
     isConnected: true,
     hasAttribute(key) { return !!this[key]; },
     linkedBrowser: {
+      permanentKey: {},
       isConnected: true,
       isRemoteBrowser: true,
       currentURI: { schemeIs: scheme => scheme == "https" },
@@ -112,9 +131,73 @@ win.gBrowser.tabs = [older];
 win.gBrowser.prepareDiscardBrowser = async () => {};
 assert.equal(await unloader.unloadIdleTabForWindow(win, older), false);
 assert.ok(!older.unloaded);
+const unloadLRU = unloader.unloadLeastRecentlyUsedTab;
 unloader.unloadLeastRecentlyUsedTab = async () => { throw new Error("automatic failure"); };
 await assert.rejects(unloader.unloadTabAsync(), /automatic failure/);
 unloader.unloadLeastRecentlyUsedTab = async () => true;
 await unloader.unloadTabAsync();
+unloader.unloadLeastRecentlyUsedTab = unloadLRU;
 assert.deepEqual(completed, [Cr.NS_ERROR_ABORT, Cr.NS_ERROR_FAILURE, Cr.NS_OK]);
+
+const protectedTab = makeTab(2400000);
+const draft = makeTab(2300000);
+const idle = makeTab(2100000);
+const refused = Object.assign(makeTab(2200000), { veto: true });
+const untouched = makeTab(1200000);
+state.set(draft.linkedBrowser.permanentKey, { formdata: { id: { text: "draft" } } });
+unloader.setKeepAwake(protectedTab, true);
+assert.ok(unloader.isKeptAwake(protectedTab));
+win.gBrowser.tabs = [protectedTab, draft, untouched];
+assert.equal(unloader.getIdleTabForWindow(win), untouched);
+assert.equal(unloader.getIdleTabForWindow(win, true), null);
+win.gBrowser.tabs.push(idle, refused);
+calls.length = 0;
+Services.focus.activeWindow = win;
+unloader.setMemorySaverEnabled(true);
+const [timer] = timers;
+win.inactive = true;
+timer.fire();
+await Promise.resolve();
+assert.equal(calls.length, 0);
+win.inactive = false;
+timer.fire();
+await Promise.resolve();
+assert.deepEqual(calls, [refused]);
+timer.fire();
+await Promise.resolve();
+assert.deepEqual(calls, [refused, idle]);
+win.gBrowser.tabs = [draft, protectedTab];
+unloader.setKeepAwake(protectedTab, false);
+win.gBrowser.prepareDiscardBrowser = async tab => {
+  state.set(tab.linkedBrowser.permanentKey, { formdata: {} });
+};
+timer.fire();
+await Promise.resolve();
+assert.equal(unloader.getIdleTabForWindow(win), null);
+state.delete(protectedTab.linkedBrowser.permanentKey);
+win.gBrowser.prepareDiscardBrowser = () => new Promise(resolve => { finish = resolve; });
+timer.fire();
+unloader.setMemorySaverEnabled(false);
+assert.ok(timer.cancelled);
+unloader.setMemorySaverEnabled(true);
+finish();
+await Promise.resolve();
+win.gBrowser.prepareDiscardBrowser = async () => {};
+timer.fire();
+await Promise.resolve();
+assert.equal(calls.length, 2);
+timers[1].fire();
+await Promise.resolve();
+assert.equal(calls[2], protectedTab);
+unloader.setMemorySaverEnabled(false);
+Services.wm = { getEnumerator: () => [win] };
+win.gBrowser.tabs = [protectedTab];
+win.gBrowser.prepareDiscardBrowser = async tab => unloader.setKeepAwake(tab, true);
+assert.equal(await unloader.unloadLeastRecentlyUsedTab(), false);
+const [entry] = await unloader.getSortedTabs();
+assert.equal(unloader.isDiscardable(entry), false);
+assert.equal(calls.length, 3);
+unloader.setKeepAwake(protectedTab, false);
+assert.equal(unloader.isDiscardable((await unloader.getSortedTabs())[0]), true);
+console.log("Plafox memory saver, form protection, veto retry and cancellation passed");
 console.log("Plafox tab protection, races and memory watcher recovery passed");

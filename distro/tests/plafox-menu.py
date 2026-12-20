@@ -64,7 +64,7 @@ class Menu:
         self.event(row[0], "clicked")
         self.event(item, "closed")
 
-    def performance(self, can_sleep, command=None):
+    def performance(self, can_sleep, command=None, *, saver=False, kept=False):
         parent = self.open("Plafox")
         submenu = self.children("Plafox", parent)["性能"][0]
         self.event(submenu, "opened")
@@ -77,11 +77,17 @@ class Menu:
                 rows = {str(row[1]["label"]): row for row in children if row[1].get("label")}
                 if bool(rows["休眠一个空闲标签页"][1].get("enabled", True)) != can_sleep:
                     return None
+                for label, expected in (("自动休眠空闲标签页", saver), ("保持当前标签页唤醒", kept)):
+                    props = rows[label][1]
+                    if props.get("toggle-type") != "checkmark" or props.get("toggle-state") != int(expected):
+                        return None
                 return rows if any(key.startswith("图形信息（") for key in rows) else None
 
             rows = wait_for(f"performance menu, sleep enabled={can_sleep}", ready)
             print(next(key for key in rows if key.startswith("图形信息（")), flush=True)
             if command:
+                if not rows[command][1].get("enabled", True):
+                    raise RuntimeError(f"{command} unexpectedly disabled")
                 self.event(rows[command][0], "clicked")
         finally:
             self.event(submenu, "closed")
@@ -131,7 +137,7 @@ def local_page(enabled):
             thread.join()
 
 
-def exercise(state, proc, loaded):
+def exercise(state, proc, loaded, automatic):
     bus = dbus.SessionBus()
 
     def windows():
@@ -169,26 +175,45 @@ def exercise(state, proc, loaded):
     if loaded is not None:
         if not loaded.wait(15):
             raise RuntimeError("Test page did not load")
-        first.performance(False, "标签页内存详情")
+        if automatic:
+            first.performance(False, "保持当前标签页唤醒")
+            first.performance(False, "自动休眠空闲标签页", kept=True)
+            first.performance(False, "标签页内存详情", saver=True, kept=True)
+            loaded.clear()
+            time.sleep(7)
+            first.performance(False, saver=True)
+            first.click("窗口", check_tabs(first, True), "上一个标签页")
+            first.performance(False, "保持当前标签页唤醒", saver=True, kept=True)
+            if loaded.is_set():
+                raise RuntimeError("The protected tab reloaded")
+        first.performance(False, "标签页内存详情", saver=automatic)
         check = check_tabs(first, True)
         first.event(check, "closed")
-        # Allow startup and process preallocation to settle before sampling.
-        time.sleep(5)
-        before, n_before = memory(proc.pid)
         loaded.clear()
-        first.performance(True, "休眠一个空闲标签页")
-        first.performance(False)
-        time.sleep(5)
+        if automatic:
+            first.performance(True, saver=True)
+            before, n_before = memory(proc.pid)
+            first.performance(False, saver=True)
+            time.sleep(5)
+            first.performance(False, "自动休眠空闲标签页", saver=True)
+            first.performance(False)
+        else:
+            time.sleep(5)
+            before, n_before = memory(proc.pid)
+            first.performance(True, "休眠一个空闲标签页")
+            first.performance(False)
+            time.sleep(5)
         after, n_after = memory(proc.pid)
         print(f"Idle tab PSS: {before:.1f} MiB ({n_before} processes) -> "
               f"{after:.1f} MiB ({n_after} processes), delta {after - before:+.1f} MiB")
         first.click("窗口", check_tabs(first, True), "上一个标签页")
         if not loaded.wait(15):
             raise RuntimeError("Returning to the sleeping tab did not reload it")
-        print("Plafox idle tab sleep and restore passed")
+        print("Plafox memory saver, keep awake and restore passed" if automatic
+              else "Plafox idle tab sleep and restore passed")
         return
 
-    first.performance(False)
+    first.performance(False, "自动休眠空闲标签页")
     item = check_tabs(first, False)
     first.click("窗口", item, "复制当前标签页")
     item = check_tabs(first, True)
@@ -199,6 +224,8 @@ def exercise(state, proc, loaded):
     first.click("文件", file_menu, "新建窗口")
     second = Menu(bus, wait_for("second active menu", lambda: active(first.path), 40), proc.pid)
     wait_for("second window localization", lambda: "窗口" in second.layout())
+    second.performance(False, "自动休眠空闲标签页", saver=True)
+    second.performance(False)
     item = check_tabs(second, False)
     second.event(item, "closed")
     before = windows()[first.path]["maximized"]
@@ -219,33 +246,41 @@ def exercise(state, proc, loaded):
              lambda: windows()[second.path]["minimized"] and not windows()[second.path]["active"])
     if windows()[first.path]["maximized"] != before:
         raise RuntimeError("Window commands affected the wrong window")
-    print("Plafox Wayland menus passed: stable IDs, tab state, two windows, focus and window commands")
+    print("Plafox Wayland menus passed: stable IDs, tab state, shared memory saver, focus and window commands")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("state", type=Path, help="Plaos compositor --state-json output")
-    parser.add_argument("--idle-tab", action="store_true", help="Sleep and reload an isolated loopback page")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--idle-tab", action="store_true", help="Sleep and reload an isolated loopback page")
+    modes.add_argument("--memory-saver", action="store_true", help="Exercise automatic sleep and exclusions")
     args = parser.parse_args()
     if not os.environ.get("WAYLAND_DISPLAY") or not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
         parser.error("Run inside a Plaos Wayland test session with a session bus")
-    with tempfile.TemporaryDirectory(prefix="plafox-menu-") as tmp, local_page(args.idle_tab) as (url, loaded):
+    with tempfile.TemporaryDirectory(prefix="plafox-menu-") as tmp, local_page(
+        args.idle_tab or args.memory_saver
+    ) as (url, loaded):
         profile = Path(tmp) / "profile"
         profile.mkdir()
+        (Path(tmp) / "Documents").mkdir()
+        (Path(tmp) / "user-dirs.dirs").write_text('XDG_DOCUMENTS_DIR="$HOME/Documents"\n')
         prefs = Path(__file__).resolve().parents[1] / "package/planux-plafox/planux-prefs.js"
         settings = prefs.read_text().replace("pref(", "user_pref(")
-        if args.idle_tab:
+        if loaded is not None:
             settings += '\nuser_pref("browser.tabs.min_inactive_duration_before_unload", 0);\n'
             settings += 'user_pref("network.proxy.type", 0);\n'
+        if args.memory_saver:
+            settings += 'user_pref("browser.plafox.memorySaver.delayMs", 3000);\n'
         (profile / "user.js").write_text(settings)
-        env = dict(os.environ, HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
+        env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    GDK_BACKEND="wayland", MOZ_ENABLE_WAYLAND="1")
         env.pop("PLANUX_CODEX_BROWSER", None)
         browser = subprocess.Popen([args.binary.resolve(), "-no-remote", "-profile", profile,
                                     url], env=env)
         try:
-            exercise(args.state, browser, loaded)
+            exercise(args.state, browser, loaded, args.memory_saver)
         finally:
             browser.terminate()
             try:

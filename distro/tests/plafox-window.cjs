@@ -68,7 +68,12 @@ for (const [, id] of menu.matchAll(/command="([^"]+)"/g)) {
 function browserWindow(count) {
   const elements = new Map();
   function getElementById(id) {
-    if (!elements.has(id)) elements.set(id, new EventTarget());
+    if (!elements.has(id)) {
+      elements.set(id, Object.assign(new EventTarget(), {
+        setAttribute(key, value) { this[key] = value; },
+        removeAttribute(key) { delete this[key]; },
+      }));
+    }
     return elements.get(id);
   }
   const win = Object.assign(new EventTarget(), {
@@ -83,8 +88,24 @@ function browserWindow(count) {
     },
   };
   const slept = [];
+  browser.selectedTab = browser.visibleTabs[0];
+  browser.selectedTab.linkedBrowser = { currentURI: { schemeIs: s => s === "https" } };
+  const observers = new Set();
+  const prefs = {
+    enabled: false,
+    getBoolPref() { return this.enabled; },
+    setBoolPref(_, value) {
+      this.enabled = value;
+      for (const update of observers) update();
+    },
+    prefIsLocked: () => false,
+    addObserver: (_, update) => observers.add(update),
+    removeObserver: (_, update) => observers.delete(update),
+  };
   win.windowUtils = { layerManagerType: "Test renderer" };
   const TabUnloader = {
+    isKeptAwake: tab => !!tab.kept,
+    setKeepAwake(tab, value) { tab.kept = value; },
     getIdleTabForWindow(target) {
       assert.equal(target, win);
       return browser.candidate;
@@ -95,15 +116,16 @@ function browserWindow(count) {
   };
   const pending = [];
   vm.runInNewContext(read("browser-menubar.js"), {
+    Services: { prefs },
     window: win, gBrowser: browser, queueMicrotask: fn => pending.push(fn),
     ChromeUtils: { importESModule: () => ({ TabUnloader }) },
     document: {
-      getElementById, addEventListener: (type, fn) => fn(),
+      getElementById, addEventListener: (type, fn) => fn(), hasFocus: () => !win.inactive,
       l10n: { setAttributes: (node, id, args) => { node.renderer = args.renderer; } },
     },
   });
   return {
-    win, browser, slept, getElementById,
+    win, browser, slept, getElementById, prefs, observers,
     popup: type => getElementById("plafox-window-popup").dispatchEvent(new Event(type)),
     change(type) {
       win.dispatchEvent(new Event(type));
@@ -151,6 +173,23 @@ const perf = browserWindow(1);
 const popup = perf.getElementById("plafox-performance-popup");
 const sleep = perf.getElementById("plafox-sleep-tab");
 popup.dispatchEvent(new Event("popupshowing"));
+const saver = perf.getElementById("plafox-memory-saver");
+const keep = perf.getElementById("plafox-keep-awake");
+assert.equal(saver.checked, undefined);
+saver.dispatchEvent(new Event("command"));
+assert.equal(saver.checked, "true");
+perf.prefs.setBoolPref("browser.plafox.memorySaver.enabled", false);
+assert.equal(saver.checked, undefined);
+perf.win.inactive = true;
+keep.dispatchEvent(new Event("command"));
+saver.dispatchEvent(new Event("command"));
+assert.equal(perf.prefs.enabled, false);
+assert.equal(keep.checked, undefined);
+perf.win.inactive = false;
+keep.dispatchEvent(new Event("command"));
+assert.equal(keep.checked, "true");
+keep.dispatchEvent(new Event("command"));
+assert.equal(keep.checked, undefined);
 assert.equal(perf.getElementById("plafox-graphics").renderer, "Test renderer");
 assert.equal(sleep.disabled, true);
 perf.browser.candidate = perf.browser.visibleTabs[0];
@@ -160,6 +199,7 @@ sleep.dispatchEvent(new Event("command"));
 sleep.dispatchEvent(new Event("command"));
 assert.deepEqual(perf.slept, [[perf.win, perf.browser.candidate]]);
 popup.dispatchEvent(new Event("popuphidden"));
+assert.equal(perf.observers.size, 0);
 assert.equal(perf.change("TabAttrModified"), 0);
 for (const [id, url] of [
   ["plafox-processes", "about:processes"],
