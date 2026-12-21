@@ -8,11 +8,21 @@ Item {
         id: preview
         accountName: "planux"
         reduceMotion: true
-        wallpaperSource: Qt.resolvedUrl("dock-folder.svg")
     }
     TestCase {
         name: "LockScreen"
         when: windowShown
+        function test_background() {
+            const wallpaper = findChild(preview, "lockWallpaper")
+            compare(preview.wallpaperSource, Qt.resolvedUrl("tide-moon.png"))
+            tryCompare(wallpaper, "status", Image.Ready)
+            compare(wallpaper.fillMode, Image.PreserveAspectCrop)
+            preview.wallpaperSource = Qt.resolvedUrl("dock-folder.svg")
+            tryCompare(wallpaper, "status", Image.Ready)
+            compare(wallpaper.source, preview.wallpaperSource)
+            preview.wallpaperSource = Qt.resolvedUrl("tide-moon.png")
+            tryCompare(wallpaper, "status", Image.Ready)
+        }
         function test_moonveil() {
             preview.width = 1024
             preview.height = 768

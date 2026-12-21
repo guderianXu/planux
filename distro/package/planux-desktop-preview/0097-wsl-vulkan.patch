@@ -144,7 +144,7 @@
 +    // Preserve the selected Dozen GPU without exposing the Shell's private Qt libraries.
 +    if (backend == Backend::WaylandDesktop
 +        && base.value(QStringLiteral("PLANUX_DESKTOP")) == QStringLiteral("plaos-wsl")
-+        && (desktopId == QStringLiteral("planux-cleaner.desktop") || desktopId == QStringLiteral("planux-codex.desktop"))) {
++        && desktopId == QStringLiteral("planux-cleaner.desktop")) {
 +        if (base.value(QStringLiteral("MACOS_DESKTOP_RENDER_MODE")) == QStringLiteral("wsl-vulkan")) {
 +            environment.insert(QStringLiteral("LD_LIBRARY_PATH"), QStringLiteral("/usr/lib/wsl/lib"));
 +            environment.insert(QStringLiteral("QSG_RHI_BACKEND"), QStringLiteral("vulkan"));

@@ -19,9 +19,9 @@ refresh_base() {
   local base codex codex_tree package
   base=$(input_digest "$source_dir/package/planux-base" "$source_dir"/src/{Makefile,LICENSE,*.c,*.h})
   codex=$(input_digest "$source_dir/package/planux-codex")
-  export PLANUX_CODEX_SNAPSHOT="$output_dir/planux-codex-source.tar"
-  codex_tree=$(bash "$source_dir/package/planux-codex/snapshot.sh" \
-    "$source_dir/../3rdparty/plaagent/3rdparty/codex" "$PLANUX_CODEX_SNAPSHOT") || return 1
+  local core="${PLANUX_PLAAGENT_SOURCE_DIR:-$source_dir/../3rdparty/plaagent}/plaagent-core"
+  [[ -f "$core/main.cpp" && -f "$core/CMakeLists.txt" ]] || { echo "Missing PlaAgent C++ sources in $core" >&2; return 1; }
+  codex_tree=$(input_digest "$core") || return 1
   refresh_package planux-base "$base" "$(grep -E '^BR2_PACKAGE_(PLANUX_DESKTOP_PREVIEW|COREUTILS)=' "$output_dir/.config")"
   for package in coreutils p7zip; do
     grep -qx "BR2_PACKAGE_${package^^}=y" "$output_dir/.config" || continue
@@ -88,6 +88,10 @@ refresh_plafox() {
 refresh_desktop() {
   local style qt packages package recipe features development symbol
   refresh_base
+  if grep -qx 'BR2_PACKAGE_LINUX_FIRMWARE=y' "$output_dir/.config"; then
+    refresh_package linux-firmware "$(grep '^BR2_PACKAGE_LINUX_FIRMWARE_' "$output_dir/.config")" \
+      "$(grep '^LINUX_FIRMWARE_FILES' "$source_dir/external.mk")"
+  fi
   refresh_package tzdata "$(grep '^BR2_TARGET_\(LOCALTIME\|TZ_\)' "$output_dir/.config")"
   style=$(input_digest "$source_dir/window-style")
   refresh_plafox "$style" || return 1
@@ -98,10 +102,11 @@ refresh_desktop() {
   refresh_package host-qt6declarative "$features"
   development=$(input_digest "$source_dir/tools/desktop-development.mk")
   refresh_package cmake "$development"
+  refresh_package libinput "$development" "$(grep '^BR2_PACKAGE_LIBINPUT' "$output_dir/.config" || :)"
   for package in qt6declarative qt6shadertools qt6svg; do
     refresh_package "$package" "$development" "$qt"
   done
-  packages=(planux-clash-verge planux-desktop-preview planux-portal planux-codex-desktop planux-placode planux-dbusmenu planux-librime planux-rime-data
+  packages=(planux-clash-verge planux-desktop-preview planux-refind planux-portal planux-codex-desktop planux-placode planux-dbusmenu planux-librime planux-rime-data
             planux-session planux-greeter planux-desktop-menu planux-cjk-font planux-inter planux-player
             planux-nvidia planux-cuda planux-ninja python-nvidia-ml-py python-nvitop)
   if grep -qx 'BR2_PACKAGE_PLANUX_SWAY=y' "$output_dir/.config"; then
@@ -127,6 +132,8 @@ refresh_desktop() {
         "$(input_digest "$source_dir/qt-common")" "$(input_digest "$source_dir/package/planux-portal/macoslinux-portals.conf")" ;;
       planux-codex-desktop) refresh_package "$package" "$recipe" "$plaagent_ref" "$desktop_ref" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-player) refresh_package "$package" "$recipe" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
+      planux-refind) refresh_package "$package" "$recipe" \
+        "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-OnDark.svg")" ;;
       planux-greeter) refresh_package "$package" "$recipe" "$style" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-Intro.svg")" ;;
       planux-placode) refresh_package "$package" "$recipe" "$placode_ref" ;;

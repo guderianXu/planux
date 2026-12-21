@@ -49,6 +49,8 @@ if [ ! -S /run/udev/control ]; then
     udevadm trigger --type=subsystems --action=add
     udevadm trigger --type=devices --action=add
     udevadm settle --timeout=10
+    # Use the final interface names. Never wait for a cable or a DHCP lease.
+    /bin/dash /usr/libexec/planux-wired || echo 'Planux: wired network setup failed.' >&2
     stop_splash
     trap - EXIT
 fi

@@ -1,0 +1,24 @@
+Show the default selection even with a mouse present. Identify firmware setup.
+
+--- a/refind/menu.c
++++ b/refind/menu.c
+@@ -1818,7 +1818,7 @@
+         MainStyle = MainMenuStyle;
+         
+         PointerEnabled = PointerActive = pdAvailable();
+-        DrawSelection = !PointerEnabled;
++        DrawSelection = TRUE;
+     }
+ 
+     // Generate this now and keep it around forever, since it's likely to be
+--- a/refind/scan.c
++++ b/refind/scan.c
+@@ -117,7 +117,7 @@
+ static REFIT_MENU_ENTRY MenuEntryReset    = { L"Reboot Computer", TAG_REBOOT, 1, 0, 'R', NULL, NULL, NULL };
+ static REFIT_MENU_ENTRY MenuEntryShutdown = { L"Shut Down Computer", TAG_SHUTDOWN, 1, 0, 'U', NULL, NULL, NULL };
+ static REFIT_MENU_ENTRY MenuEntryRotateCsr = { L"Change SIP Policy", TAG_CSR_ROTATE, 1, 0, 0, NULL, NULL, NULL };
+-static REFIT_MENU_ENTRY MenuEntryFirmware = { L"Reboot to Computer Setup Utility", TAG_FIRMWARE, 1, 0, 0, NULL, NULL, NULL };
++static REFIT_MENU_ENTRY MenuEntryFirmware = { L"UEFI Firmware Settings (BIOS)", TAG_FIRMWARE, 1, 0, 0, NULL, NULL, NULL };
+ static REFIT_MENU_ENTRY MenuEntryManageHidden = { L"Manage Hidden Tags Menu", TAG_HIDDEN, 1, 0, 0, NULL, NULL, NULL };
+ static REFIT_MENU_ENTRY MenuEntryInstall = { L"Install rEFInd to Disk", TAG_INSTALL, 1, 0, 0, NULL, NULL, NULL };
+ static REFIT_MENU_ENTRY MenuEntryBootorder = { L"Manage EFI boot order", TAG_BOOTORDER, 1, 0, 0, NULL, NULL, NULL };

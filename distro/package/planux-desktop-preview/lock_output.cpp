@@ -1,7 +1,7 @@
 #include "drm_output.h"
 #include "drm_scanout_blackout.h"
 
-#include <QPainter>
+#include "lock_visual.h"
 #include <cstring>
 #include <pwd.h>
 #include <unistd.h>
@@ -62,41 +62,15 @@ bool DrmOutput::paintLocalLock(int dots, const QString &message, bool verify)
     if (frame.isNull()) return false;
     QPainter painter(&frame);
     if (!painter.isActive()) return false;
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.translate(frame.width() / 2., frame.height() / 2.);
-    painter.rotate(m_route.rotation);
-    painter.scale(m_route.scale, m_route.scale);
-    const int width = qMin((m_route.rect.isValid() ? m_route.rect.width() : frame.width()) - 32, 320);
-    const QRect field(-width / 2, -14, width, 46);
-    const QColor background(20, 26, 41);
+    // Decode only the packaged asset, never a desktop-supplied file or frame.
+    static const QImage moon(QStringLiteral("/usr/share/planux/wallpapers/tide-moon.png"), "PNG");
+    QString name;
     if (verify) {
-        painter.save();
-        painter.resetTransform();
-        painter.fillRect(frame.rect(), background);
-        painter.restore();
-        painter.setPen(Qt::white);
-        QFont title(QStringLiteral("Inter"));
-        title.setPixelSize(28);
-        title.setBold(true);
-        painter.setFont(title);
         const auto *account = getpwuid(getuid());
-        const auto name = account ? QString::fromLocal8Bit(account->pw_name) : QString();
-        painter.drawText(QRect(-width / 2, -86, width, 52), Qt::AlignCenter,
-                         painter.fontMetrics().elidedText(name, Qt::ElideRight, width));
+        if (account) name = QString::fromLocal8Bit(account->pw_name);
     }
-    painter.fillRect(QRect(-width / 2 - 2, -16, width + 4, 115), background);
-    painter.setPen(QColor(111, 131, 163));
-    painter.setBrush(QColor(43, 54, 75));
-    painter.drawRoundedRect(field, 12, 12);
-    QFont body(QStringLiteral("Inter"));
-    body.setPixelSize(16);
-    painter.setFont(body);
-    painter.setPen(Qt::white);
-    painter.drawText(field, Qt::AlignCenter,
-                     dots ? QString(qMin(dots, 18), QChar(0x2022)) : QStringLiteral("输入密码"));
-    painter.setPen(QColor(198, 209, 231));
-    painter.drawText(field.translated(0, 50), Qt::AlignCenter,
-                     message.isEmpty() ? QStringLiteral("按回车键解锁") : message);
+    PlanuxLock::paint(painter, frame.rect(), m_route.rotation, m_route.scale, moon,
+                      name, dots, message, verify);
     painter.end();
     if (!verify) {
         drmModeDirtyFB(m_device.fd, m_fb[0], nullptr, 0);

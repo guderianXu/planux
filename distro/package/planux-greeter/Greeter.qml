@@ -8,6 +8,7 @@ Item {
 
     property Item problem: null
     property date displayedTime: new Date()
+    property url wallpaperSource: "file:///usr/share/planux/wallpapers/tide-moon.png"
     readonly property bool compact: height < 570
 
     function submit() {
@@ -33,15 +34,15 @@ Item {
         id: wallpaper
         objectName: "loginWallpaper"
         anchors.fill: parent
-        source: "moonlake.png"
+        source: screen.wallpaperSource
         fillMode: Image.PreserveAspectCrop
         clip: true
         Rectangle {
             anchors.fill: parent
             gradient: Gradient {
-                GradientStop { position: 0; color: login.setup ? "#10041533" : "#40041533" }
-                GradientStop { position: 0.5; color: "#10041533" }
-                GradientStop { position: 1; color: login.setup ? "#38041533" : "#a0041533" }
+                GradientStop { position: 0; color: "#14041533" }
+                GradientStop { position: 0.45; color: "#00041533" }
+                GradientStop { position: 1; color: login.setup ? "#24041533" : "#74041533" }
             }
         }
     }

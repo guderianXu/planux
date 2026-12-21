@@ -47,7 +47,7 @@ plaagent_checkout="${repo_dir}/${plaagent_submodule}"
 if ! plaagent_ref=$(git -C "${repo_dir}" rev-parse --verify ":${plaagent_submodule}" 2>/dev/null) ||
     [[ ! -e ${plaagent_checkout}/.git ]] ||
     ! git -C "${plaagent_checkout}" cat-file -e "${plaagent_ref}:CMakeLists.txt" 2>/dev/null; then
-  printf 'Initialize PlaAgent and Codex: git submodule update --init --recursive -- %s\n' "${plaagent_submodule}" >&2
+  printf 'Initialize PlaAgent: git submodule update --init -- %s\n' "${plaagent_submodule}" >&2
   exit 1
 fi
 placv_submodule=3rdparty/placv
@@ -142,7 +142,7 @@ required=(BR2_TOOLCHAIN_USES_GLIBC BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAG
     BR2_PACKAGE_PLANUX_SESSION BR2_PACKAGE_DASH BR2_PACKAGE_QT6BASE_VULKAN
     BR2_PACKAGE_SHADOW BR2_PACKAGE_LINUX_PAM BR2_PACKAGE_SEATD_DAEMON BR2_PACKAGE_DBUS
     BR2_PACKAGE_QT6BASE_OPENGL_ES2
-    BR2_PACKAGE_PLANUX_GREETER BR2_PACKAGE_PLANUX_DESKTOP_MENU
+    BR2_PACKAGE_PLANUX_GREETER BR2_PACKAGE_PLANUX_REFIND BR2_PACKAGE_PLANUX_DESKTOP_MENU
     BR2_PACKAGE_DOSFSTOOLS_MKFS_FAT BR2_PACKAGE_E2FSPROGS BR2_PACKAGE_EFIBOOTMGR
     BR2_PACKAGE_UTIL_LINUX_UNSHARE BR2_PACKAGE_UTIL_LINUX_BINARIES BR2_PACKAGE_TZDATA
     BR2_PACKAGE_PLANUX_PLACODE BR2_PACKAGE_PLANUX_CODEX BR2_PACKAGE_PLANUX_CODEX_DESKTOP BR2_PACKAGE_PLANUX_BTOP BR2_PACKAGE_PLANUX_CLASH_VERGE BR2_PACKAGE_PLANUX_PLAFOX

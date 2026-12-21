@@ -119,6 +119,8 @@ status 64 ./planux-app-run gtk "$tmp/app"
 rm runtime/applications/app.conf
 echo 'WSLDisableDMABuf=false' >runtime/applications/clash-verge.conf
 ./planux-runtime inspect clash-verge >inspect.out || [[ $? == 1 ]]
+./planux-runtime inspect plaverge >plaverge.out || [[ $? == 1 ]]
+cmp inspect.out plaverge.out
 grep -q 'wslDisableDMABuf=false' inspect.out
 mv gpu/50_mesa.json gpu/disabled
 actual=$("${base[@]}" PLANUX_DESKTOP=plaos-wsl ./planux-app-run gtk /usr/bin/env)

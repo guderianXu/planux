@@ -13,6 +13,7 @@ python3 "$root/distro/window-style/generate.py" cpp > "$tmp/planuxwindowstyle.h"
 python3 "$pkg/boot-mark.py" \
     "$root/distro/package/planux-desktop-preview/assets/moonveil/Moonveil-Intro.svg" "$tmp/boot-mark.svg"
 cp "$pkg/Greeter.qml" "$pkg/Installer.qml" "$pkg/moonlake.png" "$pkg/install-drive.svg" "$pkg/try-desktop.svg" "$tmp/"
+cp "$root/distro/package/planux-desktop-preview/assets/wallpapers/tide-moon.png" "$tmp/"
 plaos_host_moc "$pkg/main.cpp" -o "$tmp/main.moc"
 flags=(-std=c++17 -Wall -Wextra -Werror -fPIC -I"$tmp" -I"$root/distro/window-style")
 out=$cache/$desktop_output

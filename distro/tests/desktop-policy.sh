@@ -5,6 +5,43 @@ src=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 
+# An incremental upgrade may retain both generations in the Buildroot target.
+target="$tmp/agent-target"
+mkdir -p "$target"/{bin,etc,usr/bin,usr/libexec/{planux-codex-web,plaagent-web},usr/share/{applications,icons/hicolor/scalable/apps}}
+touch "$target/etc/passwd" "$target/usr/libexec/planux-codex-web/index.html" \
+    "$target/usr/share/icons/hicolor/scalable/apps/planux-codex.svg" \
+    "$target/usr/share/applications/planux-codex.desktop"
+echo current > "$target/usr/libexec/plaagent-web/index.html"
+for f in bin/planux-sh usr/bin/{plaagent,planux-codex} usr/libexec/{plaagent,plaagent-core,planux-codex}; do
+    printf '#!/bin/sh\necho "%s"\n' "$f" > "$target/$f"
+    chmod +x "$target/$f"
+done
+echo BR2_PACKAGE_PLANUX_CODEX_DESKTOP=y > "$tmp/agent.config"
+finalize_agent() {
+    BR2_CONFIG="$tmp/agent.config" dash "$src/board/x86_64/post-build-c.sh" "$target"
+}
+echo 'Exec=/usr/bin/planux-codex' > "$target/usr/share/applications/plaagent.desktop"
+if finalize_agent 2>"$tmp/agent-error"; then exit 1; fi
+grep -q 'PlaAgent' "$tmp/agent-error"
+test -x "$target/usr/libexec/planux-codex"
+printf '%s\n' 'Exec=/usr/bin/plaagent' 'TryExec=/usr/bin/plaagent' > "$target/usr/share/applications/plaagent.desktop"
+touch "$target/usr/libexec/planux-codex-web/unexpected"
+if finalize_agent 2>"$tmp/agent-error"; then exit 1; fi
+grep -q unexpected "$tmp/agent-error"
+test -x "$target/usr/libexec/planux-codex"
+rm "$target/usr/libexec/planux-codex-web/unexpected"
+for pass in 1 2; do
+    finalize_agent
+    test "$("$target/usr/bin/plaagent")" = usr/bin/plaagent
+    test ! -e "$target/usr/bin/planux-codex"
+    test ! -L "$target/usr/bin/planux-codex"
+    test "$(<"$target/usr/libexec/plaagent-web/index.html")" = current
+    test ! -e "$target/usr/libexec/planux-codex"
+    test ! -e "$target/usr/libexec/planux-codex-web"
+    test ! -e "$target/usr/share/applications/planux-codex.desktop"
+    test ! -e "$target/usr/share/icons/hicolor/scalable/apps/planux-codex.svg"
+done
+
 # Exercise the same parser that decides whether PID 1 starts the greeter.
 gcc -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -I"$src/src" \
     "$src/src/power.c" "$src/src/proxy.c" -x c - -o "$tmp/boot" <<'EOF'
@@ -105,13 +142,10 @@ desktop_ref=plaos
 plaagent_ref=plaagent
 br=(record_clean)
 record_clean() { echo "$1" >> "$tmp/clean"; }
-codex="$tmp/3rdparty/plaagent/3rdparty/codex"
-mkdir -p "$codex/codex-rs/cli/src"
-git -C "$codex" init -q
-echo 'fn main() {}' > "$codex/codex-rs/cli/src/main.rs"
-echo '/target/' > "$codex/.gitignore"
-git -C "$codex" add .
-git -C "$codex" -c user.name=Test -c user.email=test@example.invalid commit -qm fixture
+core="$tmp/3rdparty/plaagent/plaagent-core"
+mkdir -p "$core"
+echo 'int main() {}' > "$core/main.cpp"
+touch "$core/CMakeLists.txt"
 plafox="$tmp/3rdparty/plafox"
 seed="$tmp/plafox"
 git -C "$tmp" init -q
@@ -137,6 +171,15 @@ check_clean() {
     diff -u <(printf '%s\n' "$@" | sed '/^$/d' | sort) <(sort "$tmp/clean")
 }
 check_clean
+echo BR2_PACKAGE_LINUX_FIRMWARE=y >> "$output_dir/.config"
+echo BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_22000=y >> "$output_dir/.config"
+echo 'LINUX_FIRMWARE_FILES += sample.ucode' >> "$source_dir/external.mk"
+check_clean linux-firmware-dirclean
+check_clean
+echo BR2_PACKAGE_LINUX_FIRMWARE_RTL_8169=y >> "$output_dir/.config"
+check_clean linux-firmware-dirclean
+echo 'LINUX_FIRMWARE_FILES += second.ucode' >> "$source_dir/external.mk"
+check_clean linux-firmware-dirclean
 echo staged > "$plafox/browser/ui.js"
 git -C "$plafox" add browser/ui.js
 echo edited > "$plafox/browser/ui.js"
@@ -159,7 +202,7 @@ cmp "$plafox/browser/config/version_display.txt" "$tmp/exported/browser/config/v
 [[ $(git -C "$plafox" diff --cached --name-only) == browser/ui.js ]]
 check_clean
 echo changed >> "$source_dir/tools/desktop-development.mk"
-check_clean cmake-dirclean qt6base-dirclean qt6declarative-dirclean qt6shadertools-dirclean qt6svg-dirclean qt6wayland-dirclean
+check_clean cmake-dirclean libinput-dirclean qt6base-dirclean qt6declarative-dirclean qt6shadertools-dirclean qt6svg-dirclean qt6wayland-dirclean
 check_clean
 echo BR2_PACKAGE_HOST_QT6BASE_TEST=y >> "$output_dir/.config"
 check_clean host-qt6base-dirclean host-qt6declarative-dirclean
@@ -177,16 +220,11 @@ check_clean planux-placv-dirclean planux-desktop-preview-dirclean
 check_clean
 echo changed >> "$source_dir/package/planux-codex/planux-codex.mk"
 check_clean planux-codex-dirclean
-echo '// local edit' >> "$codex/codex-rs/cli/src/main.rs"
-echo 'mod local;' > "$codex/codex-rs/cli/src/new file.rs"
+echo '// local edit' >> "$core/main.cpp"
+echo '#pragma once' > "$core/new file.h"
 check_clean planux-codex-dirclean
-tar -xOf "$PLANUX_CODEX_SNAPSHOT" codex-rs/cli/src/main.rs | grep -q 'local edit'
-tar -xOf "$PLANUX_CODEX_SNAPSHOT" 'codex-rs/cli/src/new file.rs' | grep -q 'mod local'
-git -C "$codex" diff --cached --quiet
-mkdir "$codex/target"
-touch "$codex/target/ignored"
 check_clean
-rm "$codex/codex-rs/cli/src/new file.rs"
+rm "$core/new file.h"
 check_clean planux-codex-dirclean
 echo changed >> "$source_dir/package/planux-codex-desktop/planux-codex-desktop.mk"
 check_clean planux-codex-desktop-dirclean

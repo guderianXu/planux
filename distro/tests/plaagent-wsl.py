@@ -46,7 +46,7 @@ def check():
     # uses the offscreen backend. The Shell and agent are real Wayland clients.
     home = Path.cwd()
     (home / "plaos").mkdir()
-    (home / ".codex").mkdir()
+    (home / ".plaagent").mkdir(mode=0o700)
     project = home / "中文 项目"
     project.mkdir()
     desktop = subprocess.Popen([

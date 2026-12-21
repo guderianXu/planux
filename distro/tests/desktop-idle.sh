@@ -47,7 +47,11 @@ esac
 source_qml="$root/distro/tests/desktop-idle.qml"
 cp linux-desktop/data/assets/{dock-folder,dock-file}.svg .
 if [[ $mode == test ]]; then
+    cp "$pkg"/apps/dock-*.svg .
+    sed -i "s@qrc:/assets/fallback/dock-@file://$work/dock-@g" "$qml/DockTile.qml"
     cp linux-desktop/lock-preview/LockPreview.qml .
+    cp "$pkg/assets/wallpapers/tide-moon.png" .
+    sed -i "s@file:///usr/share/planux/wallpapers/tide-moon.png@file://$work/tide-moon.png@" LockPreview.qml
     cp "$pkg/assets/moonveil/Moonveil-Loop.png" .
     cp "$root/distro/tests/lock-screen.qml" tst_lock_screen.qml
 fi

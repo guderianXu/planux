@@ -8,7 +8,7 @@ from pathlib import Path
 
 RUN = "/usr/libexec/planux-app-run"
 APPS = {
-    "clash-verge": ("tauri", "/usr/bin/clash-verge"),
+    "plaverge": ("tauri", "/usr/bin/clash-verge"),
     "plafox": ("plafox", "/usr/lib/plafox/plafox"),
     "placode": ("placode", "/usr/lib/placode/placode"),
     "plaagent": ("qt", "/usr/libexec/plaagent"),
@@ -68,10 +68,10 @@ def main():
     commands = parser.add_subparsers(required=True, dest="action")
     commands.add_parser("doctor")
     commands.add_parser("gpu")
-    commands.add_parser("inspect").add_argument("app", choices=APPS)
+    commands.add_parser("inspect").add_argument("app", choices=[*APPS, "clash-verge"])
     args = parser.parse_args()
     if args.action == "inspect":
-        return inspect(args.app)
+        return inspect("plaverge" if args.app == "clash-verge" else args.app)
     if args.action == "gpu":
         return gpu()
 

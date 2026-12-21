@@ -61,7 +61,8 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 		0104-printing.patch 0105-placode-menu.patch 0106-client-title-frame.patch \
 		0107-unified-windows.patch 0108-shared-motion.patch 0109-application-lifecycle.patch 0110-plaagent.patch \
 		0111-screenshot-tools.patch 0112-screenshot-interface.patch 0113-finder-screenshots.patch \
-		0114-mapped-launch-windows.patch
+		0114-mapped-launch-windows.patch 0115-tidal-wallpapers.patch 0116-dock-artwork.patch \
+		0117-finder-scroll.patch 0118-launcher-overlay.patch 0119-native-network.patch
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/placode_menu.h $(@D)/linux-desktop/src/
 	$(INSTALL) -m 0644 $(PLANUX_PRINT_DIR)/printing.h $(@D)/linux-desktop/src/
 	$(INSTALL) -m 0644 $(PLANUX_PRINT_DIR)/PrinterSettingsPane.qml $(@D)/linux-desktop/qml/MacosDesktop/
@@ -90,7 +91,7 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/lock-pam.h \
 		$(@D)/linux-desktop/
 	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/,\
-		native_lock.h native_lock.cpp lock_output.cpp lock-native.c display_group.cpp display_layout.h display_monitor.cpp) \
+		native_lock.h native_lock.cpp lock_output.cpp lock_visual.h lock-native.c display_group.cpp display_layout.h display_monitor.cpp) \
 		$(@D)/linux-desktop/native-session/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/apps/*.qml \
 		$(@D)/linux-desktop/qml/MacosDesktop/
@@ -131,6 +132,9 @@ endef
 PLANUX_DESKTOP_PREVIEW_POST_INSTALL_TARGET_HOOKS += PLANUX_DESKTOP_PREVIEW_INSTALL_COMPUTER_SKILL
 
 define PLANUX_DESKTOP_PREVIEW_INSTALL_LOCK_LAUNCHER
+	$(INSTALL) -d $(TARGET_DIR)/usr/share/planux/wallpapers
+	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/assets/wallpapers/,\
+		tide-dawn.png tide-moon.png) $(TARGET_DIR)/usr/share/planux/wallpapers/
 	$(INSTALL) -D -m 0644 $(@D)/linux-desktop/share/xdg-desktop-portal/portals/macoslinux-filechooser.portal \
 		$(TARGET_DIR)/usr/share/xdg-desktop-portal/portals/macoslinux-filechooser.portal
 	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-portal/macoslinux-portals.conf \

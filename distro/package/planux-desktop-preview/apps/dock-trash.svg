@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="metal" x2="1" y2="0"><stop offset="0.00" stop-color="#99aec5"/><stop offset="0.25" stop-color="#f3faff"/><stop offset="0.50" stop-color="#c5d5e5"/><stop offset="0.75" stop-color="#b3c6d7"/><stop offset="1.00" stop-color="#7291ad"/></linearGradient>
+    <linearGradient id="inner" x2="0" y2="1"><stop offset="0.00" stop-color="#324764"/><stop offset="1.00" stop-color="#7b92ac"/></linearGradient>
+    <linearGradient id="rim" x2="1" y2=".3"><stop offset="0.00" stop-color="#ecf8ff"/><stop offset="0.50" stop-color="#a2bad1"/><stop offset="1.00" stop-color="#f4fbff"/></linearGradient>
+  </defs>
+  <ellipse cx="64" cy="115" rx="39" ry="9" fill="#072249" opacity=".22"/>
+  <path d="M17 24L26 107C27 123 101 123 102 107L111 24Z" fill="url(#metal)" stroke="#ebf6ff" stroke-width="2"/>
+  <path d="M28 44L35 105M42 46L47 108M57 47L58 109M71 47L70 109M86 46L81 108M100 44L93 105" fill="none" stroke="#365272" opacity=".33" stroke-width="5" stroke-linecap="round"/>
+  <path d="M30 44L37 105M44 46L49 108M59 47L60 109M73 47L72 109M88 46L83 108M102 44L95 105" fill="none" stroke="#ffffff" stroke-opacity=".83" stroke-width="2" stroke-linecap="round"/>
+  <ellipse cx="64" cy="24" rx="48" ry="13" fill="url(#inner)" stroke="url(#rim)" stroke-width="5"/>
+</svg>

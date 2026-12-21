@@ -4,6 +4,9 @@
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QQuickPaintedItem>
 #include <memory>
 #include "planux_typography.h"
 #include <QQmlContext>
@@ -11,6 +14,68 @@
 #include <QSocketNotifier>
 
 #include <sys/socket.h>
+
+// This private, fullscreen Wayland session runs before the desktop. Composite
+// the pointer with the UI so it needs neither a cursor theme nor a DRM plane.
+class GreeterPointer final : public QQuickPaintedItem
+{
+public:
+    explicit GreeterPointer(QQuickView &view) : QQuickPaintedItem(view.contentItem())
+    {
+        setSize({28, 34});
+        setZ(10000);
+        setAcceptedMouseButtons(Qt::NoButton);
+        setAcceptTouchEvents(false);
+        setEnabled(false);
+        setPosition(QPointF(view.width() / 2, view.height() / 2) - hotspot);
+        QGuiApplication::setOverrideCursor(Qt::BlankCursor);
+        view.installEventFilter(this);
+    }
+
+    ~GreeterPointer() override { QGuiApplication::restoreOverrideCursor(); }
+
+    void paint(QPainter *painter) override
+    {
+        const QPolygonF arrow{{3, 3}, {3, 26}, {9, 20}, {14, 31},
+                              {19, 29}, {14, 18}, {24, 18}};
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setPen(QPen(Qt::white, 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter->setBrush(QColor(18, 26, 39));
+        painter->drawPolygon(arrow);
+    }
+
+protected:
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        switch (event->type()) {
+        case QEvent::Enter:
+            setPosition(static_cast<QEnterEvent *>(event)->position() - hotspot);
+            setVisible(true);
+            break;
+        case QEvent::MouseMove:
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonRelease:
+        case QEvent::MouseButtonDblClick: {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->source() != Qt::MouseEventSynthesizedByQt) {
+                setPosition(mouse->position() - hotspot);
+                setVisible(true);
+            }
+            break;
+        }
+        case QEvent::Leave:
+        case QEvent::TouchBegin:
+            setVisible(false);
+            break;
+        default:
+            break;
+        }
+        return false;
+    }
+
+private:
+    const QPointF hotspot{3, 3};
+};
 
 class Installer final : public QObject
 {
@@ -186,6 +251,7 @@ int main(int argc, char **argv)
     if (view.status() == QQuickView::Error)
         return 1;
     view.showFullScreen();
+    GreeterPointer pointer(view);
     return app.exec();
 }
 

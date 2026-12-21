@@ -13,7 +13,9 @@ expect_output() {
     esac
 }
 
-expect_output 'codex-cli 0.177.3' codex --version
+expect_output 'plaagent-core' codex --version
+expect_output 'plaagent-core' plaagent-cli --version
+test -x /usr/libexec/plaagent-core
 test -x /usr/bin/plaagent
 test -x /usr/libexec/plaagent
 test -x /usr/libexec/planux-qt-run
@@ -77,13 +79,16 @@ if (len(matches) != 1 or not matches[0]["enabled"]
     raise SystemExit("Plaos Computer Use skill discovery failed")
 print("Plaos Computer Use skill OK")
 PY
-expect_output 'ripgrep' /usr/lib/planux-codex/codex-path/rg --version
+expect_output 'bubblewrap' bwrap --version
 expect_output '1.4.8' btop --version
 expect_output 'Planux Plafox 153.8.0esr' plafox --version
 expect_output ': plafox.desktop' gio mime x-scheme-handler/https
 expect_output 'Mihomo' verge-mihomo -v
 test -x /usr/bin/clash-verge
-test -r /usr/share/applications/clash-verge.desktop
+test -x /usr/bin/plaverge
+grep -qx 'Name=plaverge' /usr/share/applications/clash-verge.desktop
+grep -qx 'Exec=/usr/bin/plaverge' /usr/share/applications/clash-verge.desktop
+test -r /usr/lib/plaverge/resources/geosite.dat
 test -x /usr/bin/nvidia-smi
 expect_output 'nvitop 1.7.2' nvitop --version
 

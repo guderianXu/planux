@@ -35,6 +35,11 @@ g++ -std=c++17 -Wall -Wextra -Werror -I. -I"$native" "$native/native_lock.cpp" \
 ./lock
 echo 'PAM conversation, account checks, cancellation, seat changes and sleep lease passed'
 
+g++ -std=c++17 -Wall -Wextra -Werror -I"$pkg" "$root/distro/tests/plaos-lock-visual.cpp" \
+    $(pkg-config --cflags --libs Qt6Gui) -o lock-visual
+QT_QPA_PLATFORM=offscreen ./lock-visual "$pkg/assets/wallpapers/tide-moon.png" "$@"
+echo 'Lock wallpaper, rotation, password redraw and fallback passed'
+
 # Reuse the upstream card and wrapper definitions without its platest runner.
 sed -e '/#include <platest/d' -e '/^void expectRejected/,/^}/d' -e '/^PT_TEST/,$d' \
     "$native/tests/test_drm_scanout_blackout.cpp" > "$native/tests/fake-card.h"

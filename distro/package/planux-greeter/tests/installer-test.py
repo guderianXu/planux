@@ -315,6 +315,11 @@ class PartitionDescriptions(unittest.TestCase):
 class Operations(unittest.TestCase):
     def setUp(self):
         self.disk = fixture()
+        menu = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (menu / "refind_x64.efi").write_bytes(b"menu")
+        (menu / "icons").mkdir()
+        (menu / "icons/os_planux.png").write_bytes(b"icon")
+        self.replace("MENU", new=menu)
         self.scan = self.replace("scan", return_value={self.disk["name"]: self.disk})
         self.run = self.replace("run")
         self.replace("preflight")
@@ -400,7 +405,7 @@ class Operations(unittest.TestCase):
                          ["/dev/nvme1n1p3", "/dev/nvme1n1p4"])
         boot, = [a for a in calls if a[0] == "efibootmgr"]
         self.assertEqual(boot[boot.index("--disk") + 1], "/dev/nvme1n1")
-        self.assertIn(spec["rootId"], boot[-1])
+        self.assertEqual(boot[-1], app.LOADER)
 
     def test_only_new_partitions_formatted(self):
         edit = self.replace("edit_gpt")
@@ -435,7 +440,18 @@ class Operations(unittest.TestCase):
                 self.assertEqual([a[-1] for a in calls if a[0] in ("mkfs.fat", "mke2fs")],
                                  [f"/dev/nvme0n1p{i}" for i in numbers])
                 self.assertEqual(calls[-1][0], "efibootmgr")
-                self.assertIn("root=PARTUUID=" + spec["rootId"], calls[-1][-1])
+                self.assertEqual(calls[-1][-2:], ("--loader", r"\EFI\Planux\refind_x64.efi"))
+                directory = target / "EFI/Planux"
+                self.assertEqual((directory / "refind_x64.efi").read_bytes(), b"menu")
+                self.assertEqual((directory / "icons/os_planux.png").read_bytes(), b"icon")
+                config = (directory / "refind.conf").read_text()
+                self.assertIn(f'options "root=PARTUUID={spec["rootId"]} rw noresume"', config)
+                self.assertIn("loader /EFI/Planux/linux.efi", config)
+                self.assertIn("scanfor manual,internal", config)
+                self.assertIn("showtools firmware,reboot,shutdown", config)
+                self.assertIn("timeout 8", config)
+                self.assertIn("default_selection 1", config)
+                self.assertIn("enable_mouse", config)
                 self.assertEqual((target / "EFI/Planux/linux.efi").read_bytes(), b"test")
                 self.assertEqual(progress, sorted(progress))
 
@@ -465,6 +481,16 @@ class Copy(unittest.TestCase):
 
 
 class Boot(unittest.TestCase):
+    def test_missing_or_invalid_menu_stops_before_partitioning(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(app, "MENU", Path(folder)), \
+                patch.object(app, "run") as run:
+            disk = fixture()
+            for bad in (b"", b"MZ" + bytes(8000)):
+                (app.MENU / "refind_x64.efi").write_bytes(bad)
+                with self.assertRaisesRegex(app.Refused, "启动菜单"):
+                    app.install(disk, app.plan(disk, "alongside"), lambda *_: None)
+            run.assert_not_called()
+
     def test_firmware_identity(self):
         spec = app.plan(fixture(), "alongside")
         suffix = "-8be4df61-93ca-11d2-aa0d-00e098032b8c"
@@ -474,7 +500,11 @@ class Boot(unittest.TestCase):
             path.write_bytes(bytes(4) + uuid.UUID(spec["espId"]).bytes_le)
             with self.assertRaises(app.Refused):
                 app.verify_boot(spec)
-            path.write_bytes(path.read_bytes() + ("root=PARTUUID=" + spec["rootId"]).encode("utf-16-le"))
+            path.write_bytes(path.read_bytes() + (r"\EFI\Planux\linux.efi" + "\0").encode("utf-16-le"))
+            with self.assertRaises(app.Refused):
+                app.verify_boot(spec)
+            path.write_bytes(bytes(4) + uuid.UUID(spec["espId"]).bytes_le +
+                             (app.LOADER + "\0").encode("utf-16-le"))
             app.verify_boot(spec)
 
 

@@ -1,0 +1,71 @@
+Subject: [PATCH] Show Planux network interfaces without NetworkManager
+
+--- a/linux-desktop/src/linux_adapters/runtime_settings_probe.cpp
++++ b/linux-desktop/src/linux_adapters/runtime_settings_probe.cpp
+@@ -84,9 +84,8 @@
+     return result;
+ }
+ 
+-// WSL presents host networking as virtual interfaces. Read routes in the
+-// shell's namespace, without attempting to manage the host's Wi-Fi radio.
+-QSet<QString> wslDefaultRoutes(bool ipv6) {
++// Read default routes in the desktop's network namespace.
++QSet<QString> defaultRoutes(bool ipv6) {
+     QSet<QString> names;
+     QFile table(ipv6 ? QStringLiteral("/proc/net/ipv6_route") : QStringLiteral("/proc/net/route"));
+     if (!table.open(QIODevice::ReadOnly)) return names;
+@@ -102,16 +101,20 @@
+     return names;
+ }
+ 
+-QVariantMap wslNetworkSnapshot() {
+-    const auto v4 = wslDefaultRoutes(false);
+-    const auto v6 = wslDefaultRoutes(true);
++QVariantMap interfaceSnapshot(bool wsl) {
++    const auto v4 = defaultRoutes(false);
++    const auto v6 = defaultRoutes(true);
+     QVariantList rows;
+     QStringList links;
+     for (const auto &interface : QNetworkInterface::allInterfaces()) {
+         const auto flags = interface.flags();
+         const QString name = interface.name();
+-        if (flags.testFlag(QNetworkInterface::IsLoopBack)
+-            || (!v4.contains(name) && !v6.contains(name))) continue;
++        if (flags.testFlag(QNetworkInterface::IsLoopBack)) continue;
++        const QString node = QStringLiteral("/sys/class/net/") + name;
++        // Show disconnected hardware too. WSL has only virtual host links.
++        if (wsl ? (!v4.contains(name) && !v6.contains(name))
++                : !QFile::exists(node + QStringLiteral("/device"))) continue;
++        const bool wireless = !wsl && QFile::exists(node + QStringLiteral("/phy80211"));
+         QStringList addresses;
+         for (const auto &entry : interface.addressEntries()) {
+             const auto ip = entry.ip();
+@@ -129,13 +132,15 @@
+             QFile file(QStringLiteral("/sys/class/net/") + name + QStringLiteral("/statistics/") + counter);
+             return file.open(QIODevice::ReadOnly) ? file.readLine().trimmed().toLongLong() : -1LL;
+         };
+-        rows.append(QVariantMap{{"device", name}, {"type", "ethernet"}, {"connection", "WSL  ·  " + name},
++        const QString label = wsl ? QStringLiteral("WSL  ·  ") + name
++                                  : (connected ? name + QStringLiteral("  ·  ") + address : name);
++        rows.append(QVariantMap{{"device", name}, {"type", wireless ? "wifi" : "ethernet"}, {"connection", label},
+                                 {"address", address}, {"connected", connected},
+                                 {"state", connected ? "connected" : "disconnected"},
+                                 {"rxBytes", bytes(QStringLiteral("rx_bytes"))},
+                                 {"txBytes", bytes(QStringLiteral("tx_bytes"))}});
+     }
+-    return {{"service", "network"}, {"backend", "wsl"}, {"available", true}, {"busy", false},
++    return {{"service", "network"}, {"backend", wsl ? "wsl" : "planux"}, {"available", true}, {"busy", false},
+             {"interfaces", rows}, {"connectedCount", int(links.size())}, {"links", links},
+             {"value", links.isEmpty() ? QStringLiteral("未连接") : QStringLiteral("已连接")},
+             {"errorText", QString()}};
+@@ -143,7 +148,9 @@
+ 
+ QVariantMap networkSnapshot() {
+     if (qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl"))
+-        return wslNetworkSnapshot();
++        return interfaceSnapshot(true);
++    if (qEnvironmentVariableIntValue("PLANUX_DESKTOP_MENU") == 1)
++        return interfaceSnapshot(false);
+     const CommandResult devices = runCommand(QStringLiteral("nmcli"),
+                                              {QStringLiteral("-t"), QStringLiteral("--escape"), QStringLiteral("yes"),
+                                               QStringLiteral("-f"), QStringLiteral("DEVICE,TYPE,STATE,CONNECTION"),

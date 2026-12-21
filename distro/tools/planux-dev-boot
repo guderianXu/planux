@@ -89,9 +89,17 @@ def trial(kernel, modules, esp):
     require(len(order) >= 2, "Missing default boot entry")
     default = variable(f"Boot{int.from_bytes(order[:2], 'little'):04X}")
     options = f"root=PARTUUID={root_id}"
-    require(esp_id.bytes_le in default and options.encode("utf-16-le") in default
-            and r"\EFI\Planux\linux.efi".encode("utf-16-le") in default
-            and (esp / "EFI/Planux/linux.efi").is_file(), "Cannot verify default Planux boot entry")
+    directory = esp / "EFI/Planux"
+    direct = (r"\EFI\Planux\linux.efi".encode("utf-16-le") in default
+              and options.encode("utf-16-le") in default)
+    menu = (r"\EFI\Planux\refind_x64.efi".encode("utf-16-le") in default
+            and (directory / "refind_x64.efi").is_file() and (directory / "refind.conf").is_file())
+    if menu:
+        config = (directory / "refind.conf").read_text(encoding="ascii")
+        menu = re.search(r'(?m)^\s*loader /EFI/Planux/linux\.efi\s+options "' +
+                         re.escape(options) + r' rw noresume"\s*$', config)
+    require(esp_id.bytes_le in default and (direct or menu) and (directory / "linux.efi").is_file(),
+            "Cannot verify default Planux boot entry")
     target = MODULES / release
     loader = f"linux-{release}.efi"
     dest = esp / "EFI/Planux" / loader

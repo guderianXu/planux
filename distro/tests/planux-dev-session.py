@@ -75,7 +75,8 @@ def shell(root):
     assert not (releases / "active").exists()
 
 
-def boot(root):
+def boot(root, menu=False):
+    root.mkdir(exist_ok=True)
     ns = runpy.run_path(str(tools / "planux-dev-boot"))
     kernel = root / "candidate"
     header = bytearray(4096)
@@ -97,6 +98,12 @@ def boot(root):
     disk_id, root_id = uuid.uuid4(), uuid.uuid4()
     variables = {"BootOrder": b"\x01\x00", "Boot0001": disk_id.bytes_le +
                  (r"\EFI\Planux\linux.efi" + " root=PARTUUID=" + str(root_id)).encode("utf-16-le")}
+    if menu:
+        variables["Boot0001"] = disk_id.bytes_le + r"\EFI\Planux\refind_x64.efi".encode("utf-16-le")
+        (default.parent / "refind_x64.efi").write_bytes(b"manager")
+        config = default.parent / "refind.conf"
+        boot_config = runpy.run_path(str(tools.parent / "package/planux-greeter/installer.py"))["boot_config"]
+        config.write_text(boot_config(uuid.uuid4()))
     label = ""
 
     def variable(key):
@@ -138,6 +145,9 @@ def boot(root):
         refused(ns["trial"], kernel, modules, esp)
         refused(ns["cancel"])
         del variables["BootNext"]
+        if menu:
+            refused(ns["trial"], kernel, modules, esp)
+            config.write_text(boot_config(root_id))
         ns["trial"](kernel, modules, esp)
         assert variables["BootNext"] == b"\x02\x00" and default.read_bytes() == b"original"
         ns["cancel"]()
@@ -148,4 +158,5 @@ def boot(root):
 with tempfile.TemporaryDirectory(prefix="planux phase2 ") as tmp:
     shell(Path(tmp))
     boot(Path(tmp))
+    boot(Path(tmp) / "menu", menu=True)
     print("Managed Shell and simulated UEFI trial passed")

@@ -29,6 +29,9 @@ PLANUX_CLASH_VERGE_POST_PATCH_HOOKS += PLANUX_CLASH_VERGE_WINDOW_STYLE
 
 define PLANUX_CLASH_VERGE_CONFIGURE_CMDS
 	cp $(PLANUX_CLASH_VERGE_PKGDIR)/icons/* $(@D)/source/src-tauri/icons/
+	cp $(PLANUX_CLASH_VERGE_PKGDIR)/plaverge.svg $(@D)/source/src/assets/image/logo.svg
+	sed -i 's/Clash Verge Rev/plaverge/g; s/Clash Verge/plaverge/g' \
+		$(@D)/source/src/locales/*/*.json $(@D)/source/crates/clash-verge-i18n/locales/*.yml
 	for theme in light dark; do \
 		cp $(PLANUX_CLASH_VERGE_PKGDIR)/flower.svg $(@D)/source/src/assets/image/icon_$$theme.svg || exit 1; \
 	done
@@ -64,10 +67,11 @@ define PLANUX_CLASH_VERGE_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(PLANUX_CLASH_VERGE_PKGDIR)/planux-clash-verge $(TARGET_DIR)/usr/libexec/planux-clash-verge
 	$(INSTALL) -D -m 0755 $(@D)/source/target/$(PLANUX_CLASH_VERGE_TRIPLE)/release/clash-verge \
 		$(TARGET_DIR)/usr/bin/clash-verge
+	ln -sfn ../libexec/planux-clash-verge $(TARGET_DIR)/usr/bin/plaverge
 	$(INSTALL) -m 0755 $(@D)/upstream/usr/bin/verge-mihomo \
 		$(@D)/upstream/usr/bin/verge-mihomo-alpha $(TARGET_DIR)/usr/bin/
-	$(INSTALL) -d "$(TARGET_DIR)/usr/lib/Clash Verge/resources"
-	cp -a "$(@D)/upstream/usr/lib/Clash Verge/resources/." "$(TARGET_DIR)/usr/lib/Clash Verge/resources/"
+	$(INSTALL) -d $(TARGET_DIR)/usr/lib/plaverge/resources
+	cp -a "$(@D)/upstream/usr/lib/Clash Verge/resources/." $(TARGET_DIR)/usr/lib/plaverge/resources/
 	for size in 32 128 256 512; do \
 		case $$size in \
 			256) icon=128x128@2x ;; \
@@ -79,6 +83,20 @@ define PLANUX_CLASH_VERGE_INSTALL_TARGET_CMDS
 	done
 	$(INSTALL) -D -m 0644 $(PLANUX_CLASH_VERGE_PKGDIR)/clash-verge.desktop \
 		$(TARGET_DIR)/usr/share/applications/clash-verge.desktop
+endef
+
+# Refresh the optional private input even when the binary is cached. Set the
+# override to an empty string for a shareable build without a subscription.
+PLANUX_PLAVERGE_SUBSCRIPTION_FILE ?= $(BR2_EXTERNAL_PLANUX_PATH)/../.private/plaverge.url
+define PLANUX_CLASH_VERGE_INSTALL_SUBSCRIPTION
+	$(INSTALL) -D -m 0600 /dev/null $(TARGET_DIR)/etc/plaverge/subscription.url
+	if test -f "$(PLANUX_PLAVERGE_SUBSCRIPTION_FILE)"; then \
+		$(INSTALL) -m 0600 "$(PLANUX_PLAVERGE_SUBSCRIPTION_FILE)" $(TARGET_DIR)/etc/plaverge/subscription.url; \
+	fi
+endef
+PLANUX_CLASH_VERGE_TARGET_FINALIZE_HOOKS += PLANUX_CLASH_VERGE_INSTALL_SUBSCRIPTION
+define PLANUX_CLASH_VERGE_PERMISSIONS
+	/etc/plaverge/subscription.url f 0640 root planux - - - - -
 endef
 
 $(eval $(generic-package))

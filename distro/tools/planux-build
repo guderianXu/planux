@@ -29,9 +29,7 @@ git rev-parse --short HEAD
 for project in plaos plaagent placode placv plafox clash-verge-rev open-gpu-kernel-modules; do
  git -C "3rdparty/$project" cat-file -e "$(git rev-parse ":3rdparty/$project")^{commit}"
 done
-agent_ref=$(git rev-parse :3rdparty/plaagent)
-codex_ref=$(git -C 3rdparty/plaagent rev-parse "$agent_ref:3rdparty/codex")
-git -C 3rdparty/plaagent/3rdparty/codex cat-file -e "$codex_ref^{commit}"
+git -C 3rdparty/plaagent cat-file -e "$(git rev-parse :3rdparty/plaagent):plaagent-core/main.cpp"
 echo "34fb7bea8a213ffde39cc02e61703391560f26e0850f03138c722d0b09880f2b  $archive"|sha256sum -c -
 if [[ ! -d "$br" ]]; then tar xf "$archive" -C "$cache";fi
 w=$(mktemp -d "$cache/check.XXXXXXXX")

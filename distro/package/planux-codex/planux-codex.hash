@@ -1,6 +1,0 @@
-# rusty_v8 source and the Linux voice payload.
-sha256  b0b188d1f1d851abd78337818a28a15e84f143b082ce966976e9206617684373  90a65f887a0c0f048f3784afbcb320b373c8a2e0.tar.gz
-sha256  1f073be2c74e5e2377e7e0590ba428b1638f38e22939bc1796f8d9040187c008  codex-0.177.3-linux-x64.tgz
-# OpenAI rusty-v8-v152.2.0 release digests.
-sha256  b3b490f2aa809eda7f6ac727f851fb00ce8355be72827577cfaac28c7137dbcd  librusty_v8_ptrcomp_sandbox_release_x86_64-unknown-linux-gnu.a.gz
-sha256  3e4d5fecdbe0f98a6017e69d7ca82519a77fb032c5eb5e4cdbecdd3e2ec519d5  src_binding_ptrcomp_sandbox_release_x86_64-unknown-linux-gnu.rs

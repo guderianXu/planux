@@ -1,0 +1,115 @@
+--- a/linux-desktop/qml/MacosDesktop/FinderContent.qml
++++ b/linux-desktop/qml/MacosDesktop/FinderContent.qml
+@@ -120,12 +120,25 @@
+     property point bandPointer: Qt.point(0,0)
+     property point bandPressPointer: Qt.point(0,0)
+     property bool bandMoved: false
+-    onModelObjectChanged: { stopBand(); if (quickLook.visible) quickLook.close() }
++    // A new listing starts empty, then the worker commits its entries. Stop
++    // the previous flick now, before an explicit reveal can position the view.
++    function resetScroll(view) {
++        if (!view) return
++        view.cancelFlick()
++        view.positionViewAtBeginning()
++    }
++    function changeLocation() {
++        stopBand()
++        resetScroll(iconScroller)
++        resetScroll(listView)
++        if (alternateView && alternateView.item) alternateView.item.resetScroll()
++    }
++    onModelObjectChanged: { changeLocation(); if (quickLook.visible) quickLook.close() }
+     onViewStyleChanged: stopBand()
+     onVisibleChanged: if (!visible) stopBand()
+     Connections {
+         target: content.modelObject
+-        function onCurrentPathChanged() { content.stopBand() }
++        function onCurrentPathChanged() { content.changeLocation() }
+     }
+     function stopBand() {
+         bandActive = false
+@@ -701,6 +714,12 @@
+         anchors.leftMargin:18;anchors.rightMargin:18
+         anchors.bottomMargin: content.footerHeight
+         clip: true
++        // Software Shape nodes can paint beyond a scrolling clip. Bound the
++        // backing layer to the viewport, regardless of the number of entries.
++        layer.enabled: visible && GraphicsInfo.api === GraphicsInfo.Software
++        // Do not leave incubating offscreen delegates referring to rows
++        // removed by a directory reset. Views still virtualize visible cells.
++        cacheBuffer: 0
+         // Keep the trailing gaps identical to refreshBandSelection's hit box.
+         // In a single-column window the artwork stays centered and in bounds.
+         readonly property int preferredEdge: Math.max(32, Math.min(112, content.iconSize))
+@@ -908,6 +927,8 @@
+             function onCurrentPathChanged() { listView.expanding = false }
+         }
+         clip: true
++        layer.enabled: visible && GraphicsInfo.api === GraphicsInfo.Software
++        cacheBuffer: 0
+         visible: content.viewStyle === "list"
+         anchors.fill: parent
+         anchors.topMargin: content.headerHeight + 4
+@@ -1463,6 +1484,10 @@
+             id: columns
+             readonly property real parentWidth: width >= 515 ? Math.min(182, width * 0.27) : 0
+             readonly property real middleWidth: Math.min(236, (width - parentWidth) * 0.51)
++            function resetScroll() {
++                content.resetScroll(parentItems)
++                content.resetScroll(columnItems)
++            }
+             function ensureIndex(i) { columnItems.positionViewAtIndex(i, ListView.Contain) }
+ 
+             ListView {
+@@ -1471,6 +1496,8 @@
+                 width: columns.parentWidth; height: parent.height
+                 visible: width > 0
+                 clip: true
++                layer.enabled: visible && GraphicsInfo.api === GraphicsInfo.Software
++                cacheBuffer: 0
+                 model: content.parentColumnModel
+                 reuseItems: true
+                 topMargin: 5; bottomMargin: 5
+@@ -1501,6 +1528,8 @@
+                 objectName: "finder-current-column"
+                 width: columns.middleWidth; height: parent.height
+                 clip: true
++                layer.enabled: visible && GraphicsInfo.api === GraphicsInfo.Software
++                cacheBuffer: 0
+                 model: content.modelObject
+                 reuseItems: true
+                 topMargin: 5; bottomMargin: 5
+@@ -1556,6 +1585,7 @@
+             id: gallery
+             readonly property real inspectorWidth: width >= 590 ? Math.min(208, width * .28) : 0
+             readonly property real trayHeight: 91
++            function resetScroll() { content.resetScroll(tray) }
+             function ensureIndex(i) { tray.positionViewAtIndex(i, ListView.Contain) }
+ 
+             Rectangle {
+@@ -1588,6 +1618,8 @@
+                     objectName: "finder-gallery-filmstrip"
+                     anchors.fill: parent; anchors.margins: 5
+                     clip: true; orientation: ListView.Horizontal
++                    layer.enabled: visible && GraphicsInfo.api === GraphicsInfo.Software
++                    cacheBuffer: 0
+                     model: content.modelObject
+                     reuseItems: true
+                     spacing: 4
+--- a/linux-desktop/qml/MacosDesktop/FinderSidebar.qml
++++ b/linux-desktop/qml/MacosDesktop/FinderSidebar.qml
+@@ -270,10 +270,14 @@
+ 
+     Rectangle { anchors.fill: parent; color: ThemeTokens.sidebarBackground }
+     ScrollView {
++        objectName: "finder-sidebar-scroll"
+         anchors.fill: parent
+         anchors.margins: 9
+         contentWidth: availableWidth
+         clip: true
++        // Software Shape nodes can paint beyond a scrolling clip. Bound the
++        // backing layer to the viewport, regardless of the number of entries.
++        layer.enabled: visible && GraphicsInfo.api === GraphicsInfo.Software
+         Column {
+             id: sections
+             width: parent.width

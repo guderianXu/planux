@@ -1,0 +1,46 @@
+Use the native firmware calling convention with GNU-EFI 4. Its C entry
+point and DevicePathToStr remain SysV, while callbacks use the MS ABI.
+Pass typed arguments to the native wrappers and fix the PNG fill order.
+
+--- a/EfiLib/GenericBdsLib.h
++++ b/EfiLib/GenericBdsLib.h
+@@ -471,7 +471,6 @@
+ 
+ **/
+ CHAR16 *
+-EFIAPI
+ DevicePathToStr (
+   IN EFI_DEVICE_PATH_PROTOCOL     *DevPath
+   );
+--- a/include/refit_call_wrapper.h
++++ b/include/refit_call_wrapper.h
+@@ -3,7 +3,7 @@
+ 
+ #ifdef __MAKEWITH_GNUEFI
+ 
+-#if defined (EFIX64) | defined (AARCH64)
++#if (defined (EFIX64) || defined (AARCH64)) && !defined(GNU_EFI_USE_MS_ABI)
+ # define refit_call1_wrapper(f, a1) \
+   uefi_call_wrapper(f, 1, (UINT64)(a1))
+ # define refit_call2_wrapper(f, a1, a2) \
+--- a/refind/main.c
++++ b/refind/main.c
+@@ -467,7 +467,6 @@
+ // main entry point
+ //
+ EFI_STATUS
+-EFIAPI
+ efi_main (EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
+ {
+     EFI_STATUS         Status;
+--- a/libeg/lodepng_xtra.c
++++ b/libeg/lodepng_xtra.c
+@@ -87,7 +87,7 @@
+ } // int MyStrlen()
+ 
+ VOID *MyMemSet(VOID *s, int c, size_t n) {
+-    SetMem(s, c, n);
++    SetMem(s, n, c);
+     return s;
+ }
+ 

@@ -3,7 +3,7 @@
 ## 使用
 
 桌面包内置 [`$plaos-computer-use`](skills/plaos-computer-use/SKILL.md)，供所有用户的 Codex 自动匹配或手动指定。
-在 Wayland 会话中，Planux Codex 检测到本地服务后默认开启桌面控制。
+在 Wayland 会话中，PlaAgent 检测到本地服务后默认开启桌面控制。
 在右上角的桌面菜单中选择“关闭控制”后，客户端会记住选择，直到你再次选择“启用控制”。
 切换会重启连接并关闭临时工作区。
 例如“用 $plaos-computer-use 在后台打开 Plafox，访问 about:about 并检查页面标题”。
@@ -13,7 +13,7 @@
 也可以要求它打开临时便笺。普通 `codex` 不会启用这些工具。启动器只为本次运行传入
 MCP 配置，不修改用户的 Codex 配置或登录信息。
 
-Planux Codex 和 `codex-computer` 默认授权 Plaos 工具操作临时 Plafox 和便笺，
+PlaAgent 和 `codex-computer` 默认授权 Plaos 工具操作临时 Plafox 和便笺，
 无需逐个确认工作区。命令、文件修改和其他服务仍按原有规则审批。
 点击预览、在预览内滚动
 或按“接管”转为人工输入。“暂停”和最小化会停止新的 AI 操作与截图，应用本身继续运行。

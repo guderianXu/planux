@@ -21,20 +21,17 @@ def main():
         "/usr/bin/codex": True,
         "/usr/bin/btop": True,
         "/usr/lib/locale/locale-archive": False,
-        "/usr/lib/planux-codex/bin/codex": True,
-        "/usr/lib/planux-codex/bin/codex-code-mode-host": True,
-        "/usr/lib/planux-codex/bin/codex-exec-server": True,
-        "/usr/lib/planux-codex/codex-resources/voice/bin/codex-voice-host": True,
-        "/usr/lib/planux-codex/codex-resources/bwrap": True,
-        "/usr/bin/rg": True,
-        "/usr/lib/planux-codex/codex-package.json": False,
+        "/usr/bin/plaagent-cli": True,
+        "/usr/libexec/plaagent-core": True,
+        "/usr/bin/bwrap": True,
     }
-    expected_links = {
-        "/usr/lib/planux-codex/sh": "/bin/dash",
-        "/usr/lib/planux-codex/codex-path/rg": "/usr/bin/rg",
-    }
-    excluded = []
+    expected_links = {}
+    excluded = ["/usr/lib/planux-codex/bin/codex", "/usr/lib/planux-codex/bin/codex-exec-server",
+                "/usr/lib/planux-codex/bin/codex-code-mode-host"]
     if not args.codex_only:
+        excluded.extend(["/usr/bin/planux-codex", "/usr/share/applications/planux-codex.desktop",
+                         "/usr/share/icons/hicolor/scalable/apps/planux-codex.svg",
+                         "/usr/libexec/planux-codex", "/usr/libexec/planux-codex-web"])
         for name in ("cmake", "ctest", "cpack"):
             expected_links[f"/usr/bin/{name}"] = f"/opt/planux-dev/bin/{name}"
             required[f"/opt/planux-dev/bin/{name}"] = True
@@ -56,6 +53,14 @@ def main():
         required["/opt/planux-dev/share/cmake-4.4/Modules/CMake.cmake"] = False
         required.update({
             "/usr/bin/desktop-preview": True,
+            "/usr/libexec/planux-wired": False,
+            "/sbin/dhcpcd": True,
+            "/sbin/planux-dhcp-hook": True,
+            "/sbin/wifi": True,
+            "/usr/sbin/wpa_supplicant": True,
+            "/lib/firmware/rtl_nic/rtl8168h-1.fw": False,
+            "/lib/firmware/rtl_nic/rtl8168h-2.fw": False,
+            "/lib/firmware/intel/iwlwifi/iwlwifi-so-a0-hr-b0-89.ucode": False,
             "/usr/bin/placode": True,
             "/usr/lib/placode/placode": True,
             "/usr/lib/placode/resources/app/out/cli.js": False,
@@ -65,15 +70,15 @@ def main():
             "/usr/lib/placode/resources/app/extensions/vscode-language-pack-zh-hans/translations/main.i18n.json": False,
             "/usr/share/applications/placode.desktop": False,
             "/usr/share/pixmaps/placode.png": False,
-            "/usr/bin/planux-codex": True,
-            "/usr/libexec/planux-codex": True,
+            "/usr/bin/plaagent": True,
+            "/usr/libexec/plaagent": True,
             "/usr/libexec/planux-qt-run": True,
             "/usr/libexec/planux-app-run": True,
             "/usr/libexec/planux-app-watch": True,
             "/usr/bin/planux-runtime": True,
             "/usr/share/planux/runtime/applications/clash-verge.conf": False,
-            "/usr/share/applications/planux-codex.desktop": False,
-            "/usr/share/icons/hicolor/scalable/apps/planux-codex.svg": False,
+            "/usr/share/applications/plaagent.desktop": False,
+            "/usr/share/icons/hicolor/scalable/apps/plaagent.svg": False,
             "/etc/fonts/conf.d/56-planux-ui.conf": False,
             **{f"/usr/share/fonts/noto/NotoSansCJKsc-{weight}.otf": False
                for weight in ("Regular", "Medium", "Bold")},
@@ -93,6 +98,8 @@ def main():
             "/usr/libexec/planux-run-plaos": True,
             "/usr/libexec/planux-plaos-shell": True,
             "/usr/libexec/planux-lock-native": True,
+            "/usr/share/planux/wallpapers/tide-dawn.png": False,
+            "/usr/share/planux/wallpapers/tide-moon.png": False,
             "/usr/bin/lock-session": True,
             "/etc/pam.d/planux-lock": False,
             "/usr/libexec/planux-run-desktop-shell": True,
@@ -107,6 +114,10 @@ def main():
             "/usr/libexec/planux-greeter-broker": True,
             "/usr/libexec/planux-greeter-ui": True,
             "/usr/libexec/planux-installer": False,
+            "/usr/share/planux/boot-menu/refind_x64.efi": False,
+            "/usr/share/planux/boot-menu/icons/os_planux.png": False,
+            "/usr/share/planux/boot-menu/icons/horizon.png": False,
+            "/usr/share/planux/boot-menu/icons/func_firmware.png": False,
             "/usr/libexec/planux-gpt-edit": True,
             "/usr/share/zoneinfo/Asia/Shanghai": False,
             "/etc/timezone": False,
@@ -117,6 +128,7 @@ def main():
             "/usr/share/rime-data/pinyin_simp.schema.yaml": False,
             "/usr/share/rime-data/pinyin_simp.dict.yaml": False,
             "/usr/bin/clash-verge": True,
+            "/usr/libexec/planux-clash-verge": True,
             "/usr/bin/plafox": True,
             "/usr/lib/plafox/plafox": True,
             "/usr/lib/plafox/libxul.so": False,
@@ -133,10 +145,10 @@ def main():
             "/usr/share/glib-2.0/schemas/gschemas.compiled": False,
             "/usr/share/applications/clash-verge.desktop": False,
             "/usr/share/icons/hicolor/128x128/apps/clash-verge.png": False,
-            "/usr/lib/Clash Verge/resources/geosite.dat": False,
-            "/usr/lib/Clash Verge/resources/geoip.dat": False,
-            "/usr/lib/Clash Verge/resources/Country.mmdb": False,
-            "/usr/lib/Clash Verge/resources/ASN.mmdb": False,
+            "/usr/lib/plaverge/resources/geosite.dat": False,
+            "/usr/lib/plaverge/resources/geoip.dat": False,
+            "/usr/lib/plaverge/resources/Country.mmdb": False,
+            "/usr/lib/plaverge/resources/ASN.mmdb": False,
         })
         recovery = {
             "/usr/bin/sway": True,
@@ -184,6 +196,8 @@ def main():
             "/usr/local/cuda/include/cuda_runtime.h": False,
         })
         expected_links["/usr/bin/cc"] = "gcc"
+        expected_links["/usr/bin/plaverge"] = "../libexec/planux-clash-verge"
+        expected_links["/lib/firmware/iwlwifi-so-a0-hr-b0-89.ucode"] = "intel/iwlwifi/iwlwifi-so-a0-hr-b0-89.ucode"
         expected_links["/usr/bin/c++"] = "g++"
         expected_links["/usr/bin/nvcc"] = "../local/cuda/bin/nvcc"
         expected_links["/bin/sh"] = "dash"
@@ -197,13 +211,22 @@ def main():
                 required[f"/lib/firmware/nvidia/{version}/{kind}_{chip}.bin"] = False
     interpreter = "/lib64/ld-linux-x86-64.so.2"
     failures = []
+    if not args.codex_only:
+        def read_text(path):
+            return subprocess.run(["debugfs", "-R", f'cat "{path}"', args.image],
+                                  capture_output=True, text=True, check=True).stdout
+
+        desktop = read_text("/usr/share/applications/plaagent.desktop").splitlines()
+        for key in ("Exec", "TryExec"):
+            if [line for line in desktop if line.startswith(key + "=")] != [key + "=/usr/bin/plaagent"]:
+                failures.append(f"incorrect PlaAgent desktop {key}")
     for path in excluded:
         result = subprocess.run(
             ["debugfs", "-R", f'stat "{path}"', args.image],
             capture_output=True, text=True, check=True,
         )
         if "Inode:" in result.stdout:
-            failures.append(f"unexpected Sway recovery file: {path}")
+            failures.append(f"unexpected file: {path}")
     for path, executable in required.items():
         result = subprocess.run(
             ["debugfs", "-R", f'stat "{path}"', args.image],
@@ -224,11 +247,9 @@ def main():
             failures.append(f"missing or incorrect link: {path}")
     # All profiles and bundled Codex executables use the same glibc loader.
     with tempfile.TemporaryDirectory(prefix="planux-elf-") as directory:
-        elf_paths = ["/sbin/init", "/bin/planux-sh", "/bin/dash", "/usr/bin/rg", "/usr/bin/btop"]
-        elf_paths.extend(path for path, executable in required.items()
-                         if executable and path.startswith("/usr/lib/planux-codex/"))
+        elf_paths = ["/sbin/init", "/bin/planux-sh", "/bin/dash", "/usr/libexec/plaagent-core", "/usr/bin/bwrap", "/usr/bin/btop"]
         if not args.codex_only:
-            elf_paths.extend(["/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/libexec/planux-codex"])
+            elf_paths.extend(["/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/libexec/plaagent"])
             elf_paths.extend(["/opt/planux-gcc/bin/gcc", "/opt/planux-gcc/bin/g++"])
             elf_paths.extend(["/usr/lib/placode/placode", "/usr/lib/plafox/plafox", "/usr/bin/clash-verge", "/usr/bin/jq"])
         for path in elf_paths:
@@ -244,9 +265,9 @@ def main():
                 failures.append(f"incorrect target ELF interpreter: {path}")
     if failures:
         raise SystemExit("Built-in applications check failed:\n" + "\n".join(failures))
-    applications = ["Codex CLI", "btop"]
+    applications = ["PlaAgent C++ CLI", "btop"]
     if not args.codex_only:
-        applications.extend(["Placode", "Planux Codex", "Plafox", "Clash Verge", "Mihomo", "nvitop"])
+        applications.extend(["Placode", "PlaAgent", "Plafox", "plaverge", "Mihomo", "nvitop"])
     print("Built-in applications present: " + ", ".join(applications))
 
 

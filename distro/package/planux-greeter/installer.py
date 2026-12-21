@@ -18,6 +18,8 @@ MIB = 1024 ** 2
 ESP = 512
 MIN_ROOT = 12 * 1024
 MEDIA = Path("/usr/share/planux/install-kernel.efi")
+MENU = Path("/usr/share/planux/boot-menu")
+LOADER = r"\EFI\Planux\refind_x64.efi"
 EFIVARS = Path("/sys/firmware/efi/efivars")
 ESP_TYPE = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 ROOT_TYPE = "0fc63daf-8483-4772-8e79-3d69d8477de4"
@@ -434,7 +436,61 @@ def copy_system(target, progress, *, source=Path("/")):
             "系统文件不完整，未写入启动项。")
 
 
+def boot_config(root_id):
+    # The manual entry uses the manager's own ESP. Never derive the root from
+    # disk numbering or boot the USB's built-in kernel command line alone.
+    return f"""timeout 8
+default_selection 1
+use_nvram false
+scanfor manual,internal
+dont_scan_dirs + EFI/Planux
+showtools firmware,reboot,shutdown
+banner icons/horizon.png
+banner_scale fillscreen
+hideui badges
+enable_mouse
+mouse_size 24
+
+menuentry Planux {{
+    icon /EFI/Planux/icons/os_planux.png
+    loader /EFI/Planux/linux.efi
+    options "root=PARTUUID={uuid.UUID(str(root_id))} rw noresume"
+}}
+"""
+
+
+def check_menu():
+    loader = MENU / "refind_x64.efi"
+    error = "安装介质缺少有效的 UEFI 启动菜单。"
+    require(loader.is_file() and loader.stat().st_size >= 4096, error)
+    with loader.open("rb") as stream:
+        header = stream.read(4096)
+    offset = int.from_bytes(header[60:64], "little")
+    require(header[:2] == b"MZ" and header[offset:offset+6] == b"PE\0\0\x64\x86" and
+            header[offset+92:offset+94] == b"\x0a\x00", error)
+    for name in ("os_planux", "os_win", "os_linux", "func_firmware", "mouse", "horizon"):
+        icon = MENU / "icons" / (name + ".png")
+        require(icon.is_file() and icon.stat().st_size > 0, error)
+
+
+def install_boot_files(boot, spec):
+    directory = boot / "EFI/Planux"
+    directory.mkdir(parents=True)
+    (directory / "icons").mkdir()
+    for source, destination in [(MEDIA, directory / "linux.efi"),
+                                (MENU / "refind_x64.efi", directory / "refind_x64.efi")]:
+        shutil.copyfile(source, destination)
+        require(destination.read_bytes() == source.read_bytes(), "EFI 启动文件复制失败。")
+    for icon in (MENU / "icons").glob("*.png"):
+        shutil.copyfile(icon, directory / "icons" / icon.name)
+    config = boot_config(spec["rootId"])
+    path = directory / "refind.conf"
+    path.write_text(config, encoding="ascii")
+    require(path.read_text(encoding="ascii") == config, "启动菜单配置写入失败。")
+
+
 def preflight():
+    check_menu()
     require(MEDIA.is_file() and MEDIA.stat().st_size > MIB, "找不到安装介质上的 EFI 内核。")
     with MEDIA.open("rb") as kernel:
         require(kernel.read(2) == b"MZ", "安装介质上的 EFI 内核无效。")
@@ -460,7 +516,7 @@ def verify_boot(spec):
     except OSError as exc:
         raise Refused(error) from exc
     require(uuid.UUID(spec["espId"]).bytes_le in entry and
-            ("root=PARTUUID=" + spec["rootId"]).encode("utf-16-le") in entry, error)
+            (LOADER + "\0").encode("utf-16-le") in entry, error)
 
 
 def edit_gpt(disk, spec, *, apply):
@@ -518,21 +574,15 @@ def install(disk, spec, progress):
     check_partition(disk, root, spec["rootId"])
     with mounted(root, "ext4") as target:
         copy_system(target, progress)
-    progress(88, "正在安装 UEFI 内核")
+    progress(88, "正在安装启动菜单和内核")
     check_partition(disk, esp, spec["espId"])
     with mounted(esp, "vfat") as boot:
-        directory = boot / "EFI/Planux"
-        directory.mkdir(parents=True)
-        kernel = directory / "linux.efi"
-        shutil.copyfile(MEDIA, kernel)
-        require(kernel.stat().st_size == MEDIA.stat().st_size, "EFI 内核复制失败。")
+        install_boot_files(boot, spec)
     progress(95, "正在注册 Planux 启动项")
     check_partition(disk, root, spec["rootId"])
     require(check_partition(disk, esp, spec["espId"]) == number)
-    # x86 prepends the built-in media command line. The EFI load options
-    # supply the final root= and disable resume from the USB swap partition.
     run("efibootmgr", "--create", "--disk", device, "--part", str(number), "--label", "Planux",
-        "--loader", r"\EFI\Planux\linux.efi", "--unicode", "root=PARTUUID=" + spec["rootId"] + " rw noresume")
+        "--loader", LOADER)
     os.sync()
     verify_boot(spec)
 

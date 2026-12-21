@@ -10,7 +10,7 @@ working directory, PID and exit status. It does not modify the desktop session.
   followed by the original arguments. Supported profiles are gtk, webkitgtk,
   tauri, electron, plafox and placode. The last two handle private libraries
   and editor CLI arguments respectively.
-- The Clash Verge desktop entry uses the tauri wrapper. Starting the upstream
+- The plaverge desktop entry and command use the tauri wrapper. Starting the upstream
   /usr/bin/clash-verge ELF directly bypasses the wrapper.
 
 ## Per-invocation settings
@@ -86,12 +86,12 @@ and retries require explicit watcher arguments and a cooperating program.
 
     planux-runtime doctor
     planux-runtime gpu
-    planux-runtime inspect clash-verge
+    planux-runtime inspect plaverge
 
 Doctor checks local display sockets, probes hardware on Wayland and checks
 the four bundled apps. A missing app, bad profile, unresolved ELF dependency
 or no reachable display returns nonzero. Software fallback is a warning.
-Inspect accepts clash-verge, plafox, placode or plaagent. It reports requested
+Inspect accepts plaverge (also clash-verge), plafox, placode or plaagent. It reports requested
 settings and checks startup dependencies with the system loader. This cannot
 detect optional plugins loaded later or prove a window appeared.
 GPU runs both probes and succeeds if at least one passes. The WSLg session

@@ -38,14 +38,15 @@ static void mount_filesystem(const char *source, const char *target,
         fprintf(stderr, "init: mount %s: %s\n", target, strerror(errno));
 }
 
-static void load_wireless_drivers(void)
+static void load_network_drivers(void)
 {
     glob_t devices = {0};
     if (glob("/sys/bus/pci/devices/*/modalias", 0, NULL, &devices) == 0) {
         for (size_t i = 0; i < devices.gl_pathc; i++) {
             char alias[256];
             if (power_read(devices.gl_pathv[i], alias, sizeof(alias)) < 0 ||
-                strncmp(alias, "pci:", 4) || !strstr(alias, "bc02sc80"))
+                strncmp(alias, "pci:", 4) ||
+                (!strstr(alias, "bc02sc00") && !strstr(alias, "bc02sc80")))
                 continue;
             pid_t child = fork();
             if (child == 0) {
@@ -161,7 +162,7 @@ int main(void)
         errno != EBUSY)
         perror("init: mount /run");
     power_enable_swap();
-    load_wireless_drivers();
+    load_network_drivers();
     make_directory("/data");
     char cmdline[4096];
     if (power_read("/proc/cmdline", cmdline, sizeof(cmdline)) != 0) {

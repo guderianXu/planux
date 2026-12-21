@@ -1,5 +1,5 @@
 config BR2_PACKAGE_PLANUX_CLASH_VERGE
-	bool "Clash Verge Rev"
+	bool "plaverge (Clash Verge Rev)"
 	depends on BR2_x86_64
 	depends on BR2_PACKAGE_LIBGTK3
 	depends on BR2_PACKAGE_WEBKITGTK

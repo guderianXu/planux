@@ -1,0 +1,117 @@
+Use packaged Planux artwork when the Dock has no supplied app icon.
+
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -453,14 +453,15 @@
+ set_source_files_properties(data/assets/fallback.svg PROPERTIES
+     QT_RESOURCE_ALIAS "fallback.svg"
+ )
+-foreach(dock_asset dock-trash dock-trash-full dock-file dock-folder dock-text-editor dock-image-viewer)
++set(dock_artwork)
++foreach(dock_asset dock-trash dock-trash-full dock-file dock-folder dock-text-editor dock-image-viewer
++                   dock-finder dock-launcher dock-terminal dock-monitor dock-settings)
+     set_source_files_properties(data/assets/${dock_asset}.svg PROPERTIES QT_RESOURCE_ALIAS "${dock_asset}.svg")
++    list(APPEND dock_artwork data/assets/${dock_asset}.svg)
+ endforeach()
+ qt_add_resources(macos-desktop-shell fallback_assets
+     PREFIX "/assets/fallback"
+-    FILES data/assets/fallback.svg data/assets/dock-trash.svg data/assets/dock-trash-full.svg
+-          data/assets/dock-folder.svg data/assets/dock-file.svg data/assets/dock-text-editor.svg
+-          data/assets/dock-image-viewer.svg
++    FILES data/assets/fallback.svg ${dock_artwork}
+ )
+ 
+ qt_add_resources(macos-desktop-shell fixture_assets
+--- a/linux-desktop/qml/MacosDesktop/DockTile.qml
++++ b/linux-desktop/qml/MacosDesktop/DockTile.qml
+@@ -39,7 +39,24 @@
+         var point=visualRect.mapToGlobal(rect.x,rect.y)
+         return Qt.rect(point.x,point.y,rect.width,rect.height)
+     }
+-    property string glyph: "●"
++    property string glyph: ""
++    readonly property string builtinArtwork: {
++        switch (bundleIdentifier) {
++        case "com.apple.finder": return "qrc:/assets/fallback/dock-finder.svg"
++        case "com.apple.apps.launcher": return "qrc:/assets/fallback/dock-launcher.svg"
++        case "com.apple.Terminal": return "qrc:/assets/fallback/dock-terminal.svg"
++        case "com.apple.ActivityMonitor": return "qrc:/assets/fallback/dock-monitor.svg"
++        case "com.apple.systempreferences": return "qrc:/assets/fallback/dock-settings.svg"
++        }
++        if (assetPath === "dock-wave3/trash-full.png") return "qrc:/assets/fallback/dock-trash-full.svg"
++        if (assetPath === "dock-wave3/trash-empty.png") return "qrc:/assets/fallback/dock-trash.svg"
++        return ""
++    }
++    readonly property string suppliedArtwork: {
++        const supplied = iconSource || (assetPath && typeof assetProvider !== "undefined"
++            && assetProvider ? assetProvider[assetPath] : "")
++        return supplied && String(supplied) !== "qrc:/assets/fallback/fallback.svg" ? String(supplied) : ""
++    }
+     property string assetPath: ""
+     readonly property var opticalMetrics: typeof assetOpticalMetrics !== "undefined" && assetOpticalMetrics[assetPath]
+         ? assetOpticalMetrics[assetPath] : ({})
+@@ -202,19 +219,38 @@
+                 NumberAnimation { duration: WindowStyle.dockDropDuration; easing.type: WindowStyle.feedbackCurve }
+             }
+         }
+-        Text {
++        Image {
++            objectName: "dockBuiltinBackup"
++            // A missing or unreadable optional asset still has a local counterpart.
+             anchors.centerIn: parent
+-            // Hidden fallback text must not shape fonts during the fish animation.
+-            text: visible ? tile.glyph : ""
+-            color: "#f8fbff"
+-            // Shape once at the nominal size and let the scene graph scale the glyph.
+-            font.pixelSize: tile.tileSize * tile.artworkFraction * 0.65
+-            scale: tile.artworkSpan / Math.max(1, tile.tileSize * tile.artworkFraction)
+-            font.bold: true
+-            // Every production tile has a direct 26A434 or Finder asset. Do
+-            // not silently replace a missing Apple-derived resource with a
+-            // made-up glyph; this is only an intentionally asset-less tile.
+-            visible: icon.status !== Image.Ready
++            width: tile.artworkSpan
++            height: width
++            asynchronous: true
++            visible: icon.status !== Image.Ready && !!tile.suppliedArtwork && !!tile.builtinArtwork
++            source: visible ? tile.builtinArtwork : ""
++            mipmap: true
++        }
++        Rectangle {
++            objectName: "dockMonogram"
++            anchors.centerIn: parent
++            width: tile.artworkSpan * 0.93
++            height: width
++            radius: width * 0.24
++            visible: !tile.isDivider && !tile.builtinArtwork
++                && (icon.status === Image.Error || icon.status === Image.Null)
++            gradient: Gradient {
++                GradientStop { position: 0; color: "#8697ea" }
++                GradientStop { position: 1; color: "#424bae" }
++            }
++            border.color: "#80ffffff"
++            Text {
++                anchors.centerIn: parent
++                text: parent.visible ? (Array.from(tile.title.trim())[0] || "?").toUpperCase() : ""
++                color: "white"
++                font.pixelSize: Math.round(tile.tileSize * 0.4)
++                font.weight: Font.DemiBold
++                scale: tile.artworkSpan / Math.max(1, tile.tileSize * tile.artworkFraction)
++            }
+         }
+         Image {
+             id: icon
+@@ -231,11 +267,8 @@
+             // Local research/fallback file artwork must also avoid GUI decode.
+             // Prepared dockicons images are just thread-safe memory lookups.
+             asynchronous: true
+-            source: {
+-                if (tile.iconSource !== "") return tile.iconSource
+-                var url = tile.assetPath !== "" ? assetProvider[tile.assetPath] : undefined
+-                return url !== undefined && String(url).indexOf("fallback") === -1 ? url : ""
+-            }
++            mipmap: !tile.suppliedArtwork && !!tile.builtinArtwork
++            source: tile.isDivider ? "" : tile.suppliedArtwork || tile.builtinArtwork
+         }
+         Rectangle {
+             visible: tile.minimizedWindow

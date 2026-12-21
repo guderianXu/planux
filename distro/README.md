@@ -49,11 +49,7 @@ isolated check of a staged directory, use
 
 ## Build in WSL
 
-Both builds need Python 3.11 or newer, Git, and Rust 1.99.1 installed
-through rustup in WSL for Codex CLI. Install the GNU toolchain with
-`rustup toolchain install 1.99.1 --profile minimal --target x86_64-unknown-linux-gnu`.
-Initialize PlaAgent and its pinned CLI source with `git submodule update --init --recursive -- 3rdparty/plaagent`. Both system profiles need access to the PlaAgent repository.
-Cargo downloads locked dependencies on the first build.
+Both builds need Python 3.11 or newer and Git. Initialize the C++ CLI and desktop sources with `git submodule update --init -- 3rdparty/plaagent`. Both profiles need read access to PlaAgent.
 
 From PowerShell, run the host tests and build the command-line kernel and
 ext4 filesystem with these commands.
@@ -158,6 +154,12 @@ submissions to any shared queue. Only a desktop screenshot requires
 assembling the views. Software rendering keeps group flips.
 If any output fails to present at startup, the configured recovery path runs.
 
+The desktop starts with **潮汐 · 晨光**. Both coastal wallpapers are
+available under **墙纸 → 自然景观**. A saved desktop selection takes
+precedence. Login and the native Plaos lock use **潮汐 · 月色** from the
+system directory. The lock preview and Sway lock follow a custom desktop
+selection when one is available.
+
 Press **Super+L** or use the desktop menu to lock. The native session checks
 the lock framebuffer on every configured display before sleep. It requires
 fresh PAM authentication after wake. Physical multi-GPU scanout, suspend
@@ -232,10 +234,21 @@ The review screen lists the detected systems affected by the selected plan.
 Review the plan, check the acknowledgement and enter the exact device name
 shown, such as `nvme0n1`. Installation creates a separate 512 MiB FAT32 EFI
 partition and an ext4 root. It leaves existing EFI files alone in coexistence
-mode. The firmware must support writable UEFI boot variables and EFI stub
-load options. Planux becomes the first boot entry. Use the firmware boot
-menu for other systems. The installed system does not use the USB swap
-partition or configure hibernation.
+mode. The firmware must support writable UEFI boot variables. The installer
+registers the rEFInd menu on the new Planux EFI partition as the first boot
+entry. The installed system does not use the USB swap partition or configure
+hibernation.
+
+On each installed boot, the menu scans internal disks for Windows Boot
+Manager and other EFI loaders, including Linux boot managers. Use the arrow
+keys and Enter to select an entry. After eight seconds it starts Planux
+using the installed root partition's UUID. Mouse input and the **UEFI Firmware
+Settings (BIOS)** shortcut depend on firmware support. The USB continues to
+boot directly into the installer. Earlier installations keep their original
+boot entry until their EFI partition and entry are updated.
+
+The installation and login screens draw their own pointer in the fullscreen
+Qt view, independent of the hardware cursor plane and desktop theme.
 
 After completion, restart and remove the USB drive when the display goes
 dark. Set the local username and password on first boot from the internal
@@ -420,9 +433,9 @@ do not run the Plaos compositor or its input method.
 
 The desktop follows the [Planux and Plaos window and menu convention](../docs/desktop-conventions.md).
 
-Codex CLI is included in both the command-line and desktop images. Plafox
-and Clash Verge Rev are included in the desktop and UEFI images. The pinned
-versions are Codex CLI 0.177.3, Plafox 153.8.0, and Clash Verge Rev 2.5.10.
+PlaAgent CLI is included in both the command-line and desktop images. Plafox
+and plaverge are included in the desktop and UEFI images. The pinned
+versions are Plafox 153.8.0 and plaverge based on Clash Verge Rev 2.5.10.
 
 Run `btop` in a terminal on either the command-line or desktop system to
 monitor CPU, memory, disks, network activity, processes and supported
@@ -469,25 +482,14 @@ foot, patch, CMake, Ninja, a C++20 compiler, pkg-config, development files for
 GIO, X11, Wayland and Qt 6.4+ (Quick, Network, Test and Wayland support),
 Qt Quick QML modules and the SVG image plugin. It leaves system images untouched.
 
-Planux builds Codex CLI, its execution server, code mode host and sandbox
-from the local [Codex submodule](../3rdparty/plaagent/3rdparty/codex) for `x86_64-unknown-linux-gnu`.
-Both profiles include local edits and new non-ignored files in the build.
-See the [Codex development guide](docs/codex-development.md) for the directory
-layout, local checks and how to publish a fork. Planux uses
-Buildroot's ripgrep and extracts only the GNU voice runtime from OpenAI's
-Linux npm archive. The V8 library and Rust bindings are pinned by SHA-256.
-
-Open a terminal and run `codex`. Once online, use `codex login --device-auth` to sign in from a browser on
-another device.
+Planux builds [PlaAgent CLI](docs/codex-development.md) from C++20 and Qt. Both `codex` and `plaagent-cli` run the native core. Configure a provider using the [core guide](../3rdparty/plaagent/plaagent-core/README.md).
 
 ### plaagent desktop client
 
 The desktop and web client live in the private [PlaAgent repository](https://github.com/guderianXu/plaagent).
 Cloning the submodule requires access to that repository. The desktop build exports
 the commit pinned in the Planux index. Push changes to PlaAgent first, then stage
-the updated gitlink with `git add -- 3rdparty/plaagent` in Planux. PlaAgent pins Codex under
-`3rdparty/plaagent/3rdparty/codex`. The CLI package takes a separate snapshot
-of that working tree, so local Rust changes can be tested independently.
+the updated gitlink with `git add -- 3rdparty/plaagent` in Planux. The desktop and CLI use the same snapshot.
 
 Launch **plaagent** from the application launcher or run `plaagent`.
 For a WSLg session, launch it from PowerShell with
@@ -501,13 +503,7 @@ This is a Planux Qt Quick client for the local `codex app-server`. It shares
 the CLI account and local conversation history. Press **Ctrl+,** to open
 settings. Use **Esc** to return from a form or go back to the conversation.
 The current draft stays in place. In **设置 → 账户与登录**
-choose ChatGPT device login, **粘贴 auth.json**, or OpenAI API key login.
-Copy your full JSON text, click the paste area or press **Ctrl+V**, then
-confirm to replace the shared local login. The desktop keeps the pasted text
-hidden and leaves the system clipboard unchanged. This option requires
-file-based credential storage. The client checks the pasted data with
-`codex login status` in a temporary directory before committing it with
-owner-only permissions. This checks the format, not the online validity.
+use device login with the ChatGPT Responses endpoint or an API key for the configured provider.
 Select a project with **Ctrl+O** or click the folder name in the composer.
 The adjacent arrow lists recent projects and Codex Cloud. In a Plaos session,
 project selection, image attachments and TLS files use Finder
@@ -550,8 +546,8 @@ Ollama usually uses `http://127.0.0.1:11434/v1` and needs a model already
 installed on that host. DeepSeek uses `https://api.deepseek.com`.
 Adding OpenAI here keeps the CLI's ChatGPT login active alongside an API key.
 Keys are stored in plaintext in the user's private file
-`~/.config/Planux/Planux Codex/providers.json` (mode 0600 under the default
-XDG configuration). The browser never receives this file. Use trusted services
+`~/.plaagent/providers.json` (or `$PLAAGENT_HOME/providers.json` when configured).
+The browser never receives this file. Use trusted services
 only, as Codex can send project context and tool results to the selected provider.
 Changing providers starts a separate conversation. Reopening an existing
 conversation restores its provider and model.
@@ -615,12 +611,20 @@ It cannot take control of an existing host window through these tools. Guest
 screenshots may go to the model. The application runs with the desktop
 user's filesystem and network permissions. Use non-sensitive test data.
 
-Open **Clash Verge** from the application launcher, or run `clash-verge`
-from the desktop terminal. Import a subscription and enable **System
+Open **plaverge** from the application launcher, or run `plaverge`
+from the desktop terminal. Select a subscription and enable **System
 Proxy** to use its local HTTP proxy. A new `codex` process uses that
 loopback proxy unless the terminal already has a proxy configured.
-Clash Verge runs its bundled Mihomo core as the desktop user. Planux's
+plaverge runs its bundled Mihomo core as the desktop user. Planux's
 desktop integration provides HTTP and SOCKS proxying.
+
+For a private build, put one HTTPS subscription URL in the Git-ignored
+`.private/plaverge.url` at the repository root. This embeds the credential
+in the installation media and installed system. Keep both private. Set
+`PLANUX_PLAVERGE_SUBSCRIPTION_FILE=` in the build environment to omit it
+when sharing an image. With a default URL, plaverge selects the remote
+profile when creating a new profile index, requests an update at startup
+and refreshes daily by default. Existing profile lists and manual deletions are preserved.
 
 The desktop build cross-compiles Clash Verge Rev from the pinned
 [`3rdparty/clash-verge-rev`](https://github.com/clash-verge-rev/clash-verge-rev)
@@ -643,12 +647,12 @@ On a fresh Planux desktop, run `/bin/dash distro/tests/desktop-apps.sh`
 from a checkout to check installed application versions, the default web
 handler and the system theme.
 
-In Plaos and Sway sessions, Codex settings are stored in
-`/home/planux/.codex`, and Clash Verge data in
+In Plaos and Sway sessions, PlaAgent CLI settings, login and sessions are stored in
+`/home/planux/.plaagent`, and plaverge data in
 `/home/planux/.local/share/io.github.clash-verge-rev.clash-verge-rev`.
 These persist on the UEFI system disk.
-Account login and proxy subscriptions are configured by the user on first
-use. This integration runs Mihomo as the desktop user; system service/TUN
+Without a default URL, import a subscription on first use.
+This integration runs Mihomo as the desktop user. System service/TUN
 mode requires additional integration and is not enabled by this image.
 
 ### Local subscription proxy
@@ -677,14 +681,22 @@ and register the public key with the destination account. Use `git commit -m 'me
 terminal commits. Git workflows that run shell scripts still depend on
 the capabilities of the shell or interpreter used by those scripts.
 
-## Wi-Fi
+## Ethernet and Wi-Fi
+
+On desktop boots, Planux waits for udev to name the interfaces, then starts
+IPv4 DHCP in the background on each physical Ethernet port. A cable may
+be plugged in later. Wi-Fi stays under the separate wireless controller.
+The RTL8111H uses the r8169 and Realtek PHY modules. Intel AX201 systems
+using the SO/HR pairing need iwlwifi-so-a0-hr-b0-89.ucode in addition to
+the Qu/QuZ firmware. The native Network pane reads interface and route
+state directly. It does not require NetworkManager.
 
 The x86-64 kernel includes `cfg80211`, `mac80211`, and `rfkill`.
 The image carries PCIe driver modules for selected Intel (iwlwifi with
 MVM and MLD), Realtek (rtw88 and rtw89), MediaTek (MT7921 and MT7925),
 and Qualcomm Atheros (ath10k, ath11k, and ath12k) adapters, along with
 selected firmware and the signed wireless regulatory database.
-At boot Planux asks `modprobe` to match drivers to PCI wireless devices.
+At boot Planux asks `modprobe` to match drivers to PCI Ethernet and wireless devices.
 
 ```sh
 wifi devices

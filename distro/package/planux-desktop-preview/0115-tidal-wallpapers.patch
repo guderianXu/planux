@@ -1,0 +1,103 @@
+Use the Planux coastal pair for the default desktop and lock screen.
+
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -48,6 +48,7 @@
+ #include <QSGRendererInterface>
+ 
+ #include <QDir>
++#include <QFileInfo>
+ #include <QGuiApplication>
+ #ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
+ #include "applications/qt_compositor_backend.h"
+@@ -283,9 +284,18 @@
+         const QUrl url = assetUrls.value(key).toUrl();
+         return url.isLocalFile() ? url.toString() : QString();
+     };
+-    desktopSettings.setWallpaperDefaults(
+-        wallpaperFile(QStringLiteral("wallpaper/macos-forest.png")),
+-        wallpaperFile(QStringLiteral("wallpaper/macos-forest-hires.png")));
++    const QUrl dawn = QUrl::fromLocalFile(QStringLiteral("/usr/share/planux/wallpapers/tide-dawn.png"));
++    const QUrl moon = QUrl::fromLocalFile(QStringLiteral("/usr/share/planux/wallpapers/tide-moon.png"));
++    if (QFileInfo(dawn.toLocalFile()).isFile()) {
++        assetUrls.insert(QStringLiteral("wallpaper/gallery/自然景观/潮汐 · 晨光"), dawn);
++        desktopSettings.setWallpaperDefaults(dawn.toString(), dawn.toString());
++    } else {
++        desktopSettings.setWallpaperDefaults(
++            wallpaperFile(QStringLiteral("wallpaper/macos-forest.png")),
++            wallpaperFile(QStringLiteral("wallpaper/macos-forest-hires.png")));
++    }
++    if (QFileInfo(moon.toLocalFile()).isFile())
++        assetUrls.insert(QStringLiteral("wallpaper/gallery/自然景观/潮汐 · 月色"), moon);
+     DisplaySettings displaySettings(standaloneShell && qgetenv("PLANUX_DESKTOP") == "plaos");
+     desktopSettings.setStandaloneSession(standaloneShell);
+     // plaos-wsl creates a private session bus. Only bind desktop notifications
+--- a/linux-desktop/src/linux_adapters/desktop_settings_backend_support.cpp
++++ b/linux-desktop/src/linux_adapters/desktop_settings_backend_support.cpp
+@@ -410,6 +410,7 @@
+     const bool saved = preferences.contains("wallpaper.selection");
+     const auto input = saved ? preferences.value("wallpaper.selection").toMap() : defaults;
+     QVariantMap result = baseState(QStringLiteral("local verified wallpaper snapshots"));
++    result["usesDefault"] = !saved;
+     const auto animation = preferences.value("wallpaper.animationEnabled");
+     result["animationEnabled"] = animation.typeId() == QMetaType::Bool && animation.toBool();
+     if (input.isEmpty()) return result;
+--- a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
++++ b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+@@ -81,7 +81,8 @@
+         ? (wallpaperSelection.dynamic === true
+             ? (ThemeTokens.isDark ? wallpaperSelection.darkPath || "" : wallpaperSelection.lightPath || "")
+             : (wallpaperSelection.variant === "light" ? wallpaperSelection.lightPath || "" : wallpaperSelection.darkPath || ""))
+-        : ""
++        : (typeof assetProvider !== "undefined" && assetProvider
++           ? assetProvider["wallpaper/gallery/自然景观/潮汐 · 晨光"] || "" : "")
+     readonly property var appleGallery: typeof appleWallpaperGallery !== "undefined" ? appleWallpaperGallery : null
+     readonly property string preferredWallpaperMedia: {
+         if (!appleGallery || !wallpaperSelection.appleMediaId || wallpaperState.available !== true) return ""
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -116,8 +116,9 @@
+         if (action === "settings") { settings.showFixture("settings"); root.enterBuiltin("系统设置"); return }
+         if (action === "lock" || action === "lockPreview") {
+             const preview = action === "lockPreview"
+-            // Use the last presented still, including the current appearance's video poster.
+-            const wallpaper = desktopSurface.wallpaperPresentation.source
++            // Custom selections keep their presented still, including video posters.
++            const wallpaper = !desktopSurface.wallpaperState.available || desktopSurface.wallpaperState.usesDefault
++                ? "" : desktopSurface.wallpaperPresentation.source
+             const started = preview ? desktopSettings.previewLockScreen(wallpaper)
+                                     : desktopSettings.lockDesktop(wallpaper)
+             if (!started)
+--- a/linux-desktop/lock-preview/LockPreview.qml
++++ b/linux-desktop/lock-preview/LockPreview.qml
+@@ -4,7 +4,7 @@
+ FocusScope {
+     id: root
+ 
+-    property url wallpaperSource
++    property url wallpaperSource: "file:///usr/share/planux/wallpapers/tide-moon.png"
+     property string accountName
+     property bool secureMode: false
+     property var lockController: null
+--- a/linux-desktop/qml/MacosDesktop/WallpaperSettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/WallpaperSettingsPane.qml
+@@ -82,6 +82,8 @@
+             const item = appleGallery.entries.find(item => item.id === id)
+             if (item) return item.name
+         }
++        if (serviceState.usesDefault && assets["wallpaper/gallery/自然景观/潮汐 · 晨光"])
++            return "潮汐 · 晨光"
+         return dynamicDesktop ? "随外观切换" : confirmedName
+     }
+     property var pendingAppleChoice: null
+--- a/linux-desktop/qml/MacosDesktop/SettingsPane.qml
++++ b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+@@ -215,7 +215,7 @@
+         ]
+         if (pane.title === "墙纸") return [
+             {title: "墙纸", rows: [
+-                row("当前墙纸", "▧", "settings/icons/wallpaper.png", "#4eb9e3", undefined, "森林", "选择桌面背景和动态墙纸"),
++                row("当前墙纸", "▧", "settings/icons/wallpaper.png", "#4eb9e3", undefined, "桌面背景", "选择桌面背景和动态墙纸"),
+                 row("颜色", "●", "settings/icons/wallpaper.png", "#4eb9e3", undefined, "蓝色", "选择纯色背景")
+             ]},
+             {title: "屏幕保护程序", rows: [

@@ -1,0 +1,15 @@
+#!/bin/dash
+# One dhcpcd instance per physical Ethernet port. Wi-Fi is managed separately.
+set -eu
+umask 077
+mkdir -p /run/planux-wifi
+for port in /sys/class/net/*; do
+    [ -d "$port/device" ] && [ -r "$port/type" ] || continue
+    [ ! -e "$port/phy80211" ] && [ ! -d "$port/wireless" ] || continue
+    IFS= read -r kind < "$port/type" || continue
+    [ "$kind" = 1 ] || continue
+    name=${port##*/}
+    case "$name" in -*|*[!a-zA-Z0-9_.-]*) continue ;; esac
+    /sbin/dhcpcd -4 -b -L -t 0 -c /sbin/planux-dhcp-hook "$name" ||
+        echo "Planux: DHCP failed to start on $name" >&2
+done

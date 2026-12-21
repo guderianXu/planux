@@ -9,7 +9,7 @@ description: 在 Planux 的 Plaos 独立工作区后台操作 Plafox 或临时�
 
 ## 进入工作区
 
-- Planux Codex 和 `codex-computer` 默认授权临时工作区。先查找 `plaos` 的 `open`、`status` 和 `screenshot`。缺少工具时，提示用户检查 Wayland 和桌面控制连接。若已关闭，可在桌面菜单选择“启用控制”，或在 Wayland 终端运行 `codex-computer`。切换连接会关闭临时工作区。不要擅自改配置、启动第二个 Codex 或改用主桌面输入。
+- PlaAgent 和 `codex-computer` 默认授权临时工作区。先查找 `plaos` 的 `open`、`status` 和 `screenshot`。缺少工具时，提示用户检查 Wayland 和桌面控制连接。若已关闭，可在桌面菜单选择“启用控制”，或在 Wayland 终端运行 `codex-computer`。切换连接会关闭临时工作区。不要擅自改配置、启动第二个 PlaAgent 或改用主桌面输入。
 - 继续已知任务时先查原工作区的 `status`。新任务用 `open(app="plafox")` 或 `open(app="notes")`。记录返回的整数 `workspace`，后续每次调用都传它。单个服务最多三个工作区，编号仅在当前连接有效。Plafox 使用临时配置，无法接续主浏览器的标签页和登录状态。
 - 只有返回 `pending` 时才请用户在预览窗核对应用和编号，选择“允许本次”或“拒绝”。只用 `status` 确认进展，避免密集轮询。遇到拒绝、关闭或未知编号就停下，不自动重开。
 - 等到 `state="running"` 且 `ready=true`，先用 `screenshot` 观察界面。若应用启动失败，报告原因。返回的画面可发送给模型，涉及密码、验证码或隐私内容时请用户接管，处理完并移开敏感内容后再交还。

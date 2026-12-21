@@ -1,2 +1,3 @@
 #!/bin/dash
+umask 077
 exec /usr/libexec/planux-app-run tauri /usr/bin/clash-verge "$@"

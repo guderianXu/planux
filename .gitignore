@@ -1,5 +1,6 @@
 /linux-source/
 /desktop-source/
+/.private/
 /vm/vendor/
 /vm/out/
 /distro/src/planux-cmd

@@ -1,11 +1,10 @@
 config BR2_PACKAGE_PLANUX_CODEX
-	bool "Codex CLI"
+	bool "PlaAgent C++ CLI"
 	depends on BR2_x86_64 && BR2_TOOLCHAIN_USES_GLIBC
-	depends on BR2_INSTALL_LIBSTDCPP && BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
-	select BR2_PACKAGE_LIBCAP
+	depends on BR2_PACKAGE_QT6BASE_NETWORK
+	select BR2_PACKAGE_BUBBLEWRAP
 	select BR2_PACKAGE_OPENSSL
-	select BR2_PACKAGE_RIPGREP
 	select BR2_PACKAGE_CA_CERTIFICATES
 	select BR2_PACKAGE_DASH
 	help
-	  OpenAI Codex CLI and its bundled Linux sandbox tools.
+	  Native C++20 client and stdio service for PlaAgent.

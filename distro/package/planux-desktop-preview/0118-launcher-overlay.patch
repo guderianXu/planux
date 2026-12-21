@@ -1,0 +1,78 @@
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -636,6 +636,15 @@
+     // Its empty area is explicitly removed from the compositor input region.
+     Window {
+         id: waylandPanel
++        // Own the launcher in the Shell panel from construction. It must
++        // never become an ordinary client on the current fullscreen Space.
++        ApplicationsPopup {
++            id: applicationsPopup
++            panelHost: root.waylandMode ? waylandPanel.contentItem : null
++            shellRoot: root
++            finderWindow: finder
++            settingsWindow: settings
++        }
+         objectName: "waylandShellPanel"
+         // Keep hover edges alive while the panel has no visible chrome.
+         property bool panelIdle: false
+@@ -1003,7 +1012,12 @@
+ 
+     Connections {
+         target: applicationsPopup
+-        function onVisibleChanged() { if (root.waylandMode) root.updateWaylandPanel() }
++        function onVisibleChanged() {
++            if (!root.waylandMode) return
++            root.updateWaylandPanel()
++            // A fullscreen client may have left the idle panel transparent.
++            if (applicationsPopup.visible) waylandPanel.update()
++        }
+         function onOpenedChanged() {
+             if (!root.waylandMode) return
+             root.updateWaylandPanel()
+@@ -1664,14 +1678,6 @@
+         function onVisibleChanged() { if(!activityMonitor.visible && root.builtinApplicationName === "活动监视器") root.builtinApplicationName = "访达" }
+     }
+ 
+-    ApplicationsPopup {
+-        id: applicationsPopup
+-        parent: root.waylandMode ? waylandPanel.contentItem : root.contentItem
+-        objectName: "applicationsPopup"
+-        shellRoot: root
+-        finderWindow: finder
+-        settingsWindow: settings
+-    }
+     function dockBuiltinWindow(bundle) {
+         switch (bundle) {
+         case "com.apple.finder": return finder
+--- a/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
++++ b/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
+@@ -11,7 +11,15 @@
+     objectName: "applicationsPopup"
+     width: Math.min(800, Math.max(520, parent ? parent.width - 32 : 760))
+     height: Math.min(560, Math.max(420, parent ? parent.height - 80 : 540))
++    // Plaos stacks the panel above application surfaces. In desktop preview
++    // and Sway, the desktop itself is tiled below floating clients, so use
++    // a transient popup window there instead of painting into the wallpaper.
++    property Item panelHost: null
++    parent: panelHost || (shellRoot ? shellRoot.contentItem : null)
++    popupType: panelHost ? Popup.Item : Popup.Window
+     anchors.centerIn: parent
++    z: 1001
++    focus: true
+     modal: true
+     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+     showDuration: WindowStyle.launcherDuration
+@@ -59,7 +67,11 @@
+     onAboutToShow: {
+         applicationModel.requestRefresh(); applicationModel.reportWindowActionFailure("")
+         query = ""; selectIndex(0)
+-        Qt.callLater(function() { keyboardLayer.forceActiveFocus(); searchField.forceActiveFocus() })
++        Qt.callLater(function() {
++            if (!popup.visible) return
++            keyboardLayer.forceActiveFocus()
++            searchField.forceActiveFocus()
++        })
+     }
+     onClosed: { query = ""; selectIndex(0) }
+     onListModeChanged: Qt.callLater(function() { keyboardLayer.ensureSelectionVisible() })

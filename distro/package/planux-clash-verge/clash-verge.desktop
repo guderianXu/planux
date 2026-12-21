@@ -1,10 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Clash Verge
+Name=plaverge
+Keywords=Clash;Verge;Mihomo;Proxy;
 Comment=Configure network proxies
 Comment[zh_CN]=配置网络代理
-Exec=/usr/libexec/planux-clash-verge
-TryExec=/usr/bin/clash-verge
+Exec=/usr/bin/plaverge
+TryExec=/usr/bin/plaverge
 Icon=clash-verge
 Terminal=false
 Categories=Network;

@@ -21,18 +21,23 @@ for variant in archive cli standard iris standalone; do
     "${make_br[@]}" BR2_DEFCONFIG="$tmp/config" defconfig >/dev/null
     grep -qx BR2_TOOLCHAIN_USES_GLIBC=y "$tmp/$variant/.config"
     if [[ $variant == archive ]]; then echo "archive glibc configuration passed"; continue; fi
-    for package in PLANUX_CODEX PLANUX_BTOP LIBCAP RIPGREP OPENSSL DASH; do
+    for package in PLANUX_CODEX PLANUX_BTOP LIBCAP QT6BASE_NETWORK BUBBLEWRAP OPENSSL DASH; do
         grep -qx "BR2_PACKAGE_$package=y" "$tmp/$variant/.config" || { echo "$variant missing $package"; exit 1; }
     done
     vars=$("${make_br[@]}" printvars VARS='RUSTC_TARGET_NAME MESA3D_CONF_OPTS MESA3D_FINAL_DEPENDENCIES GNU_TARGET_NAME PLANUX_CLASH_VERGE_TRIPLE PLANUX_NVIDIA_VERSION WESTON_CONF_OPTS WLROOTS_CONF_OPTS QT6BASE_CONF_OPTS')
-    [[ $vars == *"RUSTC_TARGET_NAME=x86_64-unknown-linux-gnu"* ]]
     [[ $vars == *"GNU_TARGET_NAME=x86_64-buildroot-linux-gnu"* ]]
+    deps=$("${make_br[@]}" planux-codex-show-recursive-depends)
+    if grep -Eq '(^| )(host-)?(cargo|rust|rustc|rust-bin|ripgrep)( |$)' <<< "$deps"; then
+        echo "Unexpected CLI dependency: $deps" >&2
+        exit 1
+    fi
     if [[ $variant == cli ]]; then
         grep -qx BR2_SYSTEM_BIN_SH_NONE=y "$tmp/$variant/.config"
         if grep -Eq '^BR2_PACKAGE_(PLANUX_NVIDIA|PLANUX_CUDA|PYTHON_NVITOP|PLANUX_CODEX_DESKTOP|PLANUX_PLACODE)=y$' "$tmp/$variant/.config"; then exit 1; fi
         echo "CLI glibc configuration passed"
         continue
     fi
+    [[ $vars == *"RUSTC_TARGET_NAME=x86_64-unknown-linux-gnu"* ]] # Other desktop packages use Rust.
     grep -qx BR2_PACKAGE_PLANUX_CODEX_DESKTOP=y "$tmp/$variant/.config"
     if grep -qx 'BR2_PACKAGE_GDAL=y' "$tmp/$variant/.config"; then
         echo "Unexpected external GIS dependency in $variant" >&2

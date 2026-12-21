@@ -1,12 +1,5 @@
 #!/bin/dash
 
-case "${SHELL:-}" in
-    ''|/bin/sh|/bin/planux-sh|/bin/dash)
-        # Codex recognizes "sh" by basename and needs POSIX login options.
-        export SHELL=/usr/lib/planux-codex/sh
-        ;;
-esac
-
 # Respect an explicit or boot-configured proxy first.
 if [ -z "${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}" ] &&
    [ "$(gsettings get org.gnome.system.proxy mode 2>/dev/null)" = "'manual'" ]; then
@@ -25,4 +18,4 @@ if [ -z "${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}" ] &&
     esac
 fi
 
-exec /usr/lib/planux-codex/bin/codex "$@"
+exec /usr/libexec/plaagent-core "$@"

@@ -20,6 +20,21 @@ Item {
         function refreshDomain(domain) { return true }
     }
     Rectangle { id: wall; anchors.fill: parent; color: "#163149" }
+    DockTile {
+        id: tile
+        dockOwner: host
+        title: "示例应用"
+        x: 8
+        y: 200
+    }
+    property real pointerX: -1
+    property real pointerY: -1
+    property real fitAxisTranslation: 0
+    property real separatorSpan: 40
+    property bool verticalDock: false
+    function fishScale(axis) { return 1 }
+    function fishRectWidth(axis) { return tile.tileSize }
+    function fishRectTranslation(axis) { return 0 }
     GlassSurface { id: glass; width: 180; height: 92; y: 80; backdropItem: wall }
     TrackpadSettingsPane { id: track; x: 245; y: 60; width: 500; height: 360 }
     TopBar { id: bar; width: parent.width; height: 32; wallpaperViewportHeight: host.height }
@@ -30,6 +45,41 @@ Item {
     TestCase {
         name: "DesktopIdle"
         when: windowShown
+        function test_dockArtwork() {
+            const icon = findChild(tile, "dockTileArtwork")
+            const badge = findChild(tile, "dockMonogram")
+            const backup = findChild(tile, "dockBuiltinBackup")
+            verify(badge.visible)
+            for (const [bundle, name] of [["com.apple.finder", "finder"],
+                    ["com.apple.apps.launcher", "launcher"], ["com.apple.Terminal", "terminal"],
+                    ["com.apple.ActivityMonitor", "monitor"], ["com.apple.systempreferences", "settings"]]) {
+                tile.bundleIdentifier = bundle
+                tryCompare(icon, "status", Image.Ready)
+                compare(icon.source, Qt.resolvedUrl("dock-" + name + ".svg"))
+                verify(!badge.visible)
+            }
+            tile.iconSource = Qt.resolvedUrl("dock-folder.svg")
+            tryCompare(icon, "status", Image.Ready)
+            compare(icon.source, Qt.resolvedUrl("dock-folder.svg"))
+            verify(!backup.visible)
+            tile.iconSource = "qrc:/assets/fallback/fallback.svg"
+            tryCompare(icon, "status", Image.Ready)
+            compare(icon.source, Qt.resolvedUrl("dock-settings.svg"))
+            ignoreWarning(/.*Cannot open.*missing-dock-icon.*/)
+            tile.iconSource = Qt.resolvedUrl("missing-dock-icon.svg")
+            tryCompare(icon, "status", Image.Error)
+            tryCompare(backup, "status", Image.Ready)
+            verify(backup.visible)
+            tile.bundleIdentifier = ""
+            tile.iconSource = ""
+            for (const full of [false, true]) {
+                tile.assetPath = "dock-wave3/trash-" + (full ? "full" : "empty") + ".png"
+                tryCompare(icon, "status", Image.Ready)
+                compare(icon.source, Qt.resolvedUrl(full ? "dock-trash-full.svg" : "dock-trash.svg"))
+            }
+            tile.assetPath = ""
+            verify(badge.visible)
+        }
         function test_lockMenu() {
             const menu = findChild(bar, "appleSessionMenu")
             const logo = findChild(bar, "systemMenuIcon")

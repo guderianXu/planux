@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="silver" x2="0" y2="1"><stop offset="0.00" stop-color="#f1f6fc"/><stop offset="0.50" stop-color="#c4d2e0"/><stop offset="1.00" stop-color="#8495af"/></linearGradient>
+    <linearGradient id="recess" x2="0" y2="1"><stop offset="0.00" stop-color="#21304b"/><stop offset="1.00" stop-color="#586a82"/></linearGradient>
+    <linearGradient id="gear" x2=".25" y2="1"><stop offset="0.00" stop-color="#ffffff"/><stop offset="0.50" stop-color="#e0ebf6"/><stop offset="1.00" stop-color="#91a4bf"/></linearGradient>
+    <linearGradient id="ring" x2="0" y2="1"><stop offset="0.00" stop-color="#8595ae"/><stop offset="1.00" stop-color="#f5faff"/></linearGradient>
+  </defs>
+  <rect x="5" y="8" width="118" height="117" rx="29" fill="#051a38" opacity=".23"/>
+  <rect x="4" y="3" width="120" height="119" rx="29" fill="url(#silver)" stroke="#ffffff" stroke-width="1.6" stroke-opacity=".8"/>
+  <circle cx="64" cy="62" r="52" stroke="#f1f7ff" stroke-width="2" fill="url(#recess)"/>
+  <path d="M98.8 52.7L100.5 56.2L109.7 57.2L109.7 66.8L100.5 67.8L98.8 71.3L98.5 75.3L106.0 80.7L101.2 89.0L92.8 85.3L89.5 87.5L87.3 90.8L91.0 99.2L82.7 104.0L77.3 96.5L73.3 96.8L69.8 98.5L68.8 107.7L59.2 107.7L58.2 98.5L54.7 96.8L50.7 96.5L45.3 104.0L37.0 99.2L40.7 90.8L38.5 87.5L35.2 85.3L26.8 89.0L22.0 80.7L29.5 75.3L29.2 71.3L27.5 67.8L18.3 66.8L18.3 57.2L27.5 56.2L29.2 52.7L29.5 48.7L22.0 43.3L26.8 35.0L35.2 38.7L38.5 36.5L40.7 33.2L37.0 24.8L45.3 20.0L50.7 27.5L54.7 27.2L58.2 25.5L59.2 16.3L68.8 16.3L69.8 25.5L73.3 27.2L77.3 27.5L82.7 20.0L91.0 24.8L87.3 33.2L89.5 36.5L92.8 38.7L101.2 35.0L106.0 43.3L98.5 48.7Z" transform="translate(0 3)" fill="#16253a" opacity=".65"/>
+  <path d="M98.8 52.7L100.5 56.2L109.7 57.2L109.7 66.8L100.5 67.8L98.8 71.3L98.5 75.3L106.0 80.7L101.2 89.0L92.8 85.3L89.5 87.5L87.3 90.8L91.0 99.2L82.7 104.0L77.3 96.5L73.3 96.8L69.8 98.5L68.8 107.7L59.2 107.7L58.2 98.5L54.7 96.8L50.7 96.5L45.3 104.0L37.0 99.2L40.7 90.8L38.5 87.5L35.2 85.3L26.8 89.0L22.0 80.7L29.5 75.3L29.2 71.3L27.5 67.8L18.3 66.8L18.3 57.2L27.5 56.2L29.2 52.7L29.5 48.7L22.0 43.3L26.8 35.0L35.2 38.7L38.5 36.5L40.7 33.2L37.0 24.8L45.3 20.0L50.7 27.5L54.7 27.2L58.2 25.5L59.2 16.3L68.8 16.3L69.8 25.5L73.3 27.2L77.3 27.5L82.7 20.0L91.0 24.8L87.3 33.2L89.5 36.5L92.8 38.7L101.2 35.0L106.0 43.3L98.5 48.7Z" fill="url(#gear)" stroke="#f4fbff" stroke-width="1.8" stroke-linejoin="round"/>
+  <circle cx="64" cy="62" r="28" fill="url(#recess)" stroke="url(#ring)" stroke-width="3"/>
+  <circle cx="64" cy="62" r="21" fill="url(#gear)" stroke="#fff" stroke-width="1.5"/>
+  <circle cx="64" cy="62" r="12" fill="#33425a" stroke="url(#ring)" stroke-width="3"/>
+</svg>

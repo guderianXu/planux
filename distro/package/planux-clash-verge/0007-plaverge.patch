@@ -1,0 +1,170 @@
+--- a/source/src-tauri/src/lib.rs
++++ b/source/src-tauri/src/lib.rs
+@@ -271,7 +271,7 @@
+ 
+             #[cfg(target_os = "macos")]
+             if let Some(window) = _app_handle.get_webview_window("main") {
+-                let _ = window.set_title("Clash Verge");
++                let _ = window.set_title("plaverge");
+             }
+         }
+ 
+--- a/source/src-tauri/src/utils/resolve/window.rs
++++ b/source/src-tauri/src/utils/resolve/window.rs
+@@ -81,7 +81,7 @@
+         "main", /* the unique window label */
+         tauri::WebviewUrl::App(start_page.into()),
+     )
+-    .title("Clash Verge")
++    .title("plaverge")
+     .center()
+     .decorations(DEFAULT_DECORATIONS)
+     .fullscreen(false)
+--- a/source/src-tauri/src/utils/startup.rs
++++ b/source/src-tauri/src/utils/startup.rs
+@@ -19,20 +19,20 @@
+     });
+     let message = match log_result {
+         Ok(path) => format!(
+-            "Clash Verge could not start.\n\n{detail}\n\nDiagnostic log:\n{}",
++            "plaverge could not start.\n\n{detail}\n\nDiagnostic log:\n{}",
+             path.display()
+         ),
+         Err(log_error) => {
+             eprintln!("[clash-verge] failed to write startup log: {log_error:#}");
+             format!(
+-                "Clash Verge could not start.\n\n{detail}\n\nThe diagnostic log could not be written:\n{log_error:#}"
++                "plaverge could not start.\n\n{detail}\n\nThe diagnostic log could not be written:\n{log_error:#}"
+             )
+         }
+     };
+ 
+     let _ = rfd::MessageDialog::new()
+         .set_level(rfd::MessageLevel::Error)
+-        .set_title("Clash Verge startup failed")
++        .set_title("plaverge startup failed")
+         .set_description(message)
+         .set_buttons(rfd::MessageButtons::Ok)
+         .show();
+--- a/source/src-tauri/src/core/tray/mod.rs
++++ b/source/src-tauri/src/core/tray/mod.rs
+@@ -320,7 +320,7 @@
+         );
+ 
+         let tooltip = format!(
+-            "Clash Verge {}\n{}: {}\n{}: {}\n{}: {}",
++            "plaverge {}\n{}: {}\n{}: {}\n{}: {}",
+             reassembled_version,
+             sys_proxy_text,
+             switch_str(system_proxy),
+--- a/source/src-tauri/src/core/updater.rs
++++ b/source/src-tauri/src/core/updater.rs
+@@ -516,7 +516,7 @@
+         use tauri::{WebviewUrl, WebviewWindowBuilder};
+ 
+         let window = match WebviewWindowBuilder::new(app_handle, "update-splash", WebviewUrl::App("index.html".into()))
+-            .title("Clash Verge - Updating")
++            .title("plaverge - Updating")
+             .inner_size(300.0, 180.0)
+             .resizable(false)
+             .maximizable(false)
+--- a/source/src/index.html
++++ b/source/src/index.html
+@@ -8,7 +8,7 @@
+       type="image/x-icon"
+     />
+     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+-    <title>Clash Verge</title>
++    <title>plaverge</title>
+     <style>
+       :root {
+         --bg-color: #f5f5f5;
+--- a/source/src-tauri/tauri.conf.json
++++ b/source/src-tauri/tauri.conf.json
+@@ -3,7 +3,7 @@
+   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+   "bundle": {
+     "active": true,
+-    "longDescription": "Clash Verge Rev",
++    "longDescription": "plaverge",
+     "icon": [
+       "icons/32x32.png",
+       "icons/128x128.png",
+@@ -17,7 +17,7 @@
+     "externalBin": ["sidecar/verge-mihomo", "sidecar/verge-mihomo-alpha"],
+     "copyright": "GNU General Public License v3.0",
+     "category": "DeveloperTool",
+-    "shortDescription": "Clash Verge Rev",
++    "shortDescription": "plaverge",
+     "createUpdaterArtifacts": true
+   },
+   "build": {
+@@ -27,7 +27,7 @@
+     "devUrl": "http://localhost:3000/",
+     "removeUnusedCommands": true
+   },
+-  "productName": "Clash Verge",
++  "productName": "plaverge",
+   "identifier": "io.github.clash-verge-rev.clash-verge-rev",
+   "plugins": {
+     "updater": {
+--- a/source/src-tauri/src/utils/init.rs
++++ b/source/src-tauri/src/utils/init.rs
+@@ -447,6 +447,48 @@
+     Ok(())
+ }
+ 
++// Seed only a new profile index. The normal updater downloads, validates and
++// applies this remote profile after startup, including on a later online boot.
++async fn initial_profiles() -> Result<IProfiles> {
++    use crate::config::{PrfItem, PrfOption};
++
++    let raw = match fs::read_to_string("/etc/plaverge/subscription.url").await {
++        Ok(raw) => raw,
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(IProfiles::default()),
++        Err(e) => return Err(e.into()),
++    };
++    let url = raw.trim();
++    if url.is_empty() {
++        return Ok(IProfiles::default());
++    }
++    anyhow::ensure!(
++        !url.contains(char::is_whitespace)
++            && tauri::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && u.has_host()),
++        "Invalid plaverge subscription"
++    );
++    let uid = help::get_uid("R");
++    let file = format!("{uid}.yaml");
++    fs::write(dirs::app_profiles_dir()?.join(&file), crate::utils::tmpl::ITEM_LOCAL).await?;
++    Ok(IProfiles {
++        current: Some(uid.clone().into()),
++        items: Some(vec![PrfItem {
++            uid: Some(uid.into()),
++            itype: Some("remote".into()),
++            name: Some("plaverge".into()),
++            file: Some(file.into()),
++            url: Some(url.into()),
++            // The timer immediately refreshes overdue profiles, even after offline setup.
++            updated: Some(0),
++            option: Some(PrfOption {
++                allow_auto_update: Some(true),
++                update_interval: Some(constants::profile::MIN_UPDATE_INTERVAL),
++                ..Default::default()
++            }),
++            ..Default::default()
++        }]),
++    })
++}
++
+ async fn initialize_config_files() -> Result<()> {
+     if let Ok(path) = dirs::clash_path()
+         && !path.exists()
+@@ -471,7 +513,7 @@
+     if let Ok(path) = dirs::profiles_path()
+         && !path.exists()
+     {
+-        let template = IProfiles::default();
++        let template = initial_profiles().await?;
+         help::save_yaml(&path, &template, Some("# Clash Verge"))
+             .await
+             .map_err(|e| anyhow::anyhow!("Failed to create profiles config: {}", e))?;

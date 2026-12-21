@@ -20,8 +20,22 @@ static void installerScreen(QGuiApplication &app, int peer, const QString &qml, 
     assert(view.status() == QQuickView::Ready);
     view.resize(1280, 720);
     view.show();
+    GreeterPointer pointer(view);
     app.processEvents();
     auto *root = view.rootObject();
+    assert(QGuiApplication::overrideCursor()->shape() == Qt::BlankCursor);
+    assert(pointer.isVisible() && !pointer.isEnabled());
+    QEvent leave(QEvent::Leave);
+    QCoreApplication::sendEvent(&view, &leave);
+    assert(!pointer.isVisible());
+    QMouseEvent move(QEvent::MouseMove, QPointF(54, 60), QPointF(54, 60),
+                     Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&view, &move);
+    app.processEvents();
+    assert(pointer.isVisible() && pointer.position() == QPointF(51, 57));
+    const QImage frame = view.grabWindow();
+    assert(!frame.isNull() && frame.pixelColor(58, 70) == QColor(18, 26, 39));
+    if (!output.isEmpty()) assert(frame.save(output + "/install-pointer.png"));
     auto item = [&](const QString &name) {
         QList<QQuickItem *> items{root};
         while (!items.isEmpty()) {
@@ -232,14 +246,18 @@ int main(int argc, char **argv)
         QQuickView view;
         view.setResizeMode(QQuickView::SizeRootObjectToView);
         view.rootContext()->setContextProperty("login", &login);
+        const auto moon = QUrl::fromLocalFile(QFileInfo(QString::fromLocal8Bit(argv[1])).dir().filePath("tide-moon.png"));
+        view.setInitialProperties({{"wallpaperSource", moon}});
         view.setSource(QUrl::fromLocalFile(QString::fromLocal8Bit(argv[1])));
         assert(view.status() == QQuickView::Ready);
         view.resize(1280, 720);
         view.show();
+        GreeterPointer pointer(view);
         app.processEvents();
         auto *root = view.rootObject();
         auto *wallpaper = root->findChild<QQuickItem *>("loginWallpaper");
         assert(wallpaper && wallpaper->property("status").toInt() == 1); // Image.Ready
+        assert(wallpaper->property("source").toUrl() == moon);
         auto *name = root->findChild<QQuickItem *>("loginUsername");
         auto *password = root->findChild<QQuickItem *>("loginPassword");
         auto *confirm = root->findChild<QQuickItem *>("loginConfirmation");
@@ -273,6 +291,7 @@ int main(int argc, char **argv)
             auto masked = [&] { return field->property("displayText") != field->property("text"); };
             assert(masked());
             mouse(QEvent::MouseButtonPress, Qt::LeftButton);
+            assert(pointer.position() == center - QPointF(3, 3));
             assert(!masked());
             mouse(QEvent::MouseButtonRelease, Qt::NoButton);
             assert(masked());

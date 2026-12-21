@@ -36,6 +36,7 @@ FocusRing 1.0 FocusRing.qml
 WindowFrame 1.0 WindowFrame.qml
 AppWindow 1.0 AppWindow.qml
 MotionPopup 1.0 MotionPopup.qml
+ApplicationsPopup 1.0 ApplicationsPopup.qml
 DesktopContextMenu 1.0 DesktopContextMenu.qml
 DockMenuSymbol 1.0 DockMenuSymbol.qml
 SystemTitleBar 1.0 SystemTitleBar.qml
@@ -46,3 +47,5 @@ timeout 10 "$runner" -I "$PWD" "$root/distro/tests/window-style.qml" 2>&1 | tee 
 grep -q 'Window frame checks passed' "$work/log"
 timeout 10 "$runner" -I "$PWD" "$root/distro/tests/window-motion.qml" 2>&1 | tee "$work/motion-log"
 grep -q 'Window motion checks passed' "$work/motion-log"
+timeout 10 "$runner" -I "$PWD" "$root/distro/tests/launcher-overlay.qml" 2>&1 | tee "$work/launcher-log"
+grep -q 'Launcher overlay checks passed' "$work/launcher-log"

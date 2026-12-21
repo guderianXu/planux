@@ -1,4 +1,9 @@
 PLANUX_WINDOW_STYLE = python3 $(BR2_EXTERNAL_PLANUX_PATH)/window-style/generate.py
+# AX201 on Alder/Raptor Lake uses SO + HR. Buildroot's 22000 and 6E
+# selections cover Qu/QuZ + HR and SO + GF, but omit this pairing.
+ifeq ($(BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_22000),y)
+LINUX_FIRMWARE_FILES += intel/iwlwifi/iwlwifi-so-a0-hr-b0-89.ucode
+endif
 include $(BR2_EXTERNAL_PLANUX_PATH)/tools/command-tools.mk
 
 ifeq ($(BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW),y)

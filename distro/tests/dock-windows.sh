@@ -35,6 +35,7 @@ Item {
 }
 EOF
 cp "$root/3rdparty/plaos/linux-desktop/data/assets"/dock-*.svg .
+cp "$pkg"/apps/dock-*.svg .
 cat > CMakeLists.txt <<'EOF'
 cmake_minimum_required(VERSION 3.20)
 project(dock_test LANGUAGES CXX)

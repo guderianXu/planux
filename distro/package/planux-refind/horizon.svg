@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800">
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#091729"/>
+      <stop offset=".55" stop-color="#132d4d"/>
+      <stop offset="1" stop-color="#0b203d"/>
+    </linearGradient>
+    <radialGradient id="sky" cx=".75" cy=".25" r=".68">
+      <stop stop-color="#285584" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#1c405d" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tide" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#347ba3"/>
+      <stop offset=".6" stop-color="#225783"/>
+      <stop offset="1" stop-color="#153559"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#night)" d="M0 0H1280V800H0Z"/>
+  <path fill="url(#sky)" d="M0 0H1280V800H0Z"/>
+  <path fill="url(#tide)" opacity=".4" d="M0 554C305 742 809 710 1280 551V800H0Z"/>
+  <path fill="#102948" opacity=".72" d="M0 615C410 800 865 595 1280 703V800H0Z"/>
+  <path fill="#091c34" opacity=".66" d="M0 661C467 778 925 630 1280 748V800H0Z"/>
+</svg>
