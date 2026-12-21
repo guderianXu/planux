@@ -171,6 +171,9 @@ check_clean() {
     diff -u <(printf '%s\n' "$@" | sed '/^$/d' | sort) <(sort "$tmp/clean")
 }
 check_clean
+echo changed >> "$source_dir"/patches-desktop/udisks/2.11.2/0001-keep-sleeping-ata-drives-idle.patch
+check_clean udisks-dirclean
+check_clean
 echo BR2_PACKAGE_LINUX_FIRMWARE=y >> "$output_dir/.config"
 echo BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_22000=y >> "$output_dir/.config"
 echo 'LINUX_FIRMWARE_FILES += sample.ucode' >> "$source_dir/external.mk"

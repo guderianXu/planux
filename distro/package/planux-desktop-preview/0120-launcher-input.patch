@@ -1,0 +1,226 @@
+--- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -273,7 +273,7 @@
+         if (root.waylandMode) Qt.callLater(function() { root.updateWaylandPanel() })
+     }
+     function openApplications() {
+-        if (root.logoutConfirmationOpen || emptyTrashDialog.visible || applicationsPopup.opened) return
++        if (root.logoutConfirmationOpen || emptyTrashDialog.visible || applicationsPopup.visible) return
+         root.closeRightPopup()
+         if (root.controlCenterOpen) controlCenterOverlay.openFixture("closed")
+         applicationsPopup.open()
+@@ -641,6 +641,7 @@
+         ApplicationsPopup {
+             id: applicationsPopup
+             panelHost: root.waylandMode ? waylandPanel.contentItem : null
++            displayArea: root.waylandMode && desktopSurface ? desktopSurface.primaryDisplay : Qt.rect(0, 0, 0, 0)
+             shellRoot: root
+             finderWindow: finder
+             settingsWindow: settings
+@@ -851,19 +852,18 @@
+             appendWaylandRect(rects, stackPoint.x, stackPoint.y,
+                 stackEnd.x - stackPoint.x, stackEnd.y - stackPoint.y)
+         }
+-        if (applicationsPopup.visible) {
+-            appendWaylandRect(rects,applicationsPopup.x, applicationsPopup.y,
+-                applicationsPopup.width, applicationsPopup.height)
+-            // The modal popup's overlay must receive the outside press and release,
+-            // including during its transitions, to close without click-through.
+-            appendWaylandRect(rects, 0, 0, waylandPanel.width, waylandPanel.height)
+-        }
+         if (root.widgetGalleryOpen)
+             appendWaylandRect(rects,widgetGallery.x, widgetGallery.y,
+                 widgetGallery.width, widgetGallery.height)
+         if (root.logoutConfirmationOpen || root.systemActionConfirmationOpen
+                 || emptyTrashDialog.visible || root.dockAppDialogOpen)
+             appendWaylandRect(rects,0, 0, waylandPanel.width, waylandPanel.height)
++        // The modal overlay owns the entire panel, including the release
++        // outside the card. Never combine its mask with hover-only Dock edges.
++        if (applicationsPopup.visible) {
++            rects = []
++            appendWaylandRect(rects, 0, 0, waylandPanel.width, waylandPanel.height)
++        }
+         var panelFocusChanged = root.panelTakesFocus !== root.lastWaylandPanelTakesFocus
+         var panelFocusEntered = root.panelTakesFocus && !root.lastWaylandPanelTakesFocus
+         if (panelFocusChanged) root.waylandPanelFocusGeneration += 1
+@@ -1017,6 +1017,7 @@
+             root.updateWaylandPanel()
+             // A fullscreen client may have left the idle panel transparent.
+             if (applicationsPopup.visible) waylandPanel.update()
++            Qt.callLater(root.updateWaylandPanel)
+         }
+         function onOpenedChanged() {
+             if (!root.waylandMode) return
+@@ -1245,7 +1246,7 @@
+         onDesktopActivated: root.enterDesktop()
+         onActivityMonitorRequested: root.showActivityMonitor()
+         onMonitorMenuAction: function(action) { activityMonitor.menuAction(action) }
+-        applicationsOpen: applicationsPopup.opened
++        applicationsOpen: applicationsPopup.visible
+         finderWindowOpen: root.finderWindowRecords.length > 0
+         onFinderRequested: { root.enterBuiltin("访达"); finder.showFixture("finder") }
+         onFinderNewWindowRequested: root.createFinderWindow("")
+--- a/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
++++ b/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
+@@ -9,19 +9,28 @@
+ MotionPopup {
+     id: popup
+     objectName: "applicationsPopup"
+-    width: Math.min(800, Math.max(520, parent ? parent.width - 32 : 760))
+-    height: Math.min(560, Math.max(420, parent ? parent.height - 80 : 540))
++    property rect displayArea: Qt.rect(0, 0, 0, 0)
++    readonly property rect bounds: {
++        const w = parent ? parent.width : 0, h = parent ? parent.height : 0
++        const r = displayArea
++        if (r.width > 0 && r.height > 0 && r.x >= 0 && r.y >= 0
++                && r.x + r.width <= w && r.y + r.height <= h) return r
++        return Qt.rect(0, 0, w, h)
++    }
++    width: Math.max(1, Math.min(800, bounds.width - 32))
++    height: Math.max(1, Math.min(560, bounds.height - 80))
++    x: Math.round(bounds.x + (bounds.width - width) / 2)
++    y: Math.round(bounds.y + (bounds.height - height) / 2)
+     // Plaos stacks the panel above application surfaces. In desktop preview
+     // and Sway, the desktop itself is tiled below floating clients, so use
+     // a transient popup window there instead of painting into the wallpaper.
+     property Item panelHost: null
+     parent: panelHost || (shellRoot ? shellRoot.contentItem : null)
+     popupType: panelHost ? Popup.Item : Popup.Window
+-    anchors.centerIn: parent
+     z: 1001
+     focus: true
+     modal: true
+-    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
++    closePolicy: Popup.CloseOnEscape | Popup.CloseOnReleaseOutside
+     showDuration: WindowStyle.launcherDuration
+     property var shellRoot: null
+     property var finderWindow: null
+@@ -65,15 +74,30 @@
+             .concat(applicationModel.entriesForSearch(query))
+     }
+     onAboutToShow: {
+-        applicationModel.requestRefresh(); applicationModel.reportWindowActionFailure("")
+-        query = ""; selectIndex(0)
++        applicationModel.requestRefresh()
++        if (rejectedLaunch) {
++            query = rejectedLaunch.query
++            selectedKey = rejectedLaunch.key
++            rejectedLaunch = null
++            Qt.callLater(keyboardLayer.ensureSelectionVisible)
++        } else {
++            applicationModel.reportWindowActionFailure("")
++            query = ""; selectIndex(0)
++        }
+         Qt.callLater(function() {
+             if (!popup.visible) return
+             keyboardLayer.forceActiveFocus()
+             searchField.forceActiveFocus()
+         })
+     }
+-    onClosed: { query = ""; selectIndex(0) }
++    property var pendingLaunch: null
++    property var rejectedLaunch: null
++    onClosed: {
++        const target = pendingLaunch
++        pendingLaunch = null
++        query = ""; selectIndex(0)
++        if (target) Qt.callLater(function() { popup.launch(target) })
++    }
+     onListModeChanged: Qt.callLater(function() { keyboardLayer.ensureSelectionVisible() })
+     background: Rectangle { radius: 20; color: ThemeTokens.windowBackground; border.color: ThemeTokens.border }
+ 
+@@ -86,22 +110,27 @@
+         return false
+     }
+     function activate(item) {
+-        if (!item) return
++        if (!item || !popup.visible || pendingLaunch || (!item.builtin && !item.desktopId)) return
++        // Keep the identity even if the catalog refreshes during dismissal.
++        pendingLaunch = {builtin: item.builtin, desktopId: item.desktopId,
++                         query: popup.query, key: itemKey(item)}
++        popup.close()
++    }
++    function launch(item) {
+         if (item.builtin) {
+-            popup.close()
+-            Qt.callLater(function() {
+-                if (item.builtin === "finder") { shellRoot.builtinApplicationName = "访达"; finderWindow.showFixture("finder") }
+-                else if (item.builtin === "settings") { shellRoot.builtinApplicationName = "系统设置"; settingsWindow.showFixture("settings") }
+-                else if (item.builtin === "activity") shellRoot.showActivityMonitor()
+-                else if (item.builtin === "editor") shellRoot.newDocument()
+-                else if (item.builtin === "viewer") shellRoot.showViewer("")
+-                else if (item.builtin === "terminal") shellRoot.showTerminal()
+-            })
++            if (item.builtin === "finder") { shellRoot.builtinApplicationName = "访达"; finderWindow.showFixture("finder") }
++            else if (item.builtin === "settings") { shellRoot.builtinApplicationName = "系统设置"; settingsWindow.showFixture("settings") }
++            else if (item.builtin === "activity") shellRoot.showActivityMonitor()
++            else if (item.builtin === "editor") shellRoot.newDocument()
++            else if (item.builtin === "viewer") shellRoot.showViewer("")
++            else if (item.builtin === "terminal") shellRoot.showTerminal()
+             return
+         }
+-        // External launch is synchronous at the GIO request boundary. Keep
+-        // this page and query open when the request is rejected.
+-        if (item.desktopId && applicationModel.launchSelected(item.desktopId)) popup.close()
++        // A rejected request must keep its search context and error message.
++        if (applicationModel.launchSelected(item.desktopId) === false && !popup.visible) {
++            rejectedLaunch = item
++            popup.open()
++        }
+     }
+ 
+     contentItem: Item {
+@@ -132,6 +161,7 @@
+                 Layout.fillWidth: true; spacing: 8
+                 TextField {
+                     id: searchField; objectName: "applicationsSearchField"; Layout.fillWidth: true
++                    Layout.minimumHeight: 44
+                     placeholderText: "搜索应用"; text: popup.query; selectByMouse: true
+                     color: ThemeTokens.textStrong; placeholderTextColor: ThemeTokens.mutedText
+                     background: Rectangle { radius: 10; color: ThemeTokens.surfaceElevated; border.color: searchField.activeFocus ? ThemeTokens.accent : ThemeTokens.border }
+@@ -140,6 +170,7 @@
+                 }
+                 Button {
+                     id: viewButton; objectName: "applicationsViewToggle"; text: popup.listMode ? "网格" : "列表"
++                    Layout.minimumHeight: 44; Layout.minimumWidth: 64
+                     contentItem: Text { text: viewButton.text; color: ThemeTokens.textStrong; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                     background: Rectangle { radius: 10; color: viewButton.down ? ThemeTokens.surfacePressed : ThemeTokens.surfaceElevated; border.color: ThemeTokens.border }
+                     onClicked: { popup.listMode = !popup.listMode; keyboardLayer.forceActiveFocus() }
+@@ -149,6 +180,7 @@
+                 id: views; Layout.fillWidth: true; Layout.fillHeight: true; currentIndex: popup.listMode ? 1 : 0
+                 GridView {
+                     id: grid; objectName: "applicationsGrid"; clip: true; model: popup.filteredItems
++                    flickableDirection: Flickable.VerticalFlick
+                     cellWidth: Math.max(92, Math.floor(width / Math.max(1, Math.floor(width / 108))))
+                     cellHeight: 104
+                     delegate: ItemDelegate {
+@@ -160,12 +192,13 @@
+                         padding: 5
+                         background: Rectangle {
+                             radius: 10
+-                            color: highlighted ? ThemeTokens.accentSoft : (hovered ? ThemeTokens.surfaceElevated : "transparent")
++                            color: down ? ThemeTokens.surfacePressed : highlighted ? ThemeTokens.accentSoft : (hovered ? ThemeTokens.surfaceElevated : "transparent")
+                             border.color: highlighted ? ThemeTokens.accent : "transparent"
+                             border.width: highlighted ? 1 : 0
+                         }
+                         DragHandler {
+                             id: applicationDrag
++                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
+                             enabled: !modelData.builtin && Boolean(modelData.desktopId)
+                             target: null
+                             onActiveChanged: {
+@@ -205,12 +238,13 @@
+                         width: list.width; height: 58; highlighted: index === popup.selectedIndex; padding: 6
+                         background: Rectangle {
+                             radius: 9
+-                            color: highlighted ? ThemeTokens.accentSoft : (hovered ? ThemeTokens.surfaceElevated : "transparent")
++                            color: down ? ThemeTokens.surfacePressed : highlighted ? ThemeTokens.accentSoft : (hovered ? ThemeTokens.surfaceElevated : "transparent")
+                             border.color: highlighted ? ThemeTokens.accent : "transparent"
+                             border.width: highlighted ? 1 : 0
+                         }
+                         DragHandler {
+                             id: applicationDrag
++                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad | PointerDevice.Stylus
+                             enabled: !modelData.builtin && Boolean(modelData.desktopId)
+                             target: null
+                             onActiveChanged: {

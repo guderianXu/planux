@@ -6,21 +6,16 @@ pkg=$root/distro/package/planux-desktop-preview
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-mkdir -p linux-desktop
-cp -R "$root/3rdparty/plaos/linux-desktop/src" linux-desktop/
+git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
 for patch in "$pkg"/[0-9][0-9][0-9][0-9]-*.patch; do
-    while read -r file; do
-        if [[ ! -f $file ]]; then
-            mkdir -p "$(dirname "$file")"
-            cp "$root/3rdparty/plaos/$file" "$file"
-        fi
-    done < <(sed -n 's|^--- a/||p' "$patch")
     patch --batch --fuzz=0 -s -p1 < "$patch"
 done
 cp "$pkg"/desktop_workspace.{cpp,h} linux-desktop/src/finder/
 qml=linux-desktop/qml/MacosDesktop
 cp "$pkg"/{DesktopWorkspace,DockMenuSymbol}.qml "$qml/"
-cp "$root/3rdparty/plaos/$qml"/{FinderFileIcon,ThemeTokens}.qml "$qml/"
+mkdir -p "$qml/WindowControls"
+python3 "$root/distro/window-style/generate.py" qml > "$qml/WindowControls/WindowStyle.qml"
+printf '%s\n' 'module MacosDesktop.WindowControls' 'singleton WindowStyle 1.0 WindowStyle.qml' > "$qml/WindowControls/qmldir"
 if grep -iE 'icloud|desktopFixture|data/fixtures/desktop.json' linux-desktop/{src/main.cpp,CMakeLists.txt,data/fixtures/{desktop,settings}.json} "$qml"/*.qml; then
     echo 'Unexpected cloud entry or demonstration desktop in the packaged Shell' >&2
     exit 1

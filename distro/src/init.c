@@ -15,9 +15,47 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t shutdown_mode;
+
+// The system bus outlives the greeter and each user's dbus-run-session.
+// Keep the nofork process under PID 1, without a polling supervisor.
+static pid_t bus_pid = -1;
+static time_t bus_started;
+static unsigned bus_delay;
+
+static void start_system_bus(void)
+{
+    const char *script = "/usr/libexec/planux-system-bus";
+    if (shutdown_mode || access(script, R_OK) != 0) return;
+    struct timespec now = {0};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    bus_started = now.tv_sec + bus_delay;
+    bus_pid = fork();
+    if (bus_pid == 0) {
+        if (bus_delay) sleep(bus_delay);
+        execl("/bin/dash", "dash", script, (char *)NULL);
+        perror("init: system bus");
+        _exit(127);
+    }
+    if (bus_pid < 0) perror("init: fork system bus");
+}
+
+static void check_system_bus(pid_t finished)
+{
+    if (finished <= 0 || finished != bus_pid) return;
+    bus_pid = -1;
+    if (shutdown_mode) return;
+    struct timespec now = {0};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (now.tv_sec - bus_started >= 60) bus_delay = 0;
+    bus_delay = !bus_delay ? 1 : bus_delay >= 16 ? 30 : bus_delay * 2;
+    if (bus_delay == 1 || bus_delay == 16)
+        fprintf(stderr, "init: system bus exited, retry in %us\n", bus_delay);
+    start_system_bus();
+}
 
 static void request_shutdown(int signal_number)
 {
@@ -127,6 +165,7 @@ static void finish_shutdown(pid_t shell_pid, pid_t power_pid, pid_t proxy_pid,
                             pid_t desktop_pid)
 {
     if (power_pid > 0) kill(power_pid, SIGTERM);
+    if (bus_pid > 0) kill(bus_pid, SIGTERM);
     if (proxy_pid > 0) kill(proxy_pid, SIGTERM);
     if (desktop_pid > 0) {
         kill(-desktop_pid, SIGTERM);
@@ -185,6 +224,7 @@ int main(void)
         _exit(127);
     }
     if (power_pid < 0) perror("init: fork planux-powerd");
+    if (session) start_system_bus();
     pid_t desktop_pid = session ? start_desktop_preview(session) : -1;
     if (!desktop_boot && desktop_pid < 0) show_native_console();
 
@@ -197,6 +237,7 @@ int main(void)
                 continue;
             }
             pid_t finished = waitpid(-1, NULL, 0);
+            check_system_bus(finished);
             if (finished == desktop_pid) desktop_pid = -1;
             if (finished == proxy_pid) proxy_pid = -1;
             if (finished == power_pid) power_pid = -1;
@@ -223,6 +264,7 @@ int main(void)
         for (;;) {
             int status;
             pid_t finished = waitpid(-1, &status, 0);
+            check_system_bus(finished);
             if (shutdown_mode) break;
             if (finished == shell_pid) break;
             if (finished == power_pid) {

@@ -23,8 +23,6 @@ fi
 if [ ! -c /dev/pts/ptmx ]; then
     mount -t devpts -o mode=0620,ptmxmode=0666 devpts /dev/pts
 fi
-dbus-uuidgen --ensure=/etc/machine-id
-cp /etc/machine-id /var/lib/dbus/machine-id
 
 if [ ! -S /run/udev/control ]; then
     # Only the first graphical launch owns the framebuffer. Release it before

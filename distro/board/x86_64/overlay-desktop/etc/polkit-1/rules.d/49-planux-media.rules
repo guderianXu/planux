@@ -1,0 +1,15 @@
+// The single desktop account keeps its primary group across first-boot renames.
+// This session has no logind seat. Never grant access to system volumes.
+polkit.addRule(function (action, subject) {
+    if (!subject.isInGroup("planux") || action.lookup("drive.removable") !== "true")
+        return;
+    switch (action.id) {
+    case "org.freedesktop.udisks2.filesystem-mount":
+    case "org.freedesktop.udisks2.filesystem-mount-other-seat":
+    case "org.freedesktop.udisks2.eject-media":
+    case "org.freedesktop.udisks2.eject-media-other-seat":
+    case "org.freedesktop.udisks2.power-off-drive":
+    case "org.freedesktop.udisks2.power-off-drive-other-seat":
+        return polkit.Result.YES;
+    }
+});

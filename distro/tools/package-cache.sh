@@ -141,10 +141,11 @@ refresh_desktop() {
     esac
   done
 
-  for package in libgtk3 qt6base qt6wayland; do
+  for package in libgtk3 qt6base qt6wayland udisks; do
     recipe=$(input_digest "$source_dir/patches-desktop/$package")
     case "$package" in
       libgtk3) features=$(grep '^BR2_PACKAGE_LIBGTK3' "$output_dir/.config") ;;
+      udisks) features=$(grep -E '^BR2_PACKAGE_(UDISKS|LIBBLOCKDEV)' "$output_dir/.config") ;;
       qt6base) features="$development $(grep '^BR2_PACKAGE_QT6BASE' "$output_dir/.config")" ;;
       qt6wayland)
         features="$qt $style $development"

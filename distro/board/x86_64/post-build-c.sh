@@ -24,6 +24,8 @@ fi
 
 # Buildroot removes headers and CMake packages during target-finalize.
 if [ -n "${BR2_CONFIG:-}" ] && grep -qx 'BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW=y' "$BR2_CONFIG"; then
+    # Exclude the synthetic traffic generator, retain diagnostic and client tools.
+    rm -f "${target_dir}/usr/bin/dbus-test-tool" "${target_dir}/usr/libexec/planux-storage"
     /usr/bin/python3 "$(dirname "$0")/../../tools/install-desktop-development.py" \
         "$target_dir" "$STAGING_DIR" "$HOST_DIR"
     /usr/bin/python3 "$(dirname "$0")/../../tools/install-gcc.py" \

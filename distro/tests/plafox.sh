@@ -22,6 +22,11 @@ check:
 MAKE
 test -x "$dest/bin/plafox"
 test -x "$dest/lib/plafox/plafox"
+python3 - "$src/board/x86_64/overlay-desktop/usr/lib/plafox/distribution/policies.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    assert json.load(f)["policies"]["SearchEngines"]["Default"] == "Bing"
+PY
 test "$(readlink "$dest/bin/firefox")" = plafox
 test ! -e "$apps/firefox.desktop"
 for size in 16 32 48 64 128; do

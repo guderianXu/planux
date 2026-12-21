@@ -26,6 +26,15 @@ test -r /usr/share/planux/runtime/applications/clash-verge.conf
 test -r /usr/lib/qt6/plugins/platformthemes/libqxdgdesktopportal.so
 test -r /usr/share/dbus-1/services/org.freedesktop.portal.Desktop.service
 test -r /usr/share/xdg-desktop-portal/portals/macoslinux-filechooser.portal
+test -r /usr/lib/plafox/distribution/policies.json
+test -r /usr/lib/libbd_fs.so.3
+test -x /usr/libexec/udisks2/udisksd
+if [ "${XDG_CURRENT_DESKTOP:-}" = MacOSLinux ]; then
+    test -S /run/dbus/system_bus_socket
+    udisksctl status >/dev/null
+    expect_output 'true' gdbus call --system --dest org.freedesktop.DBus \
+        --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner org.freedesktop.UDisks2
+fi
 python3 - <<'PY'
 import configparser
 config = configparser.ConfigParser()

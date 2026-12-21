@@ -62,7 +62,10 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 		0107-unified-windows.patch 0108-shared-motion.patch 0109-application-lifecycle.patch 0110-plaagent.patch \
 		0111-screenshot-tools.patch 0112-screenshot-interface.patch 0113-finder-screenshots.patch \
 		0114-mapped-launch-windows.patch 0115-tidal-wallpapers.patch 0116-dock-artwork.patch \
-		0117-finder-scroll.patch 0118-launcher-overlay.patch 0119-native-network.patch
+		0117-finder-scroll.patch 0118-launcher-overlay.patch 0119-native-network.patch \
+		0120-launcher-input.patch 0121-storage.patch
+	$(INSTALL) -d $(@D)/linux-desktop/planux-storage
+	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/storage/* $(@D)/linux-desktop/planux-storage/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/placode_menu.h $(@D)/linux-desktop/src/
 	$(INSTALL) -m 0644 $(PLANUX_PRINT_DIR)/printing.h $(@D)/linux-desktop/src/
 	$(INSTALL) -m 0644 $(PLANUX_PRINT_DIR)/PrinterSettingsPane.qml $(@D)/linux-desktop/qml/MacosDesktop/

@@ -1,0 +1,34 @@
+--- a/src/udiskslinuxdevice.c
++++ b/src/udiskslinuxdevice.c
+@@ -321,6 +321,16 @@
+     return TRUE;
+ 
+   device_file = g_udev_device_get_device_file (device->udev_device);
++  /* At coldplug only, prefer cached udev data for a sleeping rotational
++   * ATA drive. Keep hotplug, explicit probes and unknown PM states intact. */
++  if (!force_probe && device_file != NULL &&
++      g_udev_device_get_action (device->udev_device) == NULL &&
++      g_udev_device_get_sysfs_attr_as_int (device->udev_device, "queue/rotational") == 1)
++    {
++      guchar state;
++      if (udisks_ata_get_pm_state (device_file, NULL, &state) && state == 0)
++        return TRUE;
++    }
+   fd = open (device_file, O_RDONLY|O_NONBLOCK);
+   if (fd == -1)
+     {
+--- a/src/udiskslinuxdriveobject.c
++++ b/src/udiskslinuxdriveobject.c
+@@ -1122,10 +1122,9 @@
+       GError *local_error;
+       gboolean nowakeup;
+ 
+-      /* Wake-up only on start-up */
++      /* Service activation is not a request to spin up a sleeping disk. */
++      (void) secs_since_last;
+       nowakeup = TRUE;
+-      if (secs_since_last == 0)
+-        nowakeup = FALSE;
+ 
+       udisks_info ("Refreshing SMART data on %s (nowakeup=%d)",
+                    g_dbus_object_get_object_path (G_DBUS_OBJECT (object)),

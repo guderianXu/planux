@@ -14,6 +14,16 @@ Dialog {
     property string message: ""
     readonly property bool running: !!job && job.busy
     readonly property bool disks: mode === "volumes"
+    readonly property var diskRows: {
+        if (!disks) return []
+        const volumes = storage.volumes
+        const mounted = planuxApps.volumes
+        const rows = mounted.map(d => ({disk: d, volume: volumes.find(v => v.mountPoint === d.path)}))
+        for (const v of volumes)
+            if (!v.mounted || !mounted.some(d => d.path === v.mountPoint))
+                rows.push({disk: null, volume: v})
+        return rows
+    }
     readonly property bool search: mode === "search"
     modal: true
     anchors.centerIn: parent
@@ -28,7 +38,7 @@ Dialog {
         targets = search ? [browser.currentPath] : browser.selectedPaths
         message = search ? "按文件名搜索，最多显示 500 个结果" : disks ? "" : "如遇重名会自动编号，保留已有文件"
         field.text = mode === "zip" ? (targets.length === 1 ? targets[0].split("/").pop() : "归档") + ".zip" : ""
-        if (disks) planuxApps.refreshVolumes()
+        if (disks) { storage.refresh(); planuxApps.refreshVolumes() }
         open()
         if (field.visible) { field.forceActiveFocus(); field.selectAll() }
     }
@@ -56,7 +66,8 @@ Dialog {
     }
     Connections {
         target: tools.storage
-        function onChanged() { if (tools.visible && tools.disks) planuxApps.refreshVolumes() }
+        function onVolumesChanged() { if (tools.visible && tools.disks) planuxApps.refreshVolumes() }
+        function onOpenRequested(path) { if (tools.visible && tools.disks) tools.accept() }
     }
     contentItem: ColumnLayout {
         Label {
@@ -74,44 +85,74 @@ Dialog {
             placeholderText: tools.search ? "输入文件名的一部分" : "压缩包名称"
             onAccepted: tools.run()
         }
+        Switch {
+            visible: tools.disks
+            text: "自动挂载新接入的外接数据卷"
+            checked: tools.storage.autoMount
+            onToggled: tools.storage.autoMount = checked
+        }
         ListView {
             Layout.fillHeight: true
             Layout.fillWidth: true
             clip: true
             visible: tools.search || tools.disks
-            model: tools.disks ? planuxApps.volumes : tools.results
+            model: tools.disks ? tools.diskRows : tools.results
             ScrollBar.vertical: ScrollBar {}
             delegate: ItemDelegate {
                 id: row
                 required property var modelData
                 width: ListView.view.width
-                height: tools.disks ? 72 : 44
-                property var volume: tools.disks ? tools.storage.volumes.find(v => v.mountPoint === modelData.path) : null
+                height: tools.disks ? 78 : 44
+                readonly property var volume: tools.disks ? modelData.volume : null
+                readonly property var disk: tools.disks ? modelData.disk : null
+                readonly property bool protectedVolume: !!volume && !volume.mounted && (!volume.external || volume.system)
+                enabled: !tools.disks || !tools.storage.busyVolume
                 contentItem: RowLayout {
                     ColumnLayout {
                         Layout.fillWidth: true
                         Label {
                             Layout.fillWidth: true
-                            text: tools.disks ? row.modelData.path + "   " + row.modelData.type + " · " + row.modelData.space + (row.modelData.readOnly ? " · 只读" : "") : String(row.modelData)
+                            text: !tools.disks ? String(row.modelData) : row.volume
+                                ? [row.volume.name, row.volume.os, row.volume.kind, row.volume.device].filter(Boolean).join(" · ")
+                                : row.disk.path
                             textFormat: Text.PlainText
                             elide: Text.ElideMiddle
                         }
-                        ProgressBar { visible: tools.disks; Layout.fillWidth: true; value: row.modelData.used || 0 }
+                        Label {
+                            Layout.fillWidth: true
+                            visible: tools.disks
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            opacity: 0.75
+                            text: row.disk ? row.disk.type + " · " + row.disk.space + (row.disk.readOnly ? " · 只读" : "")
+                                : row.volume ? row.volume.fileSystem + " · " + Qt.locale().formattedDataSize(row.volume.size)
+                                    + (row.volume.mounted ? " · 已挂载" : " · 未挂载") : ""
+                        }
+                        ProgressBar { visible: !!row.disk; Layout.fillWidth: true; value: row.disk ? row.disk.used : 0 }
                     }
                     Button {
-                        visible: tools.disks
+                        visible: !!row.volume && !row.volume.mounted
+                        text: row.protectedVolume ? "授权只读挂载" : "挂载并打开"
+                        onClicked: tools.storage.openVolume(row.volume.id)
+                    }
+                    Button {
+                        visible: !!row.disk
                         text: "分析磁盘空间"
-                        onClicked: planuxApps.openCleaner(row.modelData.path)
+                        onClicked: planuxApps.openCleaner(row.disk.path)
                     }
                     Button {
-                        visible: !!row.volume && row.volume.canEject
+                        visible: !!row.volume && !!row.volume.canEject
                         enabled: tools.storage.busyVolume === ""
-                        text: "弹出"
+                        text: row.volume && !row.volume.external ? "卸载" : "弹出"
                         onClicked: tools.storage.ejectVolume(row.volume.id)
                     }
                 }
                 onClicked: {
-                    if (tools.disks) tools.browser.setPath(modelData.path)
+                    if (row.volume) {
+                        if (!row.protectedVolume) tools.storage.openVolume(row.volume.id)
+                        return
+                    }
+                    if (tools.disks) tools.browser.setPath(row.disk.path)
                     else tools.browser.revealPath(modelData)
                     tools.accept()
                 }
@@ -132,7 +173,10 @@ Dialog {
                 id: execute
                 text: tools.disks ? "刷新" : tools.search ? "搜索" : tools.mode === "zip" ? "压缩" : "解压"
                 enabled: !tools.running && (!field.visible || !!field.text.trim())
-                onClicked: tools.disks ? planuxApps.refreshVolumes() : tools.run()
+                onClicked: {
+                    if (tools.disks) { tools.storage.refresh(); planuxApps.refreshVolumes() }
+                    else tools.run()
+                }
             }
         }
     }
