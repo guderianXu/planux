@@ -43,7 +43,7 @@ Use packaged Planux artwork when the Dock has no supplied app icon.
 +        return ""
 +    }
 +    readonly property string suppliedArtwork: {
-+        const supplied = iconSource || (assetPath && typeof assetProvider !== "undefined"
++        const supplied = (iconSource !== builtinArtwork && iconSource) || (assetPath && typeof assetProvider !== "undefined"
 +            && assetProvider ? assetProvider[assetPath] : "")
 +        return supplied && String(supplied) !== "qrc:/assets/fallback/fallback.svg" ? String(supplied) : ""
 +    }

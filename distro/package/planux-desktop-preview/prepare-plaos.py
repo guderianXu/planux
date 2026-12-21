@@ -8,7 +8,7 @@ from pathlib import Path
 TOKEN = re.compile(
     rb"MacOSDesktopResearch|MacOSLinux|macoslinux|MacosLinux|MACOSLINUX|"
     rb"macOS Desktop|macOS Forest|(?<!Contents/)(?<!GameCenter)MacOS|Macos|(?<!Q_OS_)MACOS|"
-    rb'macos(?!["\x27]|-forest|-ui-assets|-27\.|-extracted|-controlcenter-|-dock-assets|-settings-sidebar-assets|-shell-assets|-vector-assets)'
+    rb'macos(?![0-9]+/|["\x27]|-forest|-ui-assets|-27\.|-extracted|-controlcenter-|-dock-assets|-settings-sidebar-assets|-shell-assets|-vector-assets)'
 )
 NAMES = {
     b"MacOSDesktopResearch": b"Plaos", b"MacOSLinux": b"Plaos", b"macoslinux": b"plaos",

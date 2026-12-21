@@ -7,6 +7,7 @@ Item {
     width: 900
     height: 540
     property var assetProvider: ({"wallpaper/macos-forest-hires.png": Qt.resolvedUrl("dock-folder.svg")})
+    DockCatalog { id: catalog }
     property QtObject inputRouter: QtObject {
         signal pointerPressed()
         function isPrimaryButton(button) { return button === Qt.LeftButton }
@@ -72,10 +73,32 @@ Item {
             verify(backup.visible)
             tile.bundleIdentifier = ""
             tile.iconSource = ""
+            const original = host.assetProvider
+            const files = {}
+            for (const entry of catalog.persistent.concat(catalog.recent)) {
+                verify(entry.asset.startsWith("dock/icons/macos27/"), entry.asset)
+                files[entry.asset] = Qt.resolvedUrl("dock-folder.svg")
+            }
+            const terminal = catalog.persistent.find(entry => entry.bundleIdentifier === "com.apple.Terminal")
+            compare(terminal.asset, "dock/icons/macos27/05-终端.png")
+            host.assetProvider = files
+            tile.bundleIdentifier = terminal.bundleIdentifier
+            tile.assetPath = terminal.asset
+            tryCompare(icon, "status", Image.Ready)
+            compare(icon.source, Qt.resolvedUrl("dock-folder.svg"))
+            tile.bundleIdentifier = ""
+            host.assetProvider = original
             for (const full of [false, true]) {
                 tile.assetPath = "dock-wave3/trash-" + (full ? "full" : "empty") + ".png"
                 tryCompare(icon, "status", Image.Ready)
                 compare(icon.source, Qt.resolvedUrl(full ? "dock-trash-full.svg" : "dock-trash.svg"))
+                // Managed Dock passes its own fallback as an explicit icon source.
+                tile.iconSource = tile.builtinArtwork
+                host.assetProvider = ({[tile.assetPath]: Qt.resolvedUrl("dock-folder.svg")})
+                tryCompare(icon, "status", Image.Ready)
+                compare(icon.source, Qt.resolvedUrl("dock-folder.svg"))
+                host.assetProvider = original
+                tile.iconSource = ""
             }
             tile.assetPath = ""
             verify(badge.visible)
