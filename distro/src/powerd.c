@@ -3,6 +3,7 @@
 #endif
 #include "power.h"
 #include "idle-epp.h"
+#include "idle-placement.h"
 #include "desktop-account.h"
 
 #include <errno.h>
@@ -12,6 +13,8 @@
 #include <linux/input.h>
 #include <poll.h>
 #include <pwd.h>
+#include <signal.h>
+#include <sys/file.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -199,6 +202,14 @@ static void collect_input(struct pollfd *polls, struct input_device *inputs,
     }
 }
 
+static volatile sig_atomic_t stopping, wake_requested;
+
+static void placement_signal(int sig)
+{
+    if (sig == SIGUSR1) wake_requested = 1;
+    else stopping = 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && (strcmp(argv[1], "--suspend-session") == 0 ||
@@ -212,25 +223,41 @@ int main(int argc, char **argv)
         return 0;
     }
     int desktop_lock = argc == 2 && strcmp(argv[1], "--lock-desktop") == 0;
-    if (argc != 1 && !desktop_lock) return 2;
+    /* A live upgrade can run placement alone until init starts the new
+       power daemon. Never run a second lid, EPP or sleep controller. */
+    int placement_only = argc == 2 && !strcmp(argv[1], "--placement-only");
+    if (argc != 1 && !desktop_lock && !placement_only) return 2;
+    int lock = open("/run/planux-placement.lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+    int placement = lock >= 0 && !flock(lock, LOCK_EX | LOCK_NB);
+    if (placement_only && !placement) return 1;
+    struct sigaction action = {.sa_handler = placement_signal};
+    sigemptyset(&action.sa_mask);
+    sigaction(SIGINT, &action, NULL);
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGUSR1, &action, NULL);
+    struct idle_group group = {0};
     struct pollfd polls[MAX_INPUTS];
     struct input_device inputs[MAX_INPUTS] = {0};
     for (int i = 0; i < MAX_INPUTS; i++) polls[i].fd = -1;
     const unsigned int delay = power_delay();
-    time_t next_check = 0, retry_at = 0, last_activity = awake_time();
+    time_t next_check = 0, next_load = 0, retry_at = 0, last_activity = awake_time();
     int critical_handled = 0, activity_present = 0;
     struct battery battery = {0};
     struct idle_epp epp = {0};
     int low_load = 0;
 
-    for (;;) {
+    while (!stopping) {
         time_t now = awake_time();
+        if (wake_requested) { wake_requested = 0; last_activity = now; }
         if (now >= next_check) {
             scan_inputs(polls, inputs);
-            battery = power_battery();
-            low_load = idle_load_low();
+            if (!placement_only) battery = power_battery();
             if (!battery.critical) critical_handled = 0;
             next_check = now + CHECK_SECONDS;
+        }
+        if (now >= next_load) {
+            low_load = idle_load_low();
+            next_load = now + CHECK_SECONDS;
         }
 
         int lid = -1, any_activity = 0, any_lid = 0;
@@ -248,6 +275,20 @@ int main(int argc, char **argv)
         if (any_activity && any_lid && !activity_present) last_activity = now;
         activity_present = any_activity && any_lid;
 
+        int eligible = placement && any_activity && low_load && lid < 0 &&
+                       now - last_activity >= 15 &&
+                       idle_matches("/sys/firmware/acpi/platform_profile", "balanced");
+        idle_placement(&group, eligible);
+        if (group.active && next_load > now + 2) next_load = now + 2;
+        time_t wake = next_check < next_load ? next_check : next_load;
+        if (any_activity && low_load && now < last_activity + 15 && wake > last_activity + 15)
+            wake = last_activity + 15;
+        if (placement_only) {
+            int ready = poll(polls, MAX_INPUTS, (int)(wake - now) * 1000);
+            if (ready > 0) collect_input(polls, inputs, &last_activity);
+            if (ready < 0 && errno != EINTR) break;
+            continue;
+        }
         int quiet = any_activity && low_load && now - last_activity >= (battery.discharging ? 20 : 60);
         idle_update(&epp, quiet && idle_matches("/sys/firmware/acpi/platform_profile", "balanced")
                     && idle_matches("/sys/devices/system/cpu/intel_pstate/status", "active"),
@@ -255,6 +296,7 @@ int main(int argc, char **argv)
         int critical = battery.critical && !critical_handled && now >= retry_at;
         int inactive = activity_present && now - last_activity >= delay && now >= retry_at;
         if ((critical || inactive) && power_can_hibernate()) {
+            idle_restore(&group);
             idle_update(&epp, 0, IDLE_POLICIES);
             fprintf(stderr, "Planux: hibernating (%s)\n",
                     critical ? "critical battery" : "inactivity");
@@ -269,6 +311,7 @@ int main(int argc, char **argv)
             continue;
         }
         if (lid >= 0) {
+            idle_restore(&group);
             idle_update(&epp, 0, IDLE_POLICIES);
             fprintf(stderr, "Planux: lid closed, suspending\n");
             int result = sleep_with_lock(desktop_lock, SUSPEND_LID, &polls[lid].fd);
@@ -284,7 +327,7 @@ int main(int argc, char **argv)
             continue;
         }
 
-        int timeout = (int)(next_check > now ? next_check - now : 0) * 1000;
+        int timeout = (int)(wake > now ? wake - now : 0) * 1000;
         if (activity_present && power_can_hibernate()) {
             time_t idle_in = last_activity + delay - now;
             if (idle_in >= 0 && idle_in * 1000 < timeout)
@@ -297,4 +340,7 @@ int main(int argc, char **argv)
             sleep(1);
         }
     }
+    idle_restore(&group);
+    idle_update(&epp, 0, IDLE_POLICIES);
+    return 0;
 }

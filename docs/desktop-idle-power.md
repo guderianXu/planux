@@ -6,13 +6,23 @@
 
 UEFI 内核保留 SMT、集群调度和 Intel 核心优先级，启用 HFI 硬件反馈和 RAPL 功耗接口。HFI 提供能力信息，不能据此断定任务已经迁移到能效核。
 
+## 桌面静置与交互恢复
+
+合成器通过握手字段 `usageUpdates` 协商独立的使用状态事件。仅空闲时长等元数据变化时，不发出窗口变化信号，也不触发输出几何更新。旧客户端仍接收完整快照。新客户端检查会话 epoch，并在心跳超时时清空空闲状态。原生会话静置 15 秒后，监视器图表跟随历史数据推进，恢复操作后重新启动视口时钟。
+
+电源服务独立判断 CPU 放置。平衡模式下有可用输入设备、连续静置至少 15 秒且负载低于一颗逻辑 CPU 时，服务从 Linux PMU 获取两类核心的掩码。只临时调整原本允许使用所有核心、采用普通调度的指定线程，包括 Shell 和合成器主线程、合成器 Vulkan 渲染线程、桌面门户、权限存储及 D-Bus 守护进程的主线程。现有自定义亲和性保持不变。不会遍历修改用户应用线程。
+
+键鼠或触控活动唤醒输入轮询，恢复已保存的 CPU 亲和性。静置期间每两秒重新检查负载，负载上升或退出平衡模式也会恢复。服务只恢复仍沿用本次设置的线程。Linux 新建的线程或子进程可能继承创建者当时的亲和性，验收时也要检查从后台激活的应用。
+
+已运行旧版电源服务时，可以使用新版 `planux-powerd --placement-only` 临时启用 CPU 放置。它不处理休眠、合盖或 EPP，使用独占锁防止重复调度。向该临时进程发送 SIGUSR1 可模拟一次恢复请求，SIGTERM 会恢复亲和性并退出。系统下次启动由常规电源服务接管，无需另设自启动。
+
 ## 电源策略
 
 在固件处于 balanced、Intel P-state 为 active 且存在输入设备时，planux-powerd 每 10 秒检查一次负载。最近一个周期消耗不足一颗逻辑 CPU，且接电静置至少 60 秒或电池放电静置至少 20 秒，才将 balance_performance 改为 balance_power。出现输入、负载超过阈值或退出平衡模式时，仅恢复仍由该服务管理的值。不会修改睿频开关、最高频率或功耗限制。
 
 ## 复测
 
-- 运行 `bash distro/tests/idle-epp.sh` 验证恢复及外部设置保护。运行 `PLANUX_TEST_API=software bash distro/tests/desktop-idle.sh` 验证图表滚动、停止渲染和画布重绘次数。
+- 运行 `bash distro/tests/idle-epp.sh` 和 `bash distro/tests/idle-placement.sh` 验证恢复、输入读取及外部设置保护。运行 `PLANUX_TEST_API=software bash distro/tests/desktop-idle.sh` 验证图表滚动、停止渲染和画布重绘次数。
 - 在相同供电、屏幕亮度、窗口、刷新率和后台任务下交替测试。分别记录活动监视器关闭和打开时的结果。用两次 /proc/stat 的差值计算各核心忙碌时间，以 cpu_core 和 cpu_atom 的 cpus 文件分组。整机 CPU 百分比需按逻辑 CPU 总数归一化。
 - 使用 power PMU 的 energy-pkg 事件，计数差乘该事件的 scale 后除以单调时间差，得到 CPU 封装平均瓦数。新内核也可读取顶层 intel-rapl 包的 energy_uj，按 max_energy_range_uj 处理回绕。不要重复累加子域。封装功耗不包含屏幕或独立显卡。
 - 启动新内核后核对 uname -r、无线连接、显卡驱动和桌面登录。检查采样线程的 Cpus_allowed_list、空闲时的 energy_performance_preference 及键鼠输入后的恢复。记录完整桌面负载和封装功耗，单独报告离屏图表与临时切换 EPP 的结果。

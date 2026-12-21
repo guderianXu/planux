@@ -1,0 +1,242 @@
+--- a/linux-desktop/qml/PlaosDesktop/ActivityMonitorChart.qml
++++ b/linux-desktop/qml/PlaosDesktop/ActivityMonitorChart.qml
+@@ -35,4 +35,7 @@
+     readonly property int overdrawMs: 2000
+
++    readonly property bool idleDisplay: typeof windowModel !== "undefined" && !!windowModel
++        && !!windowModel.usageContext && windowModel.usageContext.nativeActive === true
++        && Number(windowModel.usageContext.idleForMs) >= 15000
+     function advanceViewport() {
+         if (clock) viewportEndMs = clock.cpuLoadClockMs() - displayLagMs
+@@ -43,5 +46,5 @@
+         interval: Math.max(40, Math.min(250, Math.floor(chart.rollingWindowMs / Math.max(1, plotViewport.width))))
+         repeat: true
+-        running: chart.rolling && chart.renderingEnabled && chart.visible && chart.hasValues && chart.clock !== null
++        running: chart.rolling && !chart.idleDisplay && chart.renderingEnabled && chart.visible && chart.hasValues && chart.clock !== null
+         onTriggered: chart.advanceViewport()
+     }
+@@ -251,5 +254,9 @@
+     onRenderingEnabledChanged: if (renderingEnabled) plot.requestPaint()
+     onRollingWindowMsChanged: if (renderingEnabled) plot.requestPaint()
+-    onHistoryChanged: if (renderingEnabled) plot.requestPaint()
++    onHistoryChanged: {
++        if (!renderingEnabled) return
++        if (idleDisplay && rolling && visible) advanceViewport()
++        plot.requestPaint()
++    }
+     onSeriesChanged: if (renderingEnabled) plot.requestPaint()
+     onFixedMaximumChanged: if (renderingEnabled) plot.requestPaint()
+--- a/linux-desktop/qml/PlaosDesktop/ActivityMonitorCpuHistoryWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/ActivityMonitorCpuHistoryWindow.qml
+@@ -18,4 +18,11 @@
+     readonly property bool hasCpuClock: panel.model !== null && typeof panel.model.cpuLoadClockMs === "function"
+     property real viewportEndMs: 0
++    readonly property bool idleDisplay: typeof windowModel !== "undefined" && !!windowModel
++        && !!windowModel.usageContext && windowModel.usageContext.nativeActive === true
++        && Number(windowModel.usageContext.idleForMs) >= 15000
++    onCoreHistoriesChanged: {
++        if (idleDisplay && presentationVisible && hasCpuClock && !paused)
++            viewportEndMs = model.cpuLoadClockMs() - 650
++    }
+     Timer {
+         // Every card shares one time axis and one scene update. The charts
+@@ -25,5 +32,5 @@
+         repeat: true
+         triggeredOnStart: true
+-        running: panel.presentationVisible && panel.hasCpuClock && !panel.paused && panel.cores.length > 0
++        running: !panel.idleDisplay && panel.presentationVisible && panel.hasCpuClock && !panel.paused && panel.cores.length > 0
+         onTriggered: panel.viewportEndMs = panel.model.cpuLoadClockMs() - 650
+     }
+--- a/linux-desktop/compositor/compositor_registry.h
++++ b/linux-desktop/compositor/compositor_registry.h
+@@ -220,4 +220,5 @@
+
+     QVariantMap snapshot() const;
++    QVariantMap usageContext() const;
+     void setUsageContext(qint64 idleForMs, const QString &appId,
+                          const QString &displayName, bool nativeActive,
+@@ -292,4 +293,5 @@
+      * a complete snapshot. Nonempty entries identify translated live windows
+      * at the current revision. Synchronous notification, no I/O or result. */
++    void usageUpdated();
+     void snapshotPublished(const QVariantList &changes);
+     void windowsChanged();
+--- a/linux-desktop/compositor/compositor_registry.cpp
++++ b/linux-desktop/compositor/compositor_registry.cpp
+@@ -2284,9 +2284,18 @@
+     m_usageNativeActive = nativeActive;
+     m_usageLastInputMonotonicMs = lastInputMonotonicMs;
+-    if (changed) {
+-        QPointer<CompositorRegistry> self(this);
+-        emit snapshotPublished({});
+-        if (self) emit windowsChanged();
+-    }
++    // Idle time is metadata. It must not reschedule surfaces or change window state.
++    if (changed) emit usageUpdated();
++}
++
++QVariantMap CompositorRegistry::usageContext() const
++{
++    return QVariantMap{
++            {QStringLiteral("idleForMs"), m_usageIdleForMs},
++            {QStringLiteral("foregroundAppId"), m_usageAppId},
++            {QStringLiteral("foregroundDisplayName"), m_usageDisplayName},
++            {QStringLiteral("nativeActive"), m_usageNativeActive},
++            {QStringLiteral("lastInputMonotonicMs"), m_usageLastInputMonotonicMs},
++            {QStringLiteral("metadataOnly"), true}
++        };
+ }
+
+@@ -2309,12 +2318,5 @@
+         {QStringLiteral("settledMotions"), m_settledMotionCount},
+         {QStringLiteral("workAreaGeometry"), QVariantMap{{QStringLiteral("x"), m_workAreaGeometry.x()}, {QStringLiteral("y"), m_workAreaGeometry.y()}, {QStringLiteral("width"), m_workAreaGeometry.width()}, {QStringLiteral("height"), m_workAreaGeometry.height()} }},
+-        {QStringLiteral("usageContext"), QVariantMap{
+-            {QStringLiteral("idleForMs"), m_usageIdleForMs},
+-            {QStringLiteral("foregroundAppId"), m_usageAppId},
+-            {QStringLiteral("foregroundDisplayName"), m_usageDisplayName},
+-            {QStringLiteral("nativeActive"), m_usageNativeActive},
+-            {QStringLiteral("lastInputMonotonicMs"), m_usageLastInputMonotonicMs},
+-            {QStringLiteral("metadataOnly"), true}
+-        }}
++        {QStringLiteral("usageContext"), usageContext()}
+     };
+ }
+--- a/linux-desktop/compositor/compositor_control.h
++++ b/linux-desktop/compositor/compositor_control.h
+@@ -91,4 +91,5 @@
+         bool captureOnly = false;
+         bool translationUpdates = false;
++        bool usageUpdates = false;
+         qint64 peerPid = -1;
+     };
+@@ -100,5 +101,5 @@
+     void sendInputSource();
+     QString m_inputSource;
+-    void broadcastSnapshot(const QVariantList &changes);
++    void broadcastSnapshot(const QVariantList &changes, bool usageOnly = false);
+     void handleLine(QLocalSocket *socket, const QByteArray &line);
+     bool isOwnedShell(ClientState *state) const;
+--- a/linux-desktop/compositor/compositor_control.cpp
++++ b/linux-desktop/compositor/compositor_control.cpp
+@@ -59,5 +59,7 @@
+         });
+         connect(m_registry, &CompositorRegistry::snapshotPublished,
+-                this, &CompositorControl::broadcastSnapshot);
++                this, [this](const QVariantList &changes) { broadcastSnapshot(changes); });
++        connect(m_registry, &CompositorRegistry::usageUpdated,
++                this, [this] { broadcastSnapshot({}, true); });
+         connect(m_registry, &CompositorRegistry::windowsChanged, this, [this] {
+             if (!m_capturePending || !m_ownedShellExpected) return;
+@@ -357,5 +359,5 @@
+ }
+
+-void CompositorControl::broadcastSnapshot(const QVariantList &changes)
++void CompositorControl::broadcastSnapshot(const QVariantList &changes, bool usageOnly)
+ {
+     if (!m_stateJsonPath.isEmpty() && !m_stateWriteTimer.isActive())
+@@ -363,5 +365,9 @@
+     QByteArray complete;
+     QByteArray delta;
+-    if (!changes.isEmpty()) {
++    if (usageOnly) {
++        const QJsonObject event{{"event", "usageContext"}, {"epoch", m_epoch},
++            {"usageContext", QJsonObject::fromVariantMap(m_registry->usageContext())}};
++        delta = QJsonDocument(event).toJson(QJsonDocument::Compact) + '\n';
++    } else if (!changes.isEmpty()) {
+         const QJsonObject event{{"event", "windowTranslations"}, {"epoch", m_epoch},
+             {"stateRevision", qint64(m_registry->stateRevision())},
+@@ -371,5 +377,5 @@
+     for (auto it = m_clients.begin(); it != m_clients.end(); ++it) {
+         if (!it->authenticated || it->captureOnly) continue;
+-        if (it->translationUpdates && !delta.isEmpty() && delta.size() <= MaxLine) {
++        if ((usageOnly ? it->usageUpdates : it->translationUpdates) && !delta.isEmpty() && delta.size() <= MaxLine) {
+             it.key()->write(delta);
+         } else {
+@@ -515,4 +521,5 @@
+         state.authenticated = true;
+         state.translationUpdates = object.value("translationUpdates").toBool();
++        state.usageUpdates = object.value("usageUpdates").toBool();
+         state.observer = object.value(QStringLiteral("observer")).toBool(false);
+         state.captureOnly = state.observer && object.value(QStringLiteral("captureOnly")).toBool(false);
+--- a/linux-desktop/src/applications/qt_compositor_backend.h
++++ b/linux-desktop/src/applications/qt_compositor_backend.h
+@@ -199,4 +199,5 @@
+                      const QString &dockOutputId = {});
+     void handleObject(const QJsonObject &object);
++    void updateUsage(const QJsonObject &object);
+     void updateSnapshot(const QJsonObject &object);
+     void updateTranslations(const QJsonObject &object);
+--- a/linux-desktop/src/applications/qt_compositor_backend.cpp
++++ b/linux-desktop/src/applications/qt_compositor_backend.cpp
+@@ -149,5 +149,6 @@
+                             {QStringLiteral("epoch"), m_epoch},
+                             {QStringLiteral("token"), m_token},
+-                            {QStringLiteral("translationUpdates"), true}};
++                            {QStringLiteral("translationUpdates"), true},
++                            {QStringLiteral("usageUpdates"), true}};
+     const QByteArray line = QJsonDocument(hello).toJson(QJsonDocument::Compact) + '\n';
+     if (line.size() > kMaxFrameBytes || m_socket->write(line) != line.size()) {
+@@ -376,4 +377,9 @@
+         return;
+     }
++    if (object.value("event").toString() == QStringLiteral("usageContext")) {
++        if (m_authenticated && object.value("epoch").toString() == m_epoch
++            && object.value("usageContext").isObject()) updateUsage(object);
++        return;
++    }
+     if (object.value("event").toString() == QStringLiteral("windowTranslations")) {
+         updateTranslations(object);
+@@ -538,4 +544,19 @@
+ }
+
++void QtCompositorBackend::updateUsage(const QJsonObject &object)
++{
++    const QJsonObject usage = object.value(QStringLiteral("usageContext")).toObject();
++    QVariantMap nextUsage{
++        {QStringLiteral("idleForMs"), usage.value(QStringLiteral("idleForMs")).toVariant()},
++        {QStringLiteral("foregroundAppId"), usage.value(QStringLiteral("foregroundAppId")).toString()},
++        {QStringLiteral("foregroundDisplayName"), usage.value(QStringLiteral("foregroundDisplayName")).toString()},
++        {QStringLiteral("nativeActive"), usage.value(QStringLiteral("nativeActive")).toBool()},
++        {QStringLiteral("lastInputMonotonicMs"), usage.value(QStringLiteral("lastInputMonotonicMs")).toVariant()},
++        {QStringLiteral("metadataOnly"), usage.value(QStringLiteral("metadataOnly")).toBool(true)}
++    };
++    if (nextUsage != m_usageContext) { m_usageContext = nextUsage; emit usageContextChanged(); }
++    m_usageTimeoutTimer.start();
++}
++
+ void QtCompositorBackend::updateSnapshot(const QJsonObject &object)
+ {
+@@ -553,15 +574,5 @@
+         m_lastActiveWindowId = activeWindowId;
+     }
+-    const QJsonObject usage = object.value(QStringLiteral("usageContext")).toObject();
+-    QVariantMap nextUsage{
+-        {QStringLiteral("idleForMs"), usage.value(QStringLiteral("idleForMs")).toVariant()},
+-        {QStringLiteral("foregroundAppId"), usage.value(QStringLiteral("foregroundAppId")).toString()},
+-        {QStringLiteral("foregroundDisplayName"), usage.value(QStringLiteral("foregroundDisplayName")).toString()},
+-        {QStringLiteral("nativeActive"), usage.value(QStringLiteral("nativeActive")).toBool()},
+-        {QStringLiteral("lastInputMonotonicMs"), usage.value(QStringLiteral("lastInputMonotonicMs")).toVariant()},
+-        {QStringLiteral("metadataOnly"), usage.value(QStringLiteral("metadataOnly")).toBool(true)}
+-    };
+-    if (nextUsage != m_usageContext) { m_usageContext = nextUsage; emit usageContextChanged(); }
+-    m_usageTimeoutTimer.start();
++    updateUsage(object);
+     QVariantList spaces;
+     const QJsonArray spaceArray = object.value(QStringLiteral("spaces")).toArray();
+--- a/linux-desktop/tests/platest/probe_projects/test_compositor_response_stream/probe.cpp
++++ b/linux-desktop/tests/platest/probe_projects/test_compositor_response_stream/probe.cpp
+@@ -33,4 +33,14 @@
+   send({{"event","windowsChanged"},{"windows",QJsonArray{first,second}},{"stateRevision",7}});
+   QTRY_COMPARE(backend.records().size(),2);
++  QVERIFY(hello["usageUpdates"].toBool());
++  const auto records = backend.records();
++  QSignalSpy changes(&backend,&QtCompositorBackend::snapshotChanged);
++  QSignalSpy usage(&backend,&QtCompositorBackend::usageContextChanged);
++  send({{"event","usageContext"},{"epoch","wrong"},{"usageContext",QJsonObject{{"idleForMs",21000}}}});
++  send({{"event","usageContext"},{"epoch","test-epoch"},{"usageContext",QJsonObject{{"idleForMs",22000},{"nativeActive",true}}}});
++  QTRY_COMPARE(backend.usageContext()["idleForMs"].toInt(),22000);
++  QCOMPARE(usage.count(),1);
++  QCOMPARE(changes.count(),0);
++  QCOMPARE(backend.records(),records);
+   const auto stationary = backend.records().at(1);
+   QJsonObject move = first;
