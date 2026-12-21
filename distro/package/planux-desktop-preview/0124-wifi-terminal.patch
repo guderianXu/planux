@@ -1,0 +1,111 @@
+--- a/linux-desktop/src/linux_adapters/wifi_service.cpp
++++ b/linux-desktop/src/linux_adapters/wifi_service.cpp
+@@ -4,6 +4,7 @@
+ #include "wifi_profiles.h"
+ 
+ #include <QRegularExpression>
++#include <QSet>
+ 
+ namespace {
+ 
+@@ -61,8 +62,13 @@
+ 
+ QVariantList parsePlanuxScan(const QByteArray &scan, const QString &device, const QString &connected) {
+     QString escapedRows;
++    QSet<QByteArray> saved;
+     for (const auto &line : scan.split('\n')) {
+         const auto columns = line.split('\t');
++        if (columns.size() == 2 && columns[0] == "#saved") {
++            saved.insert(columns[1]);
++            continue;
++        }
+         if (columns.size() != 5) continue;
+         const QString ssid = decodeSsid(columns[4]);
+         if (ssid.isEmpty()) continue;
+@@ -88,7 +94,15 @@
+             .arg(ssid == connected ? QStringLiteral("*") : QString(), escaped, security,
+                  QString::number(signalOk ? 2 * (qBound(-100, signalDbm, -50) + 100) : 0), device);
+     }
+-    return WifiParsing::parseTerseWifiRows(escapedRows);
++    QVariantList rows = WifiParsing::parseTerseWifiRows(escapedRows);
++    for (auto &value : rows) {
++        auto row = value.toMap();
++        const auto security = row.value(QStringLiteral("security")).toString().toLower().toLatin1();
++        const auto key = security + '-' + row.value(QStringLiteral("ssid")).toString().toUtf8().toHex();
++        row.insert(QStringLiteral("planuxSaved"), saved.contains(key));
++        value = row;
++    }
++    return rows;
+ }
+ 
+ QString commandError(const QByteArray &stderrBytes, const QString &fallback) {
+--- a/linux-desktop/qml/PlaosDesktop/WifiSettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/WifiSettingsPane.qml
+@@ -50,7 +50,8 @@
+         }
+         for (const row of wifiPane.networkRows) {
+             if (row.connected === true && !current) current = row
+-            if (!saved.some(entry => entry.ssid === row.ssid) && row.connected !== true) others.push(row)
++            if (row.planuxSaved && !row.connected) known.push(row)
++            else if (!saved.some(entry => entry.ssid === row.ssid) && row.connected !== true) others.push(row)
+         }
+         if (!current && wifiService && wifiService.connectedSsid !== "")
+             current = {ssid: wifiService.connectedSsid, connected: true, signal: 0, security: "", secure: false}
+@@ -94,6 +95,10 @@
+         if (!wifiService || wifiService.busy || !wifiService.wifiEnabled || !row || row.hidden === true) return
+         if (row.connected === true) { openDetails(row); return }
+         if (row.uuid && profiles) { profiles.connectSaved(row.uuid); return }
++        if (row.planuxSaved && wifiService.state !== "error") {
++            wifiService.connectToNetwork(row.ssid, "")
++            return
++        }
+         selectedSsid = row.ssid
+         if (row.secure === true) {
+             ssidInput.clear()
+--- a/linux-desktop/qml/PlaosDesktop/WifiStatusPopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/WifiStatusPopup.qml
+@@ -27,7 +27,7 @@
+     }
+     function selectNetwork(network) {
+         if (!wifiService || wifiService.busy || network.hidden === true || network.connected === true) return
+-        if (network.secure === true) {
++        if (network.secure === true && (!network.planuxSaved || wifiService.state === "error")) {
+             if (wifiService.planuxBackend) {
+                 popup.selectedNetwork = String(network.ssid || "")
+                 passwordField.clear()
+--- a/linux-desktop/src/terminal/terminal_surface.h
++++ b/linux-desktop/src/terminal/terminal_surface.h
+@@ -71,6 +71,7 @@
+     void styleChanged();void inputRouterChanged();void metricsChanged();void stateChanged();void metadataChanged();void scrollChanged();void selectionChanged();void contextRequested(qreal x,qreal y);void bell();
+     void smoothWheelScrollingChanged();
+ protected:
++    bool event(QEvent *event) override;
+     /**
+      * Synchronize Qt Quick's paint node while identifying its cleared target.
+      * @param oldNode The existing scene graph node, or nullptr on first paint.
+--- a/linux-desktop/src/terminal/terminal_surface.cpp
++++ b/linux-desktop/src/terminal/terminal_surface.cpp
+@@ -365,6 +365,23 @@
+     if(!m_preedit.isEmpty()&&m_scrollOffset==0){auto cursor=m_session->cursor();painter->setFont(m_font);painter->setPen(m_text);QPointF point(4+cursor.col*m_cellWidth,4+cursor.row*m_cellHeight+m_ascent);painter->drawText(point,m_preedit);painter->drawLine(point+QPointF(0,2),point+QPointF(QFontMetricsF(m_font).horizontalAdvance(m_preedit),2));}
+ }
+ VTermModifier TerminalSurface::modifiers(Qt::KeyboardModifiers mods){int result=VTERM_MOD_NONE;if(mods&Qt::ShiftModifier)result|=VTERM_MOD_SHIFT;if(mods&Qt::AltModifier)result|=VTERM_MOD_ALT;if(mods&Qt::ControlModifier)result|=VTERM_MOD_CTRL;return VTermModifier(result);}
++bool TerminalSurface::event(QEvent *event)
++{
++    // Keep the focused PTY in charge of line editing and terminal interrupts.
++    // In particular, do not let a window or menu shortcut consume Ctrl+C.
++    if (event->type() == QEvent::ShortcutOverride && hasActiveFocus()) {
++        auto *key = static_cast<QKeyEvent *>(event);
++        const auto mods = key->modifiers();
++        if ((mods == Qt::ControlModifier && key->key() == Qt::Key_C) ||
++            (mods == Qt::NoModifier && (key->key() == Qt::Key_Up ||
++             key->key() == Qt::Key_Down || key->key() == Qt::Key_Tab))) {
++            event->accept();
++            return true;
++        }
++    }
++    return QQuickPaintedItem::event(event);
++}
++
+ void TerminalSurface::keyPressEvent(QKeyEvent* event){auto mods=event->modifiers();if((mods&Qt::ControlModifier)&&(mods&Qt::ShiftModifier)&&event->key()==Qt::Key_C){copySelection();event->accept();return;}if(((mods&Qt::ControlModifier)&&(mods&Qt::ShiftModifier)&&event->key()==Qt::Key_V)||(event->key()==Qt::Key_Insert&&(mods&Qt::ShiftModifier))){pasteClipboard();event->accept();return;}if((mods&Qt::ShiftModifier)&&(event->key()==Qt::Key_PageUp||event->key()==Qt::Key_PageDown)){scrollBy(event->key()==Qt::Key_PageUp?rows()-1:1-rows());event->accept();return;}
+     VTermKey key=VTERM_KEY_NONE;switch(event->key()){case Qt::Key_Return:case Qt::Key_Enter:key=VTERM_KEY_ENTER;break;case Qt::Key_Tab:case Qt::Key_Backtab:key=VTERM_KEY_TAB;break;case Qt::Key_Backspace:key=VTERM_KEY_BACKSPACE;break;case Qt::Key_Escape:key=VTERM_KEY_ESCAPE;break;case Qt::Key_Left:key=VTERM_KEY_LEFT;break;case Qt::Key_Right:key=VTERM_KEY_RIGHT;break;case Qt::Key_Up:key=VTERM_KEY_UP;break;case Qt::Key_Down:key=VTERM_KEY_DOWN;break;case Qt::Key_Home:key=VTERM_KEY_HOME;break;case Qt::Key_End:key=VTERM_KEY_END;break;case Qt::Key_Insert:key=VTERM_KEY_INS;break;case Qt::Key_Delete:key=VTERM_KEY_DEL;break;case Qt::Key_PageUp:key=VTERM_KEY_PAGEUP;break;case Qt::Key_PageDown:key=VTERM_KEY_PAGEDOWN;break;default:if(event->key()>=Qt::Key_F1&&event->key()<=Qt::Key_F35)key=VTermKey(VTERM_KEY_FUNCTION(event->key()-Qt::Key_F1+1));break;}
+     setScrollOffset(0);if(key!=VTERM_KEY_NONE)m_session->keyboardKey(key,modifiers(mods));else if((mods&Qt::ControlModifier)&&event->key()>=Qt::Key_A&&event->key()<=Qt::Key_Z)m_session->keyboardCharacter(uint32_t('a'+event->key()-Qt::Key_A),modifiers(mods));else if(!event->text().isEmpty())for(auto c:event->text().toUcs4())m_session->keyboardCharacter(c,modifiers(mods));else{event->ignore();return;}m_cursorPhase=true;event->accept();}

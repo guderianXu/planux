@@ -3,15 +3,15 @@ Refine the Planux Dock and use translucent, content-sized Dock menus.
 --- a/linux-desktop/CMakeLists.txt
 +++ b/linux-desktop/CMakeLists.txt
 @@ -312,6 +312,7 @@
-         qml/MacosDesktop/BuiltinAppMenu.qml
-         qml/MacosDesktop/AppleMenuItem.qml
-         qml/MacosDesktop/Dock.qml
-+        qml/MacosDesktop/DockMenuSymbol.qml
-         qml/MacosDesktop/DockDropPolicy.js
-         qml/MacosDesktop/DockApplicationActions.js
-         qml/MacosDesktop/DockLabelWarmup.qml
---- a/linux-desktop/qml/MacosDesktop/Dock.qml
-+++ b/linux-desktop/qml/MacosDesktop/Dock.qml
+         qml/PlaosDesktop/BuiltinAppMenu.qml
+         qml/PlaosDesktop/AppleMenuItem.qml
+         qml/PlaosDesktop/Dock.qml
++        qml/PlaosDesktop/DockMenuSymbol.qml
+         qml/PlaosDesktop/DockDropPolicy.js
+         qml/PlaosDesktop/DockApplicationActions.js
+         qml/PlaosDesktop/DockLabelWarmup.qml
+--- a/linux-desktop/qml/PlaosDesktop/Dock.qml
++++ b/linux-desktop/qml/PlaosDesktop/Dock.qml
 @@ -169,7 +169,7 @@
      readonly property real crossInsets: innerInset + outerInset
      // Optical calibration is based on UI64/artwork52, not effective slot68.
@@ -126,7 +126,7 @@ Refine the Planux Dock and use translucent, content-sized Dock menus.
              }
              showDockMenu(entries, anchor, tile)
 @@ -1566,7 +1568,7 @@
-         if (bundle === "org.macoslinux.TextEdit") {
+         if (bundle === "org.plaos.TextEdit") {
              const rows = textEditorWindows.map(function(window) {
                  return {id: "text-editor-window", path: window.path,
 -                    label: window.title + (window.minimized ? "（已最小化）" : ""), checked: window.current}
@@ -174,8 +174,8 @@ Refine the Planux Dock and use translucent, content-sized Dock menus.
          transform: Translate {
              x: dock.hideTranslationX
              y: dock.hideTranslationY
---- a/linux-desktop/qml/MacosDesktop/DockTile.qml
-+++ b/linux-desktop/qml/MacosDesktop/DockTile.qml
+--- a/linux-desktop/qml/PlaosDesktop/DockTile.qml
++++ b/linux-desktop/qml/PlaosDesktop/DockTile.qml
 @@ -97,7 +97,7 @@
          anchors.centerIn: parent
          width: tile.verticalDock ? tile.dockOwner.separatorSpan : tile.width
@@ -233,8 +233,8 @@ Refine the Planux Dock and use translucent, content-sized Dock menus.
              readonly property bool hasOpticalBounds: Number(tile.opticalMetrics.width || 0) > 0
              width: hasOpticalBounds ? Number(tile.opticalMetrics.sourceWidth) * tile.artworkScale : tile.artworkSpan
              height: hasOpticalBounds ? Number(tile.opticalMetrics.sourceHeight) * tile.artworkScale : tile.artworkSpan
---- a/linux-desktop/qml/MacosDesktop/GlassSurface.qml
-+++ b/linux-desktop/qml/MacosDesktop/GlassSurface.qml
+--- a/linux-desktop/qml/PlaosDesktop/GlassSurface.qml
++++ b/linux-desktop/qml/PlaosDesktop/GlassSurface.qml
 @@ -4,6 +4,10 @@
  Item {
      id: surface
@@ -349,8 +349,8 @@ Refine the Planux Dock and use translucent, content-sized Dock menus.
          height: 1
          radius: 1
          color: "#9cffffff"
---- a/linux-desktop/qml/MacosDesktop/DesktopContextMenu.qml
-+++ b/linux-desktop/qml/MacosDesktop/DesktopContextMenu.qml
+--- a/linux-desktop/qml/PlaosDesktop/DesktopContextMenu.qml
++++ b/linux-desktop/qml/PlaosDesktop/DesktopContextMenu.qml
 @@ -18,8 +18,21 @@
      property bool opened: false
      signal actionTriggered(string action, var record)

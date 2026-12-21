@@ -52,7 +52,7 @@ private:
 
     void send(const QString &path, bool folder, const QString &firstError = {}) {
         // Plaos owns this name even when another program owns FileManager1.
-        auto request = QDBusMessage::createMethodCall("org.macoslinux.Finder",
+        auto request = QDBusMessage::createMethodCall("org.plaos.Finder",
             "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1",
             folder ? "ShowFolders" : "ShowItems");
         request.setAutoStartService(false);

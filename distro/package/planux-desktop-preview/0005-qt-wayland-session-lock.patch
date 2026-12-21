@@ -30,7 +30,7 @@ Reuse the lock screen on authentication-backed Wayland session lock surfaces.
 +        qputenv("QT_WAYLAND_SHELL_INTEGRATION", "planux-session-lock");
 +
      QGuiApplication app(argc, argv);
-     QGuiApplication::setApplicationName(QStringLiteral("macos-desktop-lock-preview"));
+     QGuiApplication::setApplicationName(QStringLiteral("plaos-desktop-lock-preview"));
      QQuickStyle::setStyle(QStringLiteral("Basic"));
 @@ -25,7 +35,9 @@
          QObject::tr("Use a readable local wallpaper image"), QStringLiteral("file"));
@@ -188,7 +188,7 @@ Reuse the lock screen on authentication-backed Wayland session lock surfaces.
 +++ b/linux-desktop/lock-preview/CMakeLists.txt
 @@ -4,6 +4,8 @@
      PREFIX "/lock-preview" FILES LockPreview.qml)
- install(TARGETS macos-desktop-lock-preview RUNTIME DESTINATION bin)
+ install(TARGETS plaos-desktop-lock-preview RUNTIME DESTINATION bin)
  
 +
 +include(session-lock.cmake)

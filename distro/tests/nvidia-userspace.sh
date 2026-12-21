@@ -17,6 +17,7 @@ test ! -e component/usr/lib/libEGL.so.1
 test ! -e component/usr/lib/libGL.so.1
 test ! -u component/usr/bin/nvidia-modprobe
 test -x component/usr/bin/nvidia-smi
+cmp "$pkg/nvidia-nodes.py" component/usr/libexec/nvidia-nodes.py
 for fw in gsp_{ga,tu}10x ucodes_{ga,tu}10x; do
     cmp "payload/firmware/$fw.bin" "component/lib/firmware/nvidia/$version/$fw.bin"
 done

@@ -14,7 +14,7 @@ drop checks and completion identity across pool lifetimes.
  #include "drm_output.h"
 @@ -77,8 +78,17 @@
  public:
-     explicit VulkanOutputAllocator(MacosLinuxIntegration *integration) : m_integration(integration)
+     explicit VulkanOutputAllocator(PlaosLinuxIntegration *integration) : m_integration(integration)
      {
 -        m_completionTimer.setInterval(1);
 -        QObject::connect(&m_completionTimer, &QTimer::timeout, &m_completionTimer, [this] { pollOwnership(); });

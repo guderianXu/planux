@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import MacosDesktop 1.0
+import PlaosDesktop 1.0
 
 Dialog {
     id: picker

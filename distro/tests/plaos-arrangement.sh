@@ -2,16 +2,18 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 p=$root/distro/package/planux-desktop-preview
-src=$root/3rdparty/plaos/linux-desktop
+src=linux-desktop
 source "$root/distro/tests/plaos-qt-host.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
-mkdir MacosDesktop plaos
+git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
+python3 "$p/prepare-plaos.py" linux-desktop
+mkdir PlaosDesktop plaos
 cp "$p/DisplayArrangement.qml" .
-cp "$src"/qml/MacosDesktop/{ThemeTokens,WifiSheetButton}.qml MacosDesktop/
-printf '%s\n' 'module MacosDesktop' 'singleton ThemeTokens 1.0 ThemeTokens.qml' \
-    'WifiSheetButton 1.0 WifiSheetButton.qml' > MacosDesktop/qmldir
+cp "$src"/qml/PlaosDesktop/{ThemeTokens,WifiSheetButton}.qml PlaosDesktop/
+printf '%s\n' 'module PlaosDesktop' 'singleton ThemeTokens 1.0 ThemeTokens.qml' \
+    'WifiSheetButton 1.0 WifiSheetButton.qml' > PlaosDesktop/qmldir
 plaos_host_moc "$p/display_settings.h" -o moc.cpp
 g++ -std=c++17 -fPIC -I"$p" -I"$src/native-session" "$root/distro/tests/plaos-arrangement.cpp" \
     "$p/display_settings.cpp" moc.cpp $(pkg-config --cflags --libs Qt6Quick libdrm) -o arrangement

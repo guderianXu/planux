@@ -14,7 +14,7 @@ int main(int argc, char **argv)
 {
     QGuiApplication app(argc, argv);
     app.setOrganizationName("PlanuxTest");
-    qmlRegisterType<TextDocument>("MacosDocuments", 1, 0, "TextDocument");
+    qmlRegisterType<TextDocument>("PlaosDocuments", 1, 0, "TextDocument");
     const QString many = QDir::homePath() + "/many", few = QDir::homePath() + "/few";
     CHECK(QDir().mkpath(few + "/Desktop"));
     for (int i = 0; i < 180; ++i)

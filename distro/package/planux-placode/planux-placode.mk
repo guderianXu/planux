@@ -30,6 +30,11 @@ define PLANUX_PLACODE_EXTRACT_CMDS
 	# Export the pinned commit, excluding local build outputs and uncommitted edits.
 	env -u GIT_DIR git -C "$(PLANUX_PLACODE_SOURCE_DIR)" archive --output="$(@D)/placode.tar" $(PLANUX_PLACODE_SOURCE_REF)
 	$(TAR) -xf $(@D)/placode.tar -C $(@D)/source
+	# Restrict the conversion to the Linux desktop integration. Keep Apple's OS checks.
+	$(SED) 's/MacOSLinux/Plaos/g;s/MACOS_LINUX_GLOBAL_MENU/PLAOS_GLOBAL_MENU/g' \
+		$(addprefix $(@D)/source/src/,mainImpl.ts vs/base/common/desktopEnvironmentInfo.ts \
+		vs/platform/window/common/window.ts vs/code/electron-main/main.ts \
+		vs/workbench/electron-browser/desktop.contribution.ts)
 	rm -f $(@D)/placode.tar
 	$(TAR) -xzf $(PLANUX_PLACODE_DL_DIR)/$(PLANUX_PLACODE_SOURCE) -C $(@D)/tools --strip-components=1 package/bin/node
 	$(TAR) -xzf $(PLANUX_PLACODE_DL_DIR)/$(PLANUX_PLACODE_PNPM) -C $(@D)/tools/pnpm --strip-components=1

@@ -9,7 +9,7 @@ PLANUX_CLASH_VERGE_SITE = https://github.com/clash-verge-rev/clash-verge-rev/rel
 PLANUX_CLASH_VERGE_SOURCE = Clash.Verge_$(PLANUX_CLASH_VERGE_VERSION)_amd64.deb
 PLANUX_CLASH_VERGE_LICENSE = GPL-3.0-only
 PLANUX_CLASH_VERGE_LICENSE_FILES = source/LICENSE
-PLANUX_CLASH_VERGE_DEPENDENCIES = host-pkgconf dbus libgtk3 webkitgtk gsettings-desktop-schemas procps-ng
+PLANUX_CLASH_VERGE_DEPENDENCIES = host-pkgconf dbus libgtk3 webkitgtk gsettings-desktop-schemas procps-ng libcap
 PLANUX_CLASH_VERGE_TRIPLE = $(RUSTC_TARGET_NAME)
 PLANUX_CLASH_VERGE_CC_SUFFIX = $(subst -,_,$(PLANUX_CLASH_VERGE_TRIPLE))
 PLANUX_CLASH_VERGE_CARGO_TARGET = CARGO_TARGET_$(call UPPERCASE,$(PLANUX_CLASH_VERGE_CC_SUFFIX))
@@ -44,6 +44,7 @@ define PLANUX_CLASH_VERGE_CONFIGURE_CMDS
 endef
 
 define PLANUX_CLASH_VERGE_BUILD_CMDS
+	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) $(PLANUX_CLASH_VERGE_PKGDIR)/plaverge-tun.c -lcap -o $(@D)/plaverge-tun
 	cd $(@D)/source && \
 		env -u GIT_DIR PATH="$(PLANUX_DESKTOP_TOOLS_PATH):$(BR_PATH)" \
 			bash $(PLANUX_CLASH_VERGE_PKGDIR)/build-frontend.sh
@@ -64,6 +65,7 @@ define PLANUX_CLASH_VERGE_BUILD_CMDS
 endef
 
 define PLANUX_CLASH_VERGE_INSTALL_TARGET_CMDS
+	$(INSTALL) -D -m 0755 $(@D)/plaverge-tun $(TARGET_DIR)/usr/libexec/plaverge-tun
 	$(INSTALL) -D -m 0755 $(PLANUX_CLASH_VERGE_PKGDIR)/planux-clash-verge $(TARGET_DIR)/usr/libexec/planux-clash-verge
 	$(INSTALL) -D -m 0755 $(@D)/source/target/$(PLANUX_CLASH_VERGE_TRIPLE)/release/clash-verge \
 		$(TARGET_DIR)/usr/bin/clash-verge
@@ -97,6 +99,8 @@ endef
 PLANUX_CLASH_VERGE_TARGET_FINALIZE_HOOKS += PLANUX_CLASH_VERGE_INSTALL_SUBSCRIPTION
 define PLANUX_CLASH_VERGE_PERMISSIONS
 	/etc/plaverge/subscription.url f 0640 root planux - - - - -
+	/usr/bin/verge-mihomo f 0750 root planux - - - - -
+	/usr/bin/verge-mihomo-alpha f 0750 root planux - - - - -
 endef
 
 $(eval $(generic-package))

@@ -8,23 +8,26 @@ trap 'rm -rf -- "$tmp"' EXIT
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Buildroot's optional local version probe need not walk every desktop submodule.
 export GIT_CEILING_DIRECTORIES="$(dirname "$src")"
-unset PLANUX_DESKTOP_SWAY
-for variant in archive cli standard iris standalone; do
+python3 -I "$src/tests/nvidia-nodes.py"
+for variant in archive cli standard iris; do
     case $variant in
         archive) cp "$src/archive/0.1/planux_x86_64_defconfig" "$tmp/config" ;;
         cli) cp "$src/configs/planux_c_x86_64_defconfig" "$tmp/config" ;;
         standard) bash "$src/tools/desktop-config.sh" 0 > "$tmp/config" ;;
         iris) bash "$src/tools/desktop-config.sh" 1 > "$tmp/config" ;;
-        standalone) PLANUX_DESKTOP_SWAY=0 bash "$src/tools/desktop-config.sh" 0 > "$tmp/config" ;;
     esac
     make_br=(make -s -C "$br" O="$tmp/$variant" BR2_EXTERNAL="$src")
-    "${make_br[@]}" BR2_DEFCONFIG="$tmp/config" defconfig >/dev/null
+    "${make_br[@]}" BR2_DEFCONFIG="$tmp/config" defconfig >/dev/null 2>"$tmp/config.err" || {
+        cat "$tmp/config.err" >&2
+        exit 1
+    }
+    if grep -q 'error:' "$tmp/config.err"; then cat "$tmp/config.err" >&2; exit 1; fi
     grep -qx BR2_TOOLCHAIN_USES_GLIBC=y "$tmp/$variant/.config"
     if [[ $variant == archive ]]; then echo "archive glibc configuration passed"; continue; fi
     for package in PLANUX_CODEX PLANUX_BTOP LIBCAP QT6BASE_NETWORK BUBBLEWRAP OPENSSL DASH; do
         grep -qx "BR2_PACKAGE_$package=y" "$tmp/$variant/.config" || { echo "$variant missing $package"; exit 1; }
     done
-    vars=$("${make_br[@]}" printvars VARS='RUSTC_TARGET_NAME MESA3D_CONF_OPTS MESA3D_FINAL_DEPENDENCIES GNU_TARGET_NAME PLANUX_CLASH_VERGE_TRIPLE PLANUX_NVIDIA_VERSION WESTON_CONF_OPTS WLROOTS_CONF_OPTS QT6BASE_CONF_OPTS')
+    vars=$("${make_br[@]}" printvars VARS='RUSTC_TARGET_NAME MESA3D_CONF_OPTS MESA3D_FINAL_DEPENDENCIES GNU_TARGET_NAME PLANUX_CLASH_VERGE_TRIPLE PLANUX_NVIDIA_VERSION WESTON_CONF_OPTS QT6BASE_CONF_OPTS')
     [[ $vars == *"GNU_TARGET_NAME=x86_64-buildroot-linux-gnu"* ]]
     deps=$("${make_br[@]}" planux-codex-show-recursive-depends)
     if grep -Eq '(^| )(host-)?(cargo|rust|rustc|rust-bin|ripgrep)( |$)' <<< "$deps"; then
@@ -38,6 +41,7 @@ for variant in archive cli standard iris standalone; do
         continue
     fi
     [[ $vars == *"RUSTC_TARGET_NAME=x86_64-unknown-linux-gnu"* ]] # Other desktop packages use Rust.
+    grep -qx BR2_PACKAGE_BASH=y "$tmp/$variant/.config"
     grep -qx BR2_PACKAGE_PLANUX_CODEX_DESKTOP=y "$tmp/$variant/.config"
     if grep -qx 'BR2_PACKAGE_GDAL=y' "$tmp/$variant/.config"; then
         echo "Unexpected external GIS dependency in $variant" >&2
@@ -49,12 +53,6 @@ for variant in archive cli standard iris standalone; do
     if grep -Eq '^BR2_PACKAGE_(MESA3D_GALLIUM_DRIVER_(NOUVEAU|ZINK)|LIBDRM_NOUVEAU)=y$' "$tmp/$variant/.config"; then
         echo "Unexpected secondary graphics driver in $variant" >&2
         exit 1
-    fi
-    if [[ $variant == standalone ]]; then
-        if grep -Eq '^BR2_PACKAGE_(PLANUX_SWAY|WLROOTS)=y$' "$tmp/$variant/.config"; then exit 1; fi
-    else
-        grep -qx BR2_PACKAGE_PLANUX_SWAY=y "$tmp/$variant/.config"
-        [[ $vars == *"-Drenderers=gles2,vulkan"* ]]
     fi
     for token in -Drenderer-vulkan=true -Drenderer-gl=true \
             -DFEATURE_vulkan=ON host-python-glslang -Dvulkan-manifest-per-architecture=false; do

@@ -33,14 +33,14 @@ Subject: [PATCH] Keep nested WSLg desktop moves and interactive resizes responsi
          m_window->setColor(QColor(QStringLiteral("#10151f")));
          m_window->resize(sceneSize);
      }
--    m_window->setTitle(QStringLiteral("macos-desktop-compositor"));
+-    m_window->setTitle(QStringLiteral("plaos-desktop-compositor"));
 +    m_wslWindow = !vulkanMode && QGuiApplication::platformName() == QStringLiteral("wayland")
 +            && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl");
 +    m_window->setTitle(m_wslWindow ? QStringLiteral("Planux · Plaos")
-+                                   : QStringLiteral("macos-desktop-compositor"));
++                                   : QStringLiteral("plaos-desktop-compositor"));
  
      m_output = new QWaylandQuickOutput(compositor, m_window);
-     m_output->setManufacturer(QStringLiteral("MacOSDesktopResearch"));
+     m_output->setManufacturer(QStringLiteral("Plaos"));
 @@ -95,8 +98,22 @@
      m_output->setSizeFollowsWindow(false);
      m_output->setAvailableGeometry(QRect(QPoint(0, 0), m_window->size()));

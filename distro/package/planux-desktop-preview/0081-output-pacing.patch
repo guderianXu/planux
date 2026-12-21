@@ -29,7 +29,7 @@
 +#include <QSet>
  #include "../rendering/vulkan_output_contract.h"
  #include <QMetaType>
- Q_DECLARE_METATYPE(MacosVulkanPresentationTiming)
+ Q_DECLARE_METATYPE(PlaosVulkanPresentationTiming)
 @@ -40,8 +41,11 @@
      bool hardwareCursorFailed() const { return m_cursorFailed; }
      bool hardwareCursorNeedsShape() const { return m_cursorSupported && !m_cursorActive; }
@@ -68,7 +68,7 @@
      bool resume(LogindBridge *bridge, QString *error);
 @@ -119,6 +138,7 @@
      void cursorCountersChanged();
-     void externalFramePresented(quint64 token, const MacosVulkanPresentationTiming &timing);
+     void externalFramePresented(quint64 token, const PlaosVulkanPresentationTiming &timing);
      void outputFailed(const QString &reason);
 +    void deferredFlipFailed(const QString &reason);
  
@@ -358,12 +358,12 @@
 @@ -588,7 +595,7 @@
  }
  #endif
- QSize MacosLinuxIntegration::vulkanOutputSize() const { return m_screen ? m_screen->geometry().size() : QSize(); }
--double MacosLinuxIntegration::vulkanRefreshRate() const { return m_output ? m_output->refreshRate() : 0.0; }
-+double MacosLinuxIntegration::vulkanRefreshRate() const { return m_output ? m_output->pacingRate() : 0.0; }
- QString MacosLinuxIntegration::vulkanRenderNode() const { return vulkanRenderNodePath(); }
- QString MacosLinuxIntegration::vulkanConnector() const { return m_output ? m_output->connectorName() : QString(); }
- uint MacosLinuxIntegration::vulkanRenderMajor() const { const QString path = vulkanRenderNodePath(); struct stat st{}; return !path.isEmpty() && ::stat(path.toLocal8Bit().constData(), &st) == 0 ? major(st.st_rdev) : 0; }
+ QSize PlaosLinuxIntegration::vulkanOutputSize() const { return m_screen ? m_screen->geometry().size() : QSize(); }
+-double PlaosLinuxIntegration::vulkanRefreshRate() const { return m_output ? m_output->refreshRate() : 0.0; }
++double PlaosLinuxIntegration::vulkanRefreshRate() const { return m_output ? m_output->pacingRate() : 0.0; }
+ QString PlaosLinuxIntegration::vulkanRenderNode() const { return vulkanRenderNodePath(); }
+ QString PlaosLinuxIntegration::vulkanConnector() const { return m_output ? m_output->connectorName() : QString(); }
+ uint PlaosLinuxIntegration::vulkanRenderMajor() const { const QString path = vulkanRenderNodePath(); struct stat st{}; return !path.isEmpty() && ::stat(path.toLocal8Bit().constData(), &st) == 0 ? major(st.st_rdev) : 0; }
 --- a/linux-desktop/native-session/vulkan_output_platform.cpp
 +++ b/linux-desktop/native-session/vulkan_output_platform.cpp
 @@ -159,6 +159,8 @@
@@ -394,10 +394,10 @@
 +++ b/linux-desktop/native-session/platform_screen.cpp
 @@ -37,7 +37,7 @@
  
- QRect MacosLinuxScreen::geometry() const { return m_output ? m_output->geometry() : QRect(); }
- QSizeF MacosLinuxScreen::physicalSize() const { return QSizeF(geometry().size()) * 0.254; }
--qreal MacosLinuxScreen::refreshRate() const { return m_output ? m_output->refreshRate() : 0.0; }
-+qreal MacosLinuxScreen::refreshRate() const { return m_output ? m_output->pacingRate() : 0.0; }
- QString MacosLinuxScreen::name() const { return m_output ? m_output->connectorName() : QStringLiteral("DRM"); }
- QString MacosLinuxScreen::model() const { return QStringLiteral("legacy-KMS-dumb-buffer"); }
- QPlatformCursor *MacosLinuxScreen::cursor() const { return m_cursor; }
+ QRect PlaosLinuxScreen::geometry() const { return m_output ? m_output->geometry() : QRect(); }
+ QSizeF PlaosLinuxScreen::physicalSize() const { return QSizeF(geometry().size()) * 0.254; }
+-qreal PlaosLinuxScreen::refreshRate() const { return m_output ? m_output->refreshRate() : 0.0; }
++qreal PlaosLinuxScreen::refreshRate() const { return m_output ? m_output->pacingRate() : 0.0; }
+ QString PlaosLinuxScreen::name() const { return m_output ? m_output->connectorName() : QStringLiteral("DRM"); }
+ QString PlaosLinuxScreen::model() const { return QStringLiteral("legacy-KMS-dumb-buffer"); }
+ QPlatformCursor *PlaosLinuxScreen::cursor() const { return m_cursor; }

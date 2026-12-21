@@ -38,7 +38,7 @@ int main(int argc, char **argv) {
     FakeFinder service;
     auto bus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, "mock-finder");
     if (!bus.registerObject("/org/freedesktop/FileManager1", &service, QDBusConnection::ExportAllSlots)
-        || !bus.registerService("org.macoslinux.Finder")) return 2;
+        || !bus.registerService("org.plaos.Finder")) return 2;
     bool accepted = false, folder = false;
     int replies = 0;
     QEventLoop loop;
@@ -81,7 +81,7 @@ int main(int argc, char **argv) {
     if (accepted || !service.calls.isEmpty()) return 7;
     run("/");
     if (!accepted || !folder || service.calls != QStringList{"folder file:///"}) return 8;
-    bus.unregisterService("org.macoslinux.Finder");
+    bus.unregisterService("org.plaos.Finder");
     run(path);
     if (accepted || finder.notice().isEmpty() || !service.calls.isEmpty()) return 9;
     qInfo() << "Finder checks passed";

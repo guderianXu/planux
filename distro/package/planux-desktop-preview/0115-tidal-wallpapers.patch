@@ -8,7 +8,7 @@ Use the Planux coastal pair for the default desktop and lock screen.
  #include <QDir>
 +#include <QFileInfo>
  #include <QGuiApplication>
- #ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
+ #ifdef PLAOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
  #include "applications/qt_compositor_backend.h"
 @@ -283,9 +284,18 @@
          const QUrl url = assetUrls.value(key).toUrl();
@@ -42,8 +42,8 @@ Use the Planux coastal pair for the default desktop and lock screen.
      const auto animation = preferences.value("wallpaper.animationEnabled");
      result["animationEnabled"] = animation.typeId() == QMetaType::Bool && animation.toBool();
      if (input.isEmpty()) return result;
---- a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
-+++ b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+--- a/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
++++ b/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
 @@ -81,7 +81,8 @@
          ? (wallpaperSelection.dynamic === true
              ? (ThemeTokens.isDark ? wallpaperSelection.darkPath || "" : wallpaperSelection.lightPath || "")
@@ -54,8 +54,8 @@ Use the Planux coastal pair for the default desktop and lock screen.
      readonly property var appleGallery: typeof appleWallpaperGallery !== "undefined" ? appleWallpaperGallery : null
      readonly property string preferredWallpaperMedia: {
          if (!appleGallery || !wallpaperSelection.appleMediaId || wallpaperState.available !== true) return ""
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -116,8 +116,9 @@
          if (action === "settings") { settings.showFixture("settings"); root.enterBuiltin("系统设置"); return }
          if (action === "lock" || action === "lockPreview") {
@@ -79,8 +79,8 @@ Use the Planux coastal pair for the default desktop and lock screen.
      property string accountName
      property bool secureMode: false
      property var lockController: null
---- a/linux-desktop/qml/MacosDesktop/WallpaperSettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/WallpaperSettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/WallpaperSettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/WallpaperSettingsPane.qml
 @@ -82,6 +82,8 @@
              const item = appleGallery.entries.find(item => item.id === id)
              if (item) return item.name
@@ -90,8 +90,8 @@ Use the Planux coastal pair for the default desktop and lock screen.
          return dynamicDesktop ? "随外观切换" : confirmedName
      }
      property var pendingAppleChoice: null
---- a/linux-desktop/qml/MacosDesktop/SettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsPane.qml
 @@ -215,7 +215,7 @@
          ]
          if (pane.title === "墙纸") return [

@@ -22,14 +22,15 @@ if [ "$bound" = no ]; then
     exit 1
 fi
 
-for info in /proc/driver/nvidia/gpus/*/information; do
-    [ -r "$info" ] || continue
-    while read -r field label minor; do
-        [ "$field $label" = 'Device Minor:' ] || continue
-        nvidia-modprobe -c 255 -c "$minor"
-    done < "$info"
-done
-modprobe nvidia-modeset
-nvidia-modprobe -m
-modprobe nvidia-drm modeset=1 fbdev=1
-modprobe nvidia-uvm && nvidia-modprobe -u -c 0
+# Create the individual GPU nodes independently of the control node. On a
+# minimal system nvidia-modprobe can leave just nvidiactl after coldplug.
+status=0
+if ! modprobe nvidia-modeset || ! modprobe nvidia-drm modeset=1 fbdev=1; then
+    echo 'Planux: NVIDIA display driver unavailable' >&2
+    status=1
+fi
+if modprobe nvidia-uvm; then
+    nvidia-modprobe -u || echo 'Planux: NVIDIA UVM setup failed' >&2
+fi
+/usr/bin/python3 -I /usr/libexec/nvidia-nodes.py
+exit "$status"

@@ -89,7 +89,7 @@ Subject: [PATCH] Compose outer frames for clients that own only their title bar
      void pointerInteractionEnded();
  
    protected:
--#ifdef MACOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
+-#ifdef PLAOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
      QSGNode *updatePaintNode(QSGNode *, UpdatePaintNodeData *) override;
 -#endif
      bool contains(const QPointF &point) const override;
@@ -103,7 +103,7 @@ Subject: [PATCH] Compose outer frames for clients that own only their title bar
 +    QSGNode *updateSurfaceNode(QSGNode *, UpdatePaintNodeData *);
      void claimToplevelStatePolicy();
      bool acceptsPoint(const QPointF &point, bool includeHoverOnly = true) const;
- #ifdef MACOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
+ #ifdef PLAOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
 --- a/linux-desktop/compositor/compositor_surface_item.cpp
 +++ b/linux-desktop/compositor/compositor_surface_item.cpp
 @@ -1,5 +1,7 @@
@@ -150,7 +150,7 @@ Subject: [PATCH] Compose outer frames for clients that own only their title bar
 +    return frame;
 +}
 +
-+#ifndef MACOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
++#ifndef PLAOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
 +QSGNode *CompositorSurfaceItem::updateSurfaceNode(QSGNode *old, UpdatePaintNodeData *data)
 +{
 +    return QWaylandQuickShellSurfaceItem::updatePaintNode(old, data);

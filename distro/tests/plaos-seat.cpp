@@ -94,7 +94,7 @@ int main(int argc, char **argv) {
     LogindBridge bridge;
     QString error;
     qputenv("LIBSEAT_BACKEND", "seatd");
-    assert(bridge.acquire("macos-linux-wayland", &error));
+    assert(bridge.acquire("plaos-linux-wayland", &error));
     assert(bridge.seat() == "seat0");
     LogindDevice display, keyboard, copy;
     fake.wrongDevice = true;

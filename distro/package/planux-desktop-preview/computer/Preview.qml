@@ -1,5 +1,5 @@
 import QtQuick
-import MacosDesktop.WindowControls
+import PlaosDesktop.WindowControls
 import Plaos.Computer 1.0
 
 Window {

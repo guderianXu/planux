@@ -15,6 +15,14 @@ grep -qx 'Name=plaverge' "$pkg/clash-verge.desktop"
 grep -qx 'Exec=/usr/bin/plaverge' "$pkg/clash-verge.desktop"
 grep -q '<title>plaverge</title>' source/src/index.html
 grep -Fq '.title("plaverge")' source/src-tauri/src/utils/resolve/window.rs
+grep -Fq 'enable_tun_mode: Some(crate::core::runstate::RunState::sidecar_tun_ready())' source/src-tauri/src/config/verge.rs
+grep -Fq '&& !crate::core::runstate::RunState::sidecar_tun_ready()' source/src-tauri/src/core/manager/lifecycle.rs
+for option in TUN IP_ADVANCED_ROUTER IP_MULTIPLE_TABLES IPV6_MULTIPLE_TABLES EXT4_FS_SECURITY; do
+    grep -qx "CONFIG_${option}=y" "$root/distro/board/x86_64/linux.config"
+done
+for core in verge-mihomo verge-mihomo-alpha; do
+    grep -Fq "/usr/bin/$core f 0750 root planux " "$pkg/planux-clash-verge.mk"
+done
 python3 - <<'PY'
 import json
 from pathlib import Path

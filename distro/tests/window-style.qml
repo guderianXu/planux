@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Window
-import MacosDesktop
-import MacosDesktop.WindowControls
+import PlaosDesktop
+import PlaosDesktop.WindowControls
 
 Window {
     id: host
@@ -67,6 +67,12 @@ Window {
                 for (let i = 0; i < 3; ++i) {
                     const button = host.findItem(frame, "traffic-light-" + i)
                     host.check(button && button.width === WindowStyle.buttonHit, "button hit area")
+                    const glyph = host.findItem(button, "windowGlyph-" + i)
+                    host.check(!!glyph, "shared button glyph " + i)
+                    const ink = glyph.boundingRect
+                    const actual = glyph.mapToItem(button, ink.x + ink.width / 2, ink.y + ink.height / 2)
+                    host.check(Math.abs(actual.x - button.width / 2) < 0.01
+                               && Math.abs(actual.y - button.height / 2) < 0.01, "glyph center " + i)
                     const center = button.mapToItem(frame, button.width / 2, button.height / 2)
                     const systemButton = host.findItem(systemBar, "systemTitleBar-" + commands[i])
                     host.check(systemButton.width === button.width && systemButton.height === button.height,

@@ -9,7 +9,7 @@
 #include <QWindow>
 #include <libudev.h>
 
-void MacosLinuxIntegration::publishDisplays()
+void PlaosLinuxIntegration::publishDisplays()
 {
     const auto rects = m_output->viewports();
     m_input->setViewports(rects);
@@ -36,7 +36,7 @@ void MacosLinuxIntegration::publishDisplays()
     }
 }
 
-void MacosLinuxIntegration::queueResume()
+void PlaosLinuxIntegration::queueResume()
 {
     if (m_resumeQueued || m_failed || !m_callbackContext) return;
     m_resumeQueued = true;
@@ -46,7 +46,7 @@ void MacosLinuxIntegration::queueResume()
     });
 }
 
-bool MacosLinuxIntegration::recoverFlip(bool transient)
+bool PlaosLinuxIntegration::recoverFlip(bool transient)
 {
     if (!m_lock || m_reloading || m_failed || m_output->paused() ||
         m_output->scanoutSealed() || m_lock->locked() || !m_logind->allDevicesAvailable())
@@ -62,14 +62,14 @@ bool MacosLinuxIntegration::recoverFlip(bool transient)
     m_wakePending = true;
     m_lock->changingDisplays();
     m_output->beginChange();
-    if (auto *gpu = dynamic_cast<MacosLinuxVulkanNativeInterface *>(m_nativeInterface.data()))
+    if (auto *gpu = dynamic_cast<PlaosLinuxVulkanNativeInterface *>(m_nativeInterface.data()))
         gpu->notifyPaused(false);
     if (!m_input->paused()) m_input->pause();
-    qApp->setProperty("macosNativeSessionActive", false);
+    qApp->setProperty("plaosNativeSessionActive", false);
     return !m_failed;
 }
 
-void MacosLinuxIntegration::watchDisplays()
+void PlaosLinuxIntegration::watchDisplays()
 {
     m_displayState = PlanuxDisplay::fingerprint();
     m_displayProfile = PlanuxDisplay::readProfile();
@@ -131,7 +131,7 @@ void MacosLinuxIntegration::watchDisplays()
     poll->start(1000);
 }
 
-bool MacosLinuxIntegration::reloadDisplays(bool waking)
+bool PlaosLinuxIntegration::reloadDisplays(bool waking)
 {
     if (m_reloading || !m_output || m_output->scanoutSealed() || m_failed) return false;
     QScopedValueRollback<bool> busy(m_reloading, true);
@@ -166,7 +166,7 @@ bool MacosLinuxIntegration::reloadDisplays(bool waking)
     }
     m_lock->changingDisplays();
     m_output->beginChange();
-    auto *gpu = dynamic_cast<MacosLinuxVulkanNativeInterface *>(m_nativeInterface.data());
+    auto *gpu = dynamic_cast<PlaosLinuxVulkanNativeInterface *>(m_nativeInterface.data());
     if (gpu) gpu->notifyPaused(false);
     if (m_failed) return false;
     if (!m_output->blankForChange()) {
@@ -181,7 +181,7 @@ bool MacosLinuxIntegration::reloadDisplays(bool waking)
     if (m_waitingDisplays) {
         m_probeRetry.reset();
         if (!m_input->paused()) m_input->pause();
-        qApp->setProperty("macosNativeSessionActive", false);
+        qApp->setProperty("plaosNativeSessionActive", false);
         qApp->setProperty("planuxOutputs", QVariantList());
         qApp->setProperty("planuxScanouts", QVariantList());
         if (m_displayWindow) m_displayWindow->setProperty("planuxOutputs", QVariantList());
@@ -202,7 +202,7 @@ bool MacosLinuxIntegration::reloadDisplays(bool waking)
         }
         m_output->retireGroup();
         if (!m_input->paused()) m_input->pause();
-        qApp->setProperty("macosNativeSessionActive", false);
+        qApp->setProperty("plaosNativeSessionActive", false);
         m_wakePending = true;
         qWarning() << "Cannot install DRM outputs:" << error;
         return retry(true);

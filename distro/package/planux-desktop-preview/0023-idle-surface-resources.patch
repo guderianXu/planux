@@ -1,8 +1,8 @@
 Release unused wallpaper images, suspend hidden backdrop captures and
 pause the settings gesture preview outside the presented viewport.
 
---- a/linux-desktop/qml/MacosDesktop/GlassSurface.qml
-+++ b/linux-desktop/qml/MacosDesktop/GlassSurface.qml
+--- a/linux-desktop/qml/PlaosDesktop/GlassSurface.qml
++++ b/linux-desktop/qml/PlaosDesktop/GlassSurface.qml
 @@ -6,7 +6,7 @@
      property string variant: "module"
      readonly property bool dockSurface: variant === "dock"
@@ -77,8 +77,8 @@ pause the settings gesture preview outside the presented viewport.
          property var source: moduleTexture
          property vector2d texelSize: Qt.vector2d(1 / Math.max(1, width), 1 / Math.max(1, height))
          property vector2d itemSize: Qt.vector2d(width, height)
---- a/linux-desktop/qml/MacosDesktop/TopBar.qml
-+++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+--- a/linux-desktop/qml/PlaosDesktop/TopBar.qml
++++ b/linux-desktop/qml/PlaosDesktop/TopBar.qml
 @@ -514,6 +514,9 @@
          if (wallpaperReady && String(wallpaperImage.source) === String(wallpaperSource)) {
              // Already-rendered pixels satisfy a same-source confirmation without
@@ -105,8 +105,8 @@ pause the settings gesture preview outside the presented viewport.
              wallpaperLoadFailed(image.source, wallpaperReady ? wallpaperImage.source : "", image.requestRevision)
      }
      onWallpaperSourceChanged: stageWallpaper()
---- a/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsWindow.qml
 @@ -254,6 +254,7 @@
              }
              SettingsPane {
@@ -115,8 +115,8 @@ pause the settings gesture preview outside the presented viewport.
                  anchors.left: sidebar.right
                  anchors.right: parent.right
                  anchors.top: parent.top
---- a/linux-desktop/qml/MacosDesktop/SettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsPane.qml
 @@ -22,6 +22,7 @@
      property string title: "通用"
      property string route: "desktop-dock"
@@ -133,8 +133,8 @@ pause the settings gesture preview outside the presented viewport.
              }
          }
      }
---- a/linux-desktop/qml/MacosDesktop/TrackpadSettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/TrackpadSettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/TrackpadSettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/TrackpadSettingsPane.qml
 @@ -6,7 +6,8 @@
  Item {
      id: pane

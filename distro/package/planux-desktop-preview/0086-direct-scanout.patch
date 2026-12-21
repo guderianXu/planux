@@ -3,13 +3,13 @@ Direct scanout for a single uncovered native fullscreen client.
 --- a/linux-desktop/rendering/vulkan_output_contract.h
 +++ b/linux-desktop/rendering/vulkan_output_contract.h
 @@ -64,6 +64,17 @@
- } MacosVulkanOutputCallbacks;
+ } PlaosVulkanOutputCallbacks;
  
  #ifdef __cplusplus
 +// Single-plane implicit-sync DMA-BUF. The fd is borrowed during submission.
 +// Success transfers the lease to QPA until replacement or output retirement.
 +// Failure retains neither fd nor lease. Release runs on the Wayland thread.
-+struct MacosDirectBuffer {
++struct PlaosDirectBuffer {
 +    int fd = -1;
 +    uint32_t width = 0, height = 0, fourcc = 0, stride = 0, offset = 0;
 +    uint64_t modifier = 0;
@@ -17,19 +17,19 @@ Direct scanout for a single uncovered native fullscreen client.
 +    void (*release)(void *) = nullptr;
 +};
 +
- struct MacosVulkanOutputV1 {
-     uint32_t abi_version = MACOS_VULKAN_OUTPUT_ABI_VERSION;
-     uint32_t struct_size = sizeof(MacosVulkanOutputV1);
+ struct PlaosVulkanOutputV1 {
+     uint32_t abi_version = PLAOS_VULKAN_OUTPUT_ABI_VERSION;
+     uint32_t struct_size = sizeof(PlaosVulkanOutputV1);
 @@ -107,6 +118,9 @@
      // graphics queue in configure_instance's queue family. The caller
      // serializes acquire/present with all other host uses of this queue.
      bool (*bind_output_queue)(void *platform, uint32_t index, VkQueue queue) = nullptr;
 +    // Optional ABI5 tail. Reuse the acquired identity, leaving its VkImage
 +    // untouched. Rejection permits normal rendering on that same target.
-+    bool (*present_direct)(void *, uint64_t token, uint64_t generation, const MacosDirectBuffer *) = nullptr;
++    bool (*present_direct)(void *, uint64_t token, uint64_t generation, const PlaosDirectBuffer *) = nullptr;
  };
  #else
- typedef struct MacosVulkanOutputV1 MacosVulkanOutputV1;
+ typedef struct PlaosVulkanOutputV1 PlaosVulkanOutputV1;
 --- /dev/null
 +++ b/linux-desktop/compositor/direct_scanout.h
 @@ -0,0 +1,64 @@
@@ -55,7 +55,7 @@ Direct scanout for a single uncovered native fullscreen client.
 +    QSize size;
 +    QQuickItem *item = nullptr;
 +    Marker *marker = nullptr;
-+    MacosDirectBuffer buffer{};
++    PlaosDirectBuffer buffer{};
 +    bool top = false;
 +    ~Probe() { if (buffer.lease) buffer.release(buffer.lease); }
 +};
@@ -103,7 +103,7 @@ Direct scanout for a single uncovered native fullscreen client.
  class QObject;
  class QSGTexture;
  class QWaylandBufferRef;
-+struct MacosDirectBuffer;
++struct PlaosDirectBuffer;
  class GpuDmabufServer
  {
    public:
@@ -111,7 +111,7 @@ Direct scanout for a single uncovered native fullscreen client.
      ~GpuDmabufServer();
      bool initialize(QString *error);
      QJsonObject statistics() const;
-+    static bool directBuffer(const QWaylandBufferRef &, QQuickWindow *, bool opaque, MacosDirectBuffer *);
++    static bool directBuffer(const QWaylandBufferRef &, QQuickWindow *, bool opaque, PlaosDirectBuffer *);
      static bool ownsBuffer(const QWaylandBufferRef &);
      static QSGTexture *textureFor(const QWaylandBufferRef &, QQuickWindow *, QString *error, bool *pending = nullptr);
      static ProducerFenceReadiness producerReadiness(const QWaylandBufferRef &, QQuickWindow *, QString *error);
@@ -130,7 +130,7 @@ Direct scanout for a single uncovered native fullscreen client.
      s->pool = VK_NULL_HANDLE;
  }
 +bool GpuDmabufServer::directBuffer(const QWaylandBufferRef &ref, QQuickWindow *window,
-+                                   bool opaque, MacosDirectBuffer *out)
++                                   bool opaque, PlaosDirectBuffer *out)
 +{
 +    auto b = lookup(ref.wl_buffer());
 +    auto state = b ? b->state.lock() : nullptr;
@@ -260,7 +260,7 @@ Direct scanout for a single uncovered native fullscreen client.
 +    bool queued(uint64_t token) const { return pendingToken && pendingToken == token; }
 +
 +    template<class Import, class Flip, class Remove>
-+    bool submit(uint64_t token, const MacosDirectBuffer &buffer, Import import, Flip flip, Remove remove)
++    bool submit(uint64_t token, const PlaosDirectBuffer &buffer, Import import, Flip flip, Remove remove)
 +    {
 +        if (!token || pendingToken || !buffer.lease || !buffer.release || buffer.fd < 0) return false;
 +        const uint32_t fb = import(buffer);
@@ -303,7 +303,7 @@ Direct scanout for a single uncovered native fullscreen client.
      }
  
 +    template<class Import, class Flip>
-+    bool submitDirect(uint64_t token, uint64_t generation, const MacosDirectBuffer &buffer,
++    bool submitDirect(uint64_t token, uint64_t generation, const PlaosDirectBuffer &buffer,
 +                      Import import, Flip flip)
 +    {
 +        if (!token || m_localCount || m_pendingToken || m_kmsQueuedToken || !m_configured
@@ -323,7 +323,7 @@ Direct scanout for a single uncovered native fullscreen client.
 +        return true;
 +    }
 +
-+    bool presentDirect(uint64_t token, uint64_t generation, const MacosDirectBuffer *buffer)
++    bool presentDirect(uint64_t token, uint64_t generation, const PlaosDirectBuffer *buffer)
 +    {
 +        auto *output = m_integration ? m_integration->scanoutGroup() : nullptr;
 +        auto *slot = find(token);
@@ -340,7 +340,7 @@ Direct scanout for a single uncovered native fullscreen client.
 +            m_directModifier = buffer->modifier;
 +        }
 +        const int fd = m_scanoutFd;
-+        return submitDirect(token, generation, *buffer, [&](const MacosDirectBuffer &b) -> uint32_t {
++        return submitDirect(token, generation, *buffer, [&](const PlaosDirectBuffer &b) -> uint32_t {
 +            uint32_t handles[4]{}, strides[4]{b.stride}, offsets[4]{b.offset}, fb = 0;
 +            uint64_t modifiers[4]{b.modifier};
 +            if (drmPrimeFDToHandle(fd, b.fd, handles) != 0) return 0;
@@ -410,8 +410,8 @@ Direct scanout for a single uncovered native fullscreen client.
 @@ -862,6 +928,9 @@
        }}
  {
-     m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, MacosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const MacosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { auto *a = f ? getAllocator(p)->owner(f->token) : nullptr; return a && a->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, MacosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
-+    m_contract.present_direct = [](void *p, uint64_t token, uint64_t generation, const MacosDirectBuffer *b) {
+     m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, PlaosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const PlaosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { auto *a = f ? getAllocator(p)->owner(f->token) : nullptr; return a && a->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, PlaosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
++    m_contract.present_direct = [](void *p, uint64_t token, uint64_t generation, const PlaosDirectBuffer *b) {
 +        return getAllocator(p)->presentDirect(token, generation, b);
 +    };
      m_contract.select_outputs = [](void *p, uint32_t count) {
@@ -467,8 +467,8 @@ Direct scanout for a single uncovered native fullscreen client.
      }
      const auto outputs = qApp->property("planuxOutputs").toList();
      const bool perHead = outputs.size() > 1;
--    const bool extension = m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
-+    const bool extension = m_outputContract->struct_size >= offsetof(MacosVulkanOutputV1, present_direct)
+-    const bool extension = m_outputContract->struct_size >= sizeof(PlaosVulkanOutputV1)
++    const bool extension = m_outputContract->struct_size >= offsetof(PlaosVulkanOutputV1, present_direct)
          && m_outputContract->select_outputs && m_outputContract->acquire_output
          && m_outputContract->bind_output_queue;
      if ((perHead && !extension) || (extension && !m_outputContract->select_outputs(
@@ -489,7 +489,7 @@ Direct scanout for a single uncovered native fullscreen client.
 +    const bool tryDirect = m_directEnabled && m_gpuClients && m_nativeReady && eligible && syncStart >= m_directRetryNs
 +        && reply->head < 0 && !m_captureCallback && captureAccessAllowed()
 +        && reply->outputLut.isEmpty() && reply->views.isEmpty()
-+        && m_outputContract && m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
++        && m_outputContract && m_outputContract->struct_size >= sizeof(PlaosVulkanOutputV1)
 +        && m_outputContract->present_direct;
 +    auto prepareComposite = [&] {
          if (reply->head >= 0) {
@@ -578,8 +578,8 @@ Direct scanout for a single uncovered native fullscreen client.
      self->m_pendingSubmitNs = 0;
      self->m_pendingInputNs = 0;
      self->m_pendingNativeToken = 0;
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -616,6 +616,8 @@
      Window {
          id: waylandPanel

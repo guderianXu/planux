@@ -43,7 +43,7 @@ planux-dev rollback player
 
 ## 访达、设置、Dock 和顶栏
 
-这四部分是同一个 `macos-desktop-shell` 的内置组件。`finder`、`settings`、`dock`、`topbar` 都指向 `shell`，共用构建缓存和发布历史。每次发布都包含当前源码里的全部 Shell 改动。回退会一起回退。工具在临时目录按桌面包 Makefile 的顺序打补丁并生成样式，按内容同步到构建目录，再让 Ninja 编译受影响的文件。没有重编合成器，也不改子模块工作树。
+这四部分是同一个 `plaos-desktop-shell` 的内置组件。`finder`、`settings`、`dock`、`topbar` 都指向 `shell`，共用构建缓存和发布历史。每次发布都包含当前源码里的全部 Shell 改动。回退会一起回退。工具在临时目录按桌面包 Makefile 的顺序打补丁并生成样式，按内容同步到构建目录，再让 Ninja 编译受影响的文件。没有重编合成器，也不改子模块工作树。
 
 ```sh
 planux-dev init --plaos
@@ -91,6 +91,12 @@ planux-dev-boot check /opt/planux-trial/bzImage /opt/planux-trial/lib/modules/6.
 ```
 
 trial 新增版本化模块目录、EFI 文件和独立启动项，核对 BootOrder 未变，再设置一次性 BootNext。已有 BootNext 时拒绝覆盖。工具不主动重启。固件消费 BootNext 后，再次启动按原启动顺序执行。若系统卡死可能需要手动复位。cancel 只清除待执行的开发试启动。试用结束或中途失败可能保留文件和启动项，不会自动清理或永久切换默认内核。WSL 无法验证固件行为。
+
+### 试启动成功后保留双内核
+
+使用 rEFInd 的安装系统可在试启动成功后手动调整 `EFI/Planux/refind.conf`。先通过 `uname -r` 确认当前版本，核对无线网卡、显卡及输入设备，再确认默认固件项指向同一 EFI 系统分区的 `EFI/Planux/refind_x64.efi`。备份菜单配置和原内核，保留两个版本各自的 `/lib/modules/<版本>`。
+
+若原菜单使用 `default_selection 1` 和 `scanfor manual,internal`，可复制原 Planux 菜单项并放在首位，将副本的 `loader` 改为已试启动的 `/EFI/Planux/linux-<版本>.efi`。保留原根分区和启动参数。第二项标为 `Planux Fallback`，继续加载 `/EFI/Planux/linux.efi`。不要复制其他设备的分区标识。写入后重新挂载分区，核对两个文件和菜单顺序。若新版启动异常，在倒计时结束前选中回退项并按回车。
 
 ## 验证
 

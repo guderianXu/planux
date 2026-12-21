@@ -416,7 +416,8 @@ def mounted(path, kind):
 def copy_system(target, progress, *, source=Path("/")):
     # No live mounts, trial files, per-machine IDs or installation trigger.
     exclude = ["dev/*", "sys/*", "proc/*", "run/*", "tmp/*", "home/planux/*", "data/*",
-               "etc/machine-id", "var/lib/dbus/machine-id", str(MEDIA).lstrip("/")]
+               "etc/machine-id", "var/lib/dbus/machine-id", "etc/ssh/ssh_host_*",
+               str(MEDIA).lstrip("/")]
     args = ["rsync", "-aHx", "--numeric-ids", "--no-inc-recursive", "--info=progress2", "--outbuf=L"]
     args += ["--include=/data/.planux-ui-assets/***"] + ["--exclude=/" + item for item in exclude]
     last = 0

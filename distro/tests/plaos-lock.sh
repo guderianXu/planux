@@ -10,6 +10,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
+python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
 for patch in "$pkg"/[0-9]*.patch; do patch --batch --fuzz=0 -s -p1 < "$patch"; done
 native=linux-desktop/native-session
 cp "$pkg"/native_lock.{h,cpp} "$native/"
@@ -28,7 +29,7 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -Wl,--gc-sections \
     -Wl,--wrap=getgrnam -Wl,--wrap=getpwuid -Wl,--wrap=lstat -Wl,--wrap=stat \
     "$root/distro/tests/plaos-lock-power.c" -o power
 ./power
-echo 'Power daemon peer checks for Plaos and Sway passed'
+echo 'Power daemon peer checks for Plaos passed'
 gcc -std=c11 -Wall -Wextra -Werror "$native/lock-native.c" -o request
 g++ -std=c++17 -Wall -Wextra -Werror -I. -I"$native" "$native/native_lock.cpp" \
     "$root/distro/tests/plaos-lock.cpp" $(pkg-config --cflags --libs Qt6Core) -o lock

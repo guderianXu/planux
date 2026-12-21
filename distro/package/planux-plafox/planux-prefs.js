@@ -1,4 +1,4 @@
-// Keep Plafox's controls visible in the borderless Sway session.
+// Keep Plafox's controls visible in the Planux session.
 pref("browser.tabs.inTitlebar", 1);
 pref("widget.gtk.rounded-bottom-corners.enabled", true);
 pref("widget.gtk.global-menu.enabled", true);

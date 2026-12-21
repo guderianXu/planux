@@ -1,0 +1,76 @@
+--- a/linux-desktop/qml/shared/WindowControls.qml
++++ b/linux-desktop/qml/shared/WindowControls.qml
+@@ -85,7 +85,19 @@
+                        : pointer.pressed ? Qt.darker(button.modelData.tint, 1.16) : button.modelData.tint
+ 
+                 Shape {
+-                    anchors.fill: parent
++                    // SVG paths use a 13-unit design grid. Center their painted
++                    // bounds, including the pen, independently of the hit area.
++                    id: glyph
++                    objectName: "windowGlyph-" + button.index
++                    width: 13; height: 13
++                    x: (parent.width - boundingRect.width) / 2 - boundingRect.x
++                    y: (parent.height - boundingRect.height) / 2 - boundingRect.y
++                    transform: Scale {
++                        origin.x: glyph.boundingRect.x + glyph.boundingRect.width / 2
++                        origin.y: glyph.boundingRect.y + glyph.boundingRect.height / 2
++                        xScale: WindowStyle.buttonDiameter / 13
++                        yScale: xScale
++                    }
+                     visible: button.enabled && (controls.hoveredButton >= 0 || pointer.pressed || button.activeFocus)
+ 
+                     ShapePath {
+--- a/linux-desktop/qml/PlaosDesktop/ApplicationsPopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/ApplicationsPopup.qml
+@@ -19,6 +19,10 @@
+     }
+     width: Math.max(1, Math.min(800, bounds.width - 32))
+     height: Math.max(1, Math.min(560, bounds.height - 80))
++    // Keep the popup centered on the active panel, also during output changes.
++    // In a single-output session let Qt center the overlay after layout.
++    anchors.centerIn: panelHost && bounds.x === 0 && bounds.y === 0
++        && bounds.width === panelHost.width && bounds.height === panelHost.height ? panelHost : null
+     x: Math.round(bounds.x + (bounds.width - width) / 2)
+     y: Math.round(bounds.y + (bounds.height - height) / 2)
+     // Plaos stacks the panel above application surfaces. In desktop preview
+@@ -179,7 +183,8 @@
+             StackLayout {
+                 id: views; Layout.fillWidth: true; Layout.fillHeight: true; currentIndex: popup.listMode ? 1 : 0
+                 GridView {
+-                    id: grid; objectName: "applicationsGrid"; clip: true; model: popup.filteredItems
++                    id: grid; objectName: "applicationsGrid"; clip: true
++                    model: popup.visible && !popup.listMode ? popup.filteredItems : null
+                     flickableDirection: Flickable.VerticalFlick
+                     cellWidth: Math.max(92, Math.floor(width / Math.max(1, Math.floor(width / 108))))
+                     cellHeight: 104
+@@ -218,6 +223,9 @@
+                         contentItem: Column { spacing: 6; anchors.fill: parent; anchors.margins: 5
+                             Image {
+                                 width: 52; height: 52; anchors.horizontalCenter: parent.horizontalCenter
++                                asynchronous: true
++                                sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio),
++                                                    Math.ceil(height * Screen.devicePixelRatio))
+                                 property bool iconFailed: false
+                                 readonly property string fallbackSource: "qrc:/assets/fallback/fallback.svg"
+                                 source: iconFailed || !modelData.iconSource ? fallbackSource : modelData.iconSource
+@@ -229,7 +237,8 @@
+                     }
+                 }
+                 ListView {
+-                    id: list; objectName: "applicationsList"; clip: true; model: popup.filteredItems
++                    id: list; objectName: "applicationsList"; clip: true
++                    model: popup.visible && popup.listMode ? popup.filteredItems : null
+                     delegate: ItemDelegate {
+                         objectName: modelData.builtin === "activity" ? "builtinActivityMonitorLauncher"
+                             : modelData.builtin === "terminal" ? "builtinTerminalLauncher"
+@@ -264,6 +273,9 @@
+                         contentItem: RowLayout { spacing: 12
+                             Image {
+                                 Layout.preferredWidth: 38; Layout.preferredHeight: 38
++                                asynchronous: true
++                                sourceSize: Qt.size(Math.ceil(width * Screen.devicePixelRatio),
++                                                    Math.ceil(height * Screen.devicePixelRatio))
+                                 property bool iconFailed: false
+                                 readonly property string fallbackSource: "qrc:/assets/fallback/fallback.svg"
+                                 source: iconFailed || !modelData.iconSource ? fallbackSource : modelData.iconSource

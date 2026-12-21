@@ -51,13 +51,13 @@ PY
 # Exercise the real packaged Finder dialog with both mounted and unmounted disks.
 source "$root/distro/tests/plaos-qt-host.sh"
 runner=${QML_RUNNER:-"${PLANUX_CACHE_DIR:-$HOME/.cache/planux-dist}/$desktop_output/host/bin/qml"}
-mkdir -p MacosDesktop
-cp "$pkg/../apps/FinderTools.qml" MacosDesktop/
-printf '%s\n' 'module MacosDesktop' 'FinderTools 1.0 FinderTools.qml' > MacosDesktop/qmldir
+mkdir -p PlaosDesktop
+cp "$pkg/../apps/FinderTools.qml" PlaosDesktop/
+printf '%s\n' 'module PlaosDesktop' 'FinderTools 1.0 FinderTools.qml' > PlaosDesktop/qmldir
 cat > check.qml <<'QML'
 import QtQuick
 import QtQuick.Controls
-import MacosDesktop 1.0
+import PlaosDesktop 1.0
 ApplicationWindow {
     width: 860; height: 640; visible: true
     QtObject {

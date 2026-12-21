@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls
-import MacosDesktop 1.0
-import MacosDesktop.WindowControls
+import PlaosDesktop 1.0
+import PlaosDesktop.WindowControls
 
 Window {
     id: desktop

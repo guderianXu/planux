@@ -1,0 +1,93 @@
+Keep Dock activation and minimized window artwork in sync.
+
+--- a/linux-desktop/qml/PlaosDesktop/Dock.qml
++++ b/linux-desktop/qml/PlaosDesktop/Dock.qml
+@@ -619,8 +619,8 @@
+         if (applicationModel.restoreDockApplication(id)) return
+         var windows = nativeWindowsFor(id)
+         if (windows.length > 0) {
+-            applicationModel.activateNativeWindow(windows[0])
+-            dock.nativeActivationRequested(windows[0])
++            if (applicationModel.activateNativeWindow(windows[0]))
++                dock.nativeActivationRequested(windows[0])
+         } else if (managedDock) applicationModel.openDockApplication(String(app.desktopId || ""))
+         else applicationModel.activateDesktopId(String(app.desktopId || ""))
+     }
+@@ -1873,17 +1873,21 @@
+         DockTile {
+             id: managedIcon
+             property int preparedIconRevision: 0
++            // A minimized view uses the app's artwork but retains its own
++            // activation token, context menu and position after the divider.
++            readonly property string artworkId: item.windowApp || desktopId
++            minimizedWindow: !!item.windowToken
+             Connections {
+                 target: typeof applicationModel === "undefined" ? null : applicationModel
+                 ignoreUnknownSignals: true
+-                function onDockIconReady(id) { if (id === managedIcon.desktopId) ++managedIcon.preparedIconRevision }
++                function onDockIconReady(id) { if (id === managedIcon.artworkId) ++managedIcon.preparedIconRevision }
+             }
+             property var item: modelData
+             isDivider: item.divider === true
+             dockKey: item.windowOnly || item.transientBuiltin ? "" : (item.key || "")
+             property string windowToken: item.windowToken || ""
+             tileSize: dock.tileSize
+-            title: item.name || ""
++            title: minimizedWindow ? (item.name || "窗口") + "（已最小化）" : (item.name || "")
+             bundleIdentifier: item.bundle || ""
+             desktopId: item.desktopId || ""
+             launching: !!desktopId && dock.applicationStateRevision >= 0
+@@ -1892,15 +1896,15 @@
+             assetPath: item.asset || ""
+             iconSource: {
+                 if (item.localIcon) return item.localIcon
+-                if (!desktopId) return item.folder ? "qrc:/assets/fallback/dock-folder.svg" : (item.windowToken || dockKey.indexOf("path:") === 0 ? "qrc:/assets/fallback/dock-file.svg" : "")
++                if (!artworkId) return item.folder ? "qrc:/assets/fallback/dock-folder.svg" : (dockKey.indexOf("path:") === 0 ? "qrc:/assets/fallback/dock-file.svg" : "")
+                 var revision = applicationModel.dockIconRevision + managedIcon.preparedIconRevision
+-                var preparedIcon = applicationModel.dockIconSource(desktopId,
++                var preparedIcon = applicationModel.dockIconSource(artworkId,
+                     Math.max(dock.configuredTileSize, dock.requestedMagnificationSize),
+                     Screen.devicePixelRatio, ThemeTokens.isDark ? "dark" : "light")
+-                return preparedIcon || (item.windowOnly ? "qrc:/assets/fallback/fallback.svg" : "")
++                return preparedIcon || (minimizedWindow ? "qrc:/assets/fallback/dock-file.svg" : item.windowOnly ? "qrc:/assets/fallback/fallback.svg" : "")
+             }
+             glyph: item.folder ? "📁" : (dockKey.indexOf("path:") === 0 ? "▤" : "●")
+-            running: dock.showRunning && (desktopId ? (dock.applicationStateRevision >= 0 && applicationModel.isRunningDesktopId(desktopId)) : dock.tileRunning(title))
++            running: !minimizedWindow && dock.showRunning && (desktopId ? (dock.applicationStateRevision >= 0 && applicationModel.isRunningDesktopId(desktopId)) : dock.tileRunning(title))
+             onActivated: dock.activateManaged(item, managedIcon)
+             onContextRequested: function(title, anchor, tile) {
+                 if (item.divider) dock.openDividerMenu(anchor, tile)
+--- a/linux-desktop/qml/PlaosDesktop/DockTile.qml
++++ b/linux-desktop/qml/PlaosDesktop/DockTile.qml
+@@ -49,6 +49,7 @@
+     property bool contextSelected: dockOwner && dockOwner.contextTile === tile
+     property bool keyboardFocused: dockOwner && dockOwner.keyboardFocusTitle === title
+     property bool running: false
++    property bool minimizedWindow: false
+     property bool focused: hovered || selected || contextSelected || keyboardFocused
+     property bool hovered: false
+     property var dockOwner: parent && parent.parent ? parent.parent : null
+@@ -200,6 +201,23 @@
+                 return url !== undefined && String(url).indexOf("fallback") === -1 ? url : ""
+             }
+         }
++        Rectangle {
++            visible: tile.minimizedWindow
++            anchors.right: icon.right
++            anchors.bottom: icon.bottom
++            width: Math.max(8, Math.round(tile.artworkSpan * 0.29))
++            height: width
++            radius: width / 2
++            color: "#febc2e"
++            border.color: "#50000000"
++            Rectangle {
++                anchors.centerIn: parent
++                width: Math.round(parent.width * 0.55)
++                height: Math.max(1, Math.round(parent.height / 8))
++                radius: height / 2
++                color: "#573800"
++            }
++        }
+     }
+     // DOCKFileTile doAction:fromKeyboard: is a separate activation path from
+     // pointer clicks. Keep Qt's first-responder equivalent local to the tile;

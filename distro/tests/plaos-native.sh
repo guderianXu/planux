@@ -11,7 +11,30 @@ trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 mkdir -p bin run
 git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
+python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
 for patch in "$pkg"/[0-9]*.patch; do patch --batch --fuzz=0 -s -p1 < "$patch"; done
+test -f linux-desktop/qml/PlaosDesktop/TopBar.qml
+grep -q 'URI PlaosDesktop$' linux-desktop/CMakeLists.txt
+grep -q 'org.plaos.Finder' linux-desktop/src/finder/file_manager_service.cpp
+grep -q 'plaos-drm' linux-desktop/native-session/plaos-drm.json
+grep -qx 'UseIn=Plaos' linux-desktop/share/xdg-desktop-portal/portals/plaos-filechooser.portal
+grep -q 'FileChooser=plaos-filechooser' "$root/distro/package/planux-portal/plaos-portals.conf"
+if [[ $(id -u) != 0 ]]; then
+    (
+        export HOME="$tmp/upgrade"
+        unset XDG_CONFIG_HOME XDG_DATA_HOME
+        mkdir -p "$HOME/.config/MacOSDesktopResearch" "$HOME/.local/share/macos-linux/ime/rime"
+        echo old > "$HOME/.config/MacOSDesktopResearch/MacOS Desktop.conf"
+        echo learned > "$HOME/.local/share/macos-linux/ime/rime/words"
+        python3 -I "$pkg/migrate-plaos"
+        grep -qx old "$HOME/.config/Plaos/Plaos Desktop.conf"
+        grep -qx learned "$HOME/.local/share/plaos-linux/ime/rime/words"
+        echo new > "$HOME/.config/Plaos/Plaos Desktop.conf"
+        python3 -I "$pkg/migrate-plaos"
+        grep -qx new "$HOME/.config/Plaos/Plaos Desktop.conf"
+        grep -qx old "$HOME/.config/MacOSDesktopResearch/MacOS Desktop.conf"
+    )
+fi
 native=linux-desktop/native-session
 for header in libseat.h libudev.h; do
     if [[ ! -f /usr/include/$header ]]; then cp "$stage/usr/include/$header" .; fi
@@ -41,49 +64,41 @@ ln -s "$tmp/sys/bus/pci/drivers/i915" sys/class/drm/card1/device/driver
 sed -e "s@/sys/@$tmp/sys/@g; s@/dev/dri/@$tmp/dev/dri/@g; s@/etc/planux-renderer@$tmp/preference@g" \
     "$overlay/libexec/planux-renderers" > display
 sed -e "s@/usr/libexec/planux-renderers@$tmp/display@" \
-    -e "s@/usr/libexec/planux-run-sway@$tmp/bin/backup@" \
-    -e "s@/usr/bin/macos-desktop-compositor@$tmp/bin/compositor@" \
+    -e "s@/usr/bin/plaos-desktop-compositor@$tmp/bin/compositor@" \
     -e "s@/usr/libexec/planux-plaos-shell@$tmp/bin/shell@" \
     -e "s@/proc/cmdline@$tmp/cmdline@" "$pkg/planux-run-plaos" > launch
-sed "s@/usr/bin/macos-desktop-shell@$tmp/bin/client@" "$pkg/planux-plaos-shell" > bin/shell
+sed "s@/usr/bin/plaos-desktop-shell@$tmp/bin/client@" "$pkg/planux-plaos-shell" > bin/shell
 cat > bin/sleep <<'EOF'
 #!/bin/dash
 exec /bin/sleep 0.02
 EOF
-cat > bin/backup <<'EOF'
-#!/bin/dash
-set -eu
-[ "$PLANUX_DESKTOP:$QT_QPA_PLATFORM" = sway:wayland ]
-[ -z "${MACOS_DESKTOP_RENDER_MODE:-}" ]
-echo "sway-$PLANUX_PLAOS_FALLBACK" >> "$XDG_RUNTIME_DIR/events"
-EOF
 cat > bin/client <<'EOF'
 #!/bin/dash
 set -eu
-[ "$1:$QT_QPA_PLATFORM:$QT_IM_MODULE:$GTK_IM_MODULE" = '--qt-compositor-session:wayland:macoslinux-wayland:wayland' ]
-[ "$QT_IM_MODULES:$QT_WAYLAND_TEXT_INPUT_PROTOCOL" = 'macoslinux-wayland;wayland:zwp_text_input_v3' ]
-case "$MACOS_SHELL_RENDER_MODE" in
+[ "$1:$QT_QPA_PLATFORM:$QT_IM_MODULE:$GTK_IM_MODULE" = '--qt-compositor-session:wayland:plaos-wayland:wayland' ]
+[ "$QT_IM_MODULES:$QT_WAYLAND_TEXT_INPUT_PROTOCOL" = 'plaos-wayland;wayland:zwp_text_input_v3' ]
+case "$PLAOS_SHELL_RENDER_MODE" in
     vulkan) [ "$QSG_RHI_BACKEND:$QSG_RENDER_LOOP" = vulkan:basic ]; api=Vulkan/QRhi ;;
     software) [ "$QT_QUICK_BACKEND" = software ]; api=1 ;;
 esac
-uuid=${MACOS_SHELL_VULKAN_DEVICE_UUID:-}
-[ "$TEST" != wrong-gpu ] || uuid=bad
+uuid=${PLAOS_SHELL_VULKAN_DEVICE_UUID:-}
+[ "$TEST:$PLAOS_SHELL_RENDER_MODE" != wrong-gpu:vulkan ] || uuid=bad
 printf '{"processPid":%d,"error":"","expectedDeviceUuid":"%s","deviceUuid":"%s","windows":[
  {"objectName":"desktopSessionRoot","submittedFrames":2,"alive":true,"actualBackend":"%s","deviceUuid":"%s"},
  {"objectName":"waylandShellPanel","submittedFrames":1,"alive":true,"actualBackend":"%s","deviceUuid":"%s"}]}\n' \
-    "$$" "$uuid" "$uuid" "$api" "$uuid" "$api" "$uuid" > "$MACOS_SHELL_RENDER_TELEMETRY_JSON"
+    "$$" "$uuid" "$uuid" "$api" "$uuid" "$api" "$uuid" > "$PLAOS_SHELL_RENDER_TELEMETRY_JSON"
 EOF
 cat > bin/compositor <<'EOF'
 #!/bin/dash
 set -eu
-[ "$QT_QPA_PLATFORM:$MACOS_DESKTOP_SESSION_MODE:$1:$3" = 'macoslinux-drm:standalone:--shell:--state-json' ]
-[ "$5:$6:$7:$8:$9" = "--ime-rime:--ime-helper:/usr/bin/macos-desktop-ime-engine:--ime-state-json:$XDG_RUNTIME_DIR/plaos/ime-state.json" ]
+[ "$QT_QPA_PLATFORM:$PLAOS_DESKTOP_SESSION_MODE:$1:$3" = 'plaos-drm:standalone:--shell:--state-json' ]
+[ "$5:$6:$7:$8:$9" = "--ime-rime:--ime-helper:/usr/bin/plaos-desktop-ime-engine:--ime-state-json:$XDG_RUNTIME_DIR/plaos/ime-state.json" ]
 if [ "$TEST" = hybrid ]; then
-    [ "$MACOS_LOGIN_DRM_DEVICE:$PLANUX_OUTPUT_MODE" = /dev/dri/card2:mirror ]
+    [ "$PLAOS_LOGIN_DRM_DEVICE:$PLANUX_OUTPUT_MODE" = /dev/dri/card2:mirror ]
 else
-    [ "$MACOS_LOGIN_DRM_DEVICE:$PLANUX_OUTPUT_MODE" = /dev/dri/card1:extend ]
+    [ "$PLAOS_LOGIN_DRM_DEVICE:$PLANUX_OUTPUT_MODE" = /dev/dri/card1:extend ]
 fi
-mode=$MACOS_DESKTOP_RENDER_MODE
+mode=$PLAOS_DESKTOP_RENDER_MODE
 if [ "$TEST" = scanout ]; then
     [ "$PLANUX_FULLSCREEN_COVERS_MENU:$PLANUX_DIRECT_SCANOUT" = 1:1 ]
 elif [ "$TEST" = composite ]; then
@@ -92,12 +107,12 @@ fi
 echo "plaos-$mode" >> "$XDG_RUNTIME_DIR/events"
 [ "$TEST" != early ] || exit 70
 if [ "$mode" = vulkan ]; then
-    [ "$QSG_RHI_BACKEND:$MACOS_DESKTOP_GPU_CLIENTS" = vulkan:1 ]
-    export MACOS_SHELL_VULKAN_DEVICE_UUID=0123456789abcdef0123456789abcdef
+    [ "$QSG_RHI_BACKEND:$PLAOS_DESKTOP_GPU_CLIENTS" = vulkan:1 ]
+    export PLAOS_SHELL_VULKAN_DEVICE_UUID=0123456789abcdef0123456789abcdef
     completions=1
     [ "$TEST" != no-flip ] || completions=0
     printf '{"actual_backend":"Vulkan/QRhi","device_uuid":"%s","native_present_completions":%s,"scanout_match":true,"fatal":false,"gpu_client_dmabuf_import":true}\n' \
-        "$MACOS_SHELL_VULKAN_DEVICE_UUID" "$completions" > "$MACOS_DESKTOP_VULKAN_TELEMETRY_JSON"
+        "$PLAOS_SHELL_VULKAN_DEVICE_UUID" "$completions" > "$PLAOS_DESKTOP_VULKAN_TELEMETRY_JSON"
 fi
 "$2" --qt-compositor-session &
 client=$!
@@ -106,13 +121,13 @@ printf '{"windows":[{"mapped":true,"shellRole":"desktop","clientPid":%s},{"mappe
 extra=
 case "$TEST" in
     hybrid) extra=',{"active":true,"width":1920,"height":1080,"presentedFrames":1}' ;;
-    partial) extra=',{"active":true,"width":1920,"height":1080,"presentedFrames":0}' ;;
+    partial) [ "$mode" != vulkan ] || extra=',{"active":true,"width":1920,"height":1080,"presentedFrames":0}' ;;
 esac
-printf '{"pid":%d,"renderMode":"%s","vulkanGpuConfigured":true,"vulkanExternalPresentedFrames":1,"presentedFrames":2,"outputs":[{"primary":true,"active":true,"width":1920,"height":1080,"presentedFrames":2}%s]}\n' "$$" "$mode" "$extra" > "$MACOS_LOGIN_PLATFORM_STATE_JSON"
+printf '{"pid":%d,"renderMode":"%s","vulkanGpuConfigured":true,"vulkanExternalPresentedFrames":1,"presentedFrames":2,"outputs":[{"primary":true,"active":true,"width":1920,"height":1080,"presentedFrames":2}%s]}\n' "$$" "$mode" "$extra" > "$PLAOS_LOGIN_PLATFORM_STATE_JSON"
 for n in $(seq 1 100); do
     if grep -qx reason=native-ready "$XDG_RUNTIME_DIR/renderer.status"; then
         if [ "$TEST" = device-lost ]; then
-            printf '{"fatal":true,"native_present_completions":1}\n' > "$MACOS_DESKTOP_VULKAN_TELEMETRY_JSON"
+            printf '{"fatal":true,"native_present_completions":1}\n' > "$PLAOS_DESKTOP_VULKAN_TELEMETRY_JSON"
             exit 70
         fi
         [ "$TEST" != late ] || exit 70
@@ -140,13 +155,11 @@ echo software > preference
 check normal '' plaos-software-raster
 check normal 'planux.render=vulkan' plaos-vulkan
 rm preference
-check early '' plaos-vulkan,sway-vulkan
-check wrong-gpu '' plaos-vulkan,sway-vulkan
-check no-flip '' plaos-vulkan,sway-vulkan
+check wrong-gpu '' plaos-vulkan,plaos-software-raster
 check hybrid 'planux.gpu=card2 planux.outputs=mirror' plaos-vulkan
 check scanout 'planux.fullscreen=exclusive planux.direct_scanout=1' plaos-vulkan
 check composite 'planux.fullscreen=exclusive planux.direct_scanout=0' plaos-vulkan
-check partial '' plaos-vulkan,sway-vulkan
+check partial '' plaos-vulkan,plaos-software-raster
 check late '' plaos-vulkan 70
 check normal '' plaos-vulkan
 check device-lost '' plaos-vulkan 70
@@ -155,7 +168,6 @@ check normal '' plaos-software-raster
 check normal '' plaos-vulkan
 check device-lost '' plaos-vulkan 70
 check normal 'planux.render=vulkan' plaos-vulkan
-rm bin/backup
 check normal '' plaos-vulkan
 check no-flip '' plaos-vulkan,plaos-software-raster
 grep -qx shell=software run/renderer.status
@@ -169,4 +181,4 @@ check normal '' plaos-software-raster
 check normal '' plaos-vulkan
 grep -qx reason=native-ready run/renderer.status
 echo 'Standalone Plaos startup, native retry, logout and relaunch passed'
-echo 'Plaos Vulkan default, software override, presentation checks and Sway recovery passed'
+echo 'Plaos Vulkan default, software override, presentation checks and native recovery passed'

@@ -4,15 +4,15 @@
 
 应用的命令菜单属于屏幕顶部的系统菜单栏，随前台窗口切换。内置应用接入 Plaos 菜单模型，外部应用通过窗口关联的菜单导出协议接入。只有顶栏能够显示和执行原菜单命令后，才隐藏窗口内的重复命令菜单。页面侧栏、标签和内容工具栏仍属于应用窗口。没有命令菜单的应用无需补造菜单。
 
-Plaos 独立合成器使用 `SystemTitleBar`、共享 `WindowControls` 和 Wayland AppMenu。Planux 的 Sway 会话复用 Plaos 顶栏和内置应用菜单。普通 GTK 3、Qt 6 窗口走工具包原生标题栏，分别使用 Planux GTK 主题和 Qt Wayland 窗口装饰。绿键进入全屏，按住 Alt 点击绿键可缩放。工具包收起全屏标题栏时，可用 **Super + F** 退出全屏。**Super + −** 恢复最小化的窗口。自绘标题栏由应用适配。
+Plaos 独立合成器使用 `SystemTitleBar`、共享 `WindowControls` 和 Wayland AppMenu。普通 GTK 3、Qt 6 窗口走工具包原生标题栏，分别使用 Planux GTK 主题和 Qt Wayland 窗口装饰。绿键进入全屏，按住 Alt 点击绿键可缩放。工具包收起全屏标题栏时，可用 **Ctrl + Super + F** 退出全屏。自绘标题栏由应用适配。
 
 Dock 默认保留固定的应用和正在运行的应用。未固定的应用退出后，图标随之消失。若要保留最近使用的三个未固定应用，可在“系统设置 → 桌面与程序坞”中打开“在程序坞中显示最近使用的 App”。
 
 Dock 通过窗口事件更新运行指示和窗口列表。黄键默认将窗口最小化至原应用图标，单击图标可恢复窗口，右键可按标题选择窗口。在系统设置的“桌面与程序坞”中关闭“将窗口最小化至应用程序图标”后，每个最小化窗口会在分隔线后单独显示一个带黄色减号的图标。通过 Dock 隐藏应用时，重新显示只恢复这次隐藏的窗口。
 
-Plaos 合成器在原生 Vulkan 和 WSLg 硬件加速模式下默认使用“神奇效果”，窗口朝程序坞图标弯曲收拢，恢复时反向展开。选择“缩放效果”、使用软件渲染或无法取得图标位置时，窗口使用缩放动画。Sway 会话的窗口动画由 Sway 管理。
+Plaos 合成器在原生 Vulkan 和 WSLg 硬件加速模式下默认使用“神奇效果”，窗口朝程序坞图标弯曲收拢，恢复时反向展开。选择“缩放效果”、使用软件渲染或无法取得图标位置时，窗口使用缩放动画。
 
-Sway 会话尚缺少 Plaos 的外部 Wayland 菜单连接。应用未导出菜单时保留原命令入口，待其提供可用接入方式后再迁移。
+应用未导出菜单时保留原命令入口，待其提供可用接入方式后再迁移。
 
 验收应从实际桌面启动入口打开内置和第三方应用，检查按钮顺序、点击行为、窗口拖动，以及含命令菜单的应用切换前台时顶栏内容与操作是否跟随。
 
@@ -43,7 +43,7 @@ Sway 会话尚缺少 Plaos 的外部 Wayland 菜单连接。应用未导出菜�
 
 QML 使用 `WindowStyle` 和 `MotionPopup`。中断时从当前值重新定向，按需用 `WindowStyle.remaining` 按剩余距离缩短时长。合成器和备用窗口控制器使用 `PlanuxFrame`。桌面切换使用临界阻尼弹簧，`springResponse` 控制相对于完整时长的收敛速度，反向时保留当前位移与速度。
 
-会话或 Qt 请求减少动态效果时，省略非必要动画，并将窗口及 Dock 置于目标状态。关闭动效用于由 Shell 控制生命周期的窗口；不为播放动画延迟第三方客户端退出或强留已销毁的表面。Sway 等其他窗口管理器自行处理其原生过渡。
+会话或 Qt 请求减少动态效果时，省略非必要动画，并将窗口及 Dock 置于目标状态。关闭动效用于由 Shell 控制生命周期的窗口；不为播放动画延迟第三方客户端退出或强留已销毁的表面。
 
 运行 `bash distro/tests/window-style.sh` 检查参数、菜单和窗口反向，运行 `bash distro/tests/plaos-minimize.sh` 检查合成器缩放、神奇效果、桌面弹簧和中途关闭动画。实机还需检查高刷新率、跨屏和多窗口下的连续操作。
 
@@ -87,6 +87,34 @@ WSLg 下，Plaos 桌面与 Windows 默认双向共享普通剪贴板，支持中
 
 在已有 FFmpeg 6.1.5 源码和交叉工具链的构建环境中，运行 `bash distro/tools/build-plaos-wsl-nvdec.sh <已有的桌面构建输出目录> <独立工作目录>`。将生成的 `plaos-wsl-ffmpeg` 安装到 WSL 发行版的 `/usr/lib/plaos-wsl/plaos-wsl-ffmpeg`，权限设为 0755。该辅助程序只处理本地视频，不替换系统 FFmpeg。排查性能时可在启动前设置 `PLANUX_WALLPAPER_STATS=1`，在会话日志中查看壁纸纹理每秒更新次数。
 
+## 实机 SSH 服务
+
+桌面版内置 OpenSSH 服务端。将调试电脑的 Ed25519 公钥保存为仓库根目录的 `.private/planux-ssh.pub`，本机后续构建将默认授权这把公钥。公开分发前设置 `PLANUX_SSH_PUBLIC_KEY_FILE=` 清空授权，未配置公钥时不启动服务。安装介质和试用桌面不启动 SSH。
+
+首次创建账户后启动服务，以后开机到登录界面就会监听标准端口 22。联网后运行 `ssh 用户名@笔记本局域网IP`，使用实际设置的桌面用户名。仅接受私有 IPv4 网络中的公钥登录，禁止 root 和密码登录。首次连接时在笔记本上运行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 核对主机指纹。
+
+对于已经安装的旧系统，可用下方 SSH 组件构建目录制作一次性升级包。
+
+```sh
+python3 distro/tools/make-ssh-install.py "$work/x86_64-buildroot-linux-gnu" \
+    .private/planux-ssh.pub .private/planux-ssh-install.pyz
+```
+
+将该文件复制到笔记本，运行 `sudo python3 -I planux-ssh-install.pyz`。升级程序保存原登录脚本到 `/var/backups/planux-session.before-ssh`，使用与新安装相同的授权文件和启动方式。删除 `/etc/ssh/planux_authorized_keys` 可以撤销后续登录授权，重启后将不再监听。
+
+### 实机临时 SSH 调试
+
+仅需要单次连接时也可以使用临时调试包。用下方单独编译 SSH 组件步骤生成的目录制作离线包，传入调试电脑的 Ed25519 公钥和局域网 IPv4 地址。
+
+```sh
+python3 distro/tools/make-ssh-debug.py "$work/x86_64-buildroot-linux-gnu" \
+    "$client_public_key" "$client_ipv4" .private/planux-ssh.pyz
+```
+
+将生成的文件复制到笔记本，在文件所在目录运行 `sudo python3 -I planux-ssh.pyz`。终端会打印主机指纹和连接命令。调试电脑与笔记本需位于同一局域网，调试电脑的地址变化后需重新打包。首次连接时核对指纹。
+
+该工具仅允许指定来源地址和公钥以桌面用户身份登录，端口为 2223。它将个人授权文件和服务程序放在临时目录，保留本机 SSH 主机密钥，不修改用户原有的授权列表或注册开机服务。调试完成后先退出 SSH 连接，再在笔记本按 Ctrl+C 停止监听。
+
 ## WSL 局域网 SSH
 
 桌面版注册名为 `planux_os`，默认用户为 `planux`。启动发行版时，WSL 的 `[boot]` 命令启动 OpenSSH。桌面和终端都关闭时，WSL 可能自动退出。只使用远程开发时，在 Windows 上运行 `wsl -d planux_os -- planux-ssh-session` 保持会话，按 Ctrl+C 退出。此命令不会注册 Windows 开机任务。
@@ -111,7 +139,7 @@ set -o pipefail
 cd /mnt/e/code/planux
 build="$HOME/.cache/planux-dist"
 work="$build/openssh-planux-10.6p2"
-bash distro/tools/build-openssh-wsl.sh "$build/output-desktop-glibc-nvidia-only" "$work" &&
+bash distro/tools/build-openssh-wsl.sh "$build/output-desktop-glibc-native-nvidia-only" "$work" &&
 tar -C "$work/x86_64-buildroot-linux-gnu" -cf - sshd sshd-auth sshd-session sftp-server LICENCE |
     wsl.exe -d planux_os -u root --exec /usr/bin/python3 -I \
     /mnt/e/code/planux/distro/tools/openssh-wsl/install-openssh-wsl.py 192.168.31.184/24

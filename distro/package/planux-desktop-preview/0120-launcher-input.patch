@@ -1,5 +1,5 @@
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -273,7 +273,7 @@
          if (root.waylandMode) Qt.callLater(function() { root.updateWaylandPanel() })
      }
@@ -60,8 +60,8 @@
          finderWindowOpen: root.finderWindowRecords.length > 0
          onFinderRequested: { root.enterBuiltin("访达"); finder.showFixture("finder") }
          onFinderNewWindowRequested: root.createFinderWindow("")
---- a/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
-+++ b/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
+--- a/linux-desktop/qml/PlaosDesktop/ApplicationsPopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/ApplicationsPopup.qml
 @@ -9,19 +9,28 @@
  MotionPopup {
      id: popup
@@ -81,7 +81,7 @@
 +    x: Math.round(bounds.x + (bounds.width - width) / 2)
 +    y: Math.round(bounds.y + (bounds.height - height) / 2)
      // Plaos stacks the panel above application surfaces. In desktop preview
-     // and Sway, the desktop itself is tiled below floating clients, so use
+     // the desktop itself may sit below floating clients, so use
      // a transient popup window there instead of painting into the wallpaper.
      property Item panelHost: null
      parent: panelHost || (shellRoot ? shellRoot.contentItem : null)

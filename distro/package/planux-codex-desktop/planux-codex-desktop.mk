@@ -17,6 +17,8 @@ PLANUX_CODEX_DESKTOP_CONF_OPTS = -DQT_HOST_PATH=$(HOST_DIR) \
 
 # Local sources are rsynced from the pinned PlaAgent checkout, without a patch phase.
 define PLANUX_CODEX_DESKTOP_APP_MENU
+	$(SED) 's/MacOSLinux/Plaos/g;s/MACOS_/PLAOS_/g' \
+		$(@D)/placode/native/src/applications/external_launch_environment.h
 	$(PLANUX_WINDOW_STYLE) qml > $(@D)/WindowStyle.qml
 	grep -q 'property var systemMenus:' "$(@D)/qml/app/Main.qml"
 	grep -q 'Planux::attachAppMenu' "$(@D)/src/main.cpp"
@@ -28,5 +30,10 @@ define PLANUX_CODEX_DESKTOP_PLAFOX
 	patch -d "$(@D)" -p1 --forward --fuzz=0 < $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex-desktop/plafox.patch
 endef
 PLANUX_CODEX_DESKTOP_POST_RSYNC_HOOKS += PLANUX_CODEX_DESKTOP_PLAFOX
+
+define PLANUX_CODEX_DESKTOP_ACCOUNT_RETRY
+	patch -d "$(@D)" -p1 --forward --fuzz=0 < $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex-desktop/account-retry.patch
+endef
+PLANUX_CODEX_DESKTOP_POST_RSYNC_HOOKS += PLANUX_CODEX_DESKTOP_ACCOUNT_RETRY
 
 $(eval $(cmake-package))

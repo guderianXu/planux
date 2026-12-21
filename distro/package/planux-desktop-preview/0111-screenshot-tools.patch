@@ -1570,7 +1570,7 @@
 -                if (!input.open() || input.write(png)!=png.size() || !input.flush()) return false;
 -                auto env=QProcessEnvironment::systemEnvironment();
 -                for (const auto &key:env.keys())
--                    if (key.startsWith("MACOS_DESKTOP_COMPOSITOR_")) env.remove(key);
+-                    if (key.startsWith("PLAOS_DESKTOP_COMPOSITOR_")) env.remove(key);
 -                for (const auto &key:{"DISPLAY","XAUTHORITY","QT_IM_MODULE","QT_IM_MODULES","GTK_IM_MODULE"}) env.remove(key);
 -                env.insert("WAYLAND_DISPLAY",QString::fromUtf8(compositor.socketName()));
 -                env.insert("QT_QPA_PLATFORM","wayland");
@@ -1588,7 +1588,7 @@
 +                    if (!current() || !registry || !registry->ordinaryAccessAllowed()) return;
 +                    auto env=QProcessEnvironment::systemEnvironment();
 +                    for (const auto &key:env.keys())
-+                        if (key.startsWith("MACOS_DESKTOP_COMPOSITOR_")) env.remove(key);
++                        if (key.startsWith("PLAOS_DESKTOP_COMPOSITOR_")) env.remove(key);
 +                    for (const auto &key:{"DISPLAY","XAUTHORITY","QT_IM_MODULE","QT_IM_MODULES","GTK_IM_MODULE"}) env.remove(key);
 +                    env.insert("WAYLAND_DISPLAY",QString::fromUtf8(compositor.socketName()));
 +                    env.insert("QT_QPA_PLATFORM","wayland");

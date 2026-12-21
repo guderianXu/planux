@@ -50,7 +50,7 @@ def check():
     project = home / "中文 项目"
     project.mkdir()
     desktop = subprocess.Popen([
-        "/usr/bin/macos-desktop-compositor", "--shell", "/usr/libexec/planux-plaos-shell",
+        "/usr/bin/plaos-desktop-compositor", "--shell", "/usr/libexec/planux-plaos-shell",
     ], env=dict(os.environ, QT_QPA_PLATFORM="offscreen"))
     try:
         display = f"wayland-{desktop.pid}"
@@ -84,11 +84,11 @@ if __name__ == "__main__":
             env = dict(PATH="/usr/bin:/bin", HOME=work, LANG="C.UTF-8",
                        XDG_RUNTIME_DIR=work, XDG_CONFIG_HOME=work+"/.config",
                        XDG_DATA_HOME=work+"/.local/share", XDG_CACHE_HOME=work+"/.cache",
-                       XDG_CURRENT_DESKTOP="MacOSLinux", XDG_SESSION_TYPE="wayland",
+                       XDG_CURRENT_DESKTOP="Plaos", XDG_SESSION_TYPE="wayland",
                        QT_QPA_PLATFORM="wayland", QT_QUICK_BACKEND="software",
                        GSETTINGS_BACKEND="keyfile", PLANUX_DESKTOP="plaos-wsl",
                        PLANUX_NO_STATUS_NOTIFIER="1", PLANUX_WSL_NO_CLIPBOARD="1",
-                       PLANUX_QT_RENDERER="software", MACOS_DESKTOP_RENDER_MODE="software-raster")
+                       PLANUX_QT_RENDERER="software", PLAOS_DESKTOP_RENDER_MODE="software-raster")
             subprocess.run(["dbus-run-session", "--", sys.executable,
                             str(Path(__file__).resolve()), "--private"],
                            check=True, cwd=work, env=env, timeout=50)

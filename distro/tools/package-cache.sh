@@ -109,10 +109,7 @@ refresh_desktop() {
   packages=(planux-clash-verge planux-desktop-preview planux-refind planux-portal planux-codex-desktop planux-placode planux-dbusmenu planux-librime planux-rime-data
             planux-session planux-greeter planux-desktop-menu planux-cjk-font planux-inter planux-player
             planux-nvidia planux-cuda planux-ninja python-nvidia-ml-py python-nvitop)
-  if grep -qx 'BR2_PACKAGE_PLANUX_SWAY=y' "$output_dir/.config"; then
-    packages+=(planux-sway)
-  fi
-  for package in ncurses python3 util-linux libopenssl sqlite; do
+  for package in ncurses python3 util-linux libopenssl sqlite openssh; do
     symbol=${package^^}
     features=$(grep "^BR2_PACKAGE_${symbol//-/_}" "$output_dir/.config")
     refresh_package "$package" "$features"
@@ -129,7 +126,7 @@ refresh_desktop() {
     case "$package" in
       planux-clash-verge) refresh_package "$package" "$recipe" "$clash_ref" "$style" ;;
       planux-desktop-preview) refresh_package "$package" "$recipe" "$desktop_ref" "$style" "$qt" "$placv_ref" "$placv_inputs" \
-        "$(input_digest "$source_dir/qt-common")" "$(input_digest "$source_dir/package/planux-portal/macoslinux-portals.conf")" ;;
+        "$(input_digest "$source_dir/qt-common")" "$(input_digest "$source_dir/package/planux-portal/plaos-portals.conf")" ;;
       planux-codex-desktop) refresh_package "$package" "$recipe" "$plaagent_ref" "$desktop_ref" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-player) refresh_package "$package" "$recipe" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-refind) refresh_package "$package" "$recipe" \
@@ -156,11 +153,10 @@ refresh_desktop() {
   done
   features=$(grep -E '^BR2_PACKAGE_(SEATD|SYSTEMD_LOGIND)' "$output_dir/.config")
   refresh_package seatd "$features"
-  for package in weston wlroots; do
-    grep -qx "BR2_PACKAGE_${package^^}=y" "$output_dir/.config" || continue
-    features=$(grep -E "^BR2_PACKAGE_(${package^^}|MESA3D_VULKAN_DRIVER=|VULKAN_LOADER=)" "$output_dir/.config")
-    refresh_package "$package" "$features"
-  done
+  if grep -qx BR2_PACKAGE_WESTON=y "$output_dir/.config"; then
+    features=$(grep -E '^BR2_PACKAGE_(WESTON|MESA3D_VULKAN_DRIVER=|VULKAN_LOADER=)' "$output_dir/.config")
+    refresh_package weston "$features"
+  fi
 
   # Track optional features selected indirectly by GTK and WebKit.
   for package in cairo harfbuzz libxml2 freetype libcurl ffmpeg; do

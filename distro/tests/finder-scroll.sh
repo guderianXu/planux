@@ -7,19 +7,20 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
+python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
 for patch in "$pkg"/[0-9]*.patch; do
     patch --batch --fuzz=0 -s -p1 < "$patch"
 done
-qml=linux-desktop/qml/MacosDesktop
+qml=linux-desktop/qml/PlaosDesktop
 cp "$pkg"/DockMenuSymbol.qml "$qml/"
 cp -r linux-desktop/qml/shared "$qml/WindowControls"
 python3 "$root/distro/window-style/generate.py" qml > "$qml/WindowControls/WindowStyle.qml"
 cat > "$qml/WindowControls/qmldir" <<'EOF'
-module MacosDesktop.WindowControls
+module PlaosDesktop.WindowControls
 singleton WindowStyle 1.0 WindowStyle.qml
 WindowControls 1.0 WindowControls.qml
 EOF
-echo "module MacosDesktop" > "$qml/qmldir"
+echo "module PlaosDesktop" > "$qml/qmldir"
 for file in "$qml"/*.qml; do
     name=$(basename "$file" .qml)
     if grep -q '^pragma Singleton' "$file"; then printf 'singleton ' >> "$qml/qmldir"; fi
@@ -27,7 +28,7 @@ for file in "$qml"/*.qml; do
 done
 cat > Harness.qml <<'EOF'
 import QtQuick
-import MacosDesktop 1.0
+import PlaosDesktop 1.0
 Rectangle {
     property var inputRouter: null
     width: 900; height: 520; color: "#ae244b"
@@ -61,5 +62,5 @@ export HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$wo
 export XDG_RUNTIME_DIR="$work" QT_QPA_PLATFORM=xcb QML_DISABLE_DISK_CACHE=1 QT_SCALE_FACTOR=1
 if [[ -z ${QSG_RHI_BACKEND:-} ]]; then export QT_QUICK_BACKEND=software; fi
 mkdir -p "$HOME"
-unset MACOS_FINDER_ROOT
+unset PLAOS_FINDER_ROOT
 timeout 60 xvfb-run -a -s '-screen 0 1024x768x24' build/scroll-test

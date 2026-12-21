@@ -3,7 +3,7 @@
 @@ -143,7 +143,7 @@
  endif()
  
- qt_add_executable(macos-desktop-shell
+ qt_add_executable(plaos-desktop-shell
 -    src/main.cpp
 +    src/main.cpp src/plaagent_status.h
      src/printing.h
@@ -20,7 +20,7 @@
 @@ -627,6 +629,9 @@
          && !parser.isSet(QStringLiteral("no-shell"));
      const bool standaloneSession = ownedShellExpected
-         && qEnvironmentVariable("MACOS_DESKTOP_SESSION_MODE") == QStringLiteral("standalone");
+         && qEnvironmentVariable("PLAOS_DESKTOP_SESSION_MODE") == QStringLiteral("standalone");
 +    const bool wslSession = !standaloneRequested && ownedShellExpected
 +        && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")
 +        && QGuiApplication::platformName() == QStringLiteral("wayland");
@@ -61,7 +61,7 @@
 +                if (!input.open() || input.write(png)!=png.size() || !input.flush()) return false;
 +                auto env=QProcessEnvironment::systemEnvironment();
 +                for (const auto &key:env.keys())
-+                    if (key.startsWith("MACOS_DESKTOP_COMPOSITOR_")) env.remove(key);
++                    if (key.startsWith("PLAOS_DESKTOP_COMPOSITOR_")) env.remove(key);
 +                for (const auto &key:{"DISPLAY","XAUTHORITY","QT_IM_MODULE","QT_IM_MODULES","GTK_IM_MODULE"}) env.remove(key);
 +                env.insert("WAYLAND_DISPLAY",QString::fromUtf8(compositor.socketName()));
 +                env.insert("QT_QPA_PLATFORM","wayland");
@@ -183,8 +183,8 @@
      QList<QPointer<QQuickPaintedItem>> m_replicas;
      void update() {
          QQuickPaintedItem::update();
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml	2026-12-16 10:03:24.995990647 +0800
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml	2026-12-16 11:01:52.974644469 +0800
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml	2026-12-16 10:03:24.995990647 +0800
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml	2026-12-16 11:01:52.974644469 +0800
 @@ -19,15 +19,19 @@
      flags: desktopSession ? Qt.FramelessWindowHint : Qt.Window
  
@@ -349,8 +349,8 @@
          bluetoothController: root.bluetoothController
          inputRouter: root.notificationInputRouter
          bottomInset: Math.max(0, y - desktopSurface.primaryY + height - desktopSurface.primaryHeight + root.controlCenterBottomReserve)
---- a/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml	2026-12-16 10:03:24.644609995 +0800
-+++ b/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml	2026-12-16 10:09:12.626753685 +0800
+--- a/linux-desktop/qml/PlaosDesktop/BuiltinMenuCommands.qml	2026-12-16 10:03:24.644609995 +0800
++++ b/linux-desktop/qml/PlaosDesktop/BuiltinMenuCommands.qml	2026-12-16 10:09:12.626753685 +0800
 @@ -139,6 +139,9 @@
              item("newText", "新建文本文件", open && !!model && model.canCreateFolder),
              unsupported("用所选项目新建文件夹"), unsupported("新建智能文件夹"), item("newTab", "新建标签页", open, "Ctrl+T"),
@@ -369,8 +369,8 @@
          case "open": model.openSelection(); break
          case "rename": owner.renameSelected(); break
          case "trash": model.trashSelection(); break
---- a/linux-desktop/qml/MacosDesktop/Dock.qml	2026-12-16 10:03:24.997490325 +0800
-+++ b/linux-desktop/qml/MacosDesktop/Dock.qml	2026-12-16 10:09:12.629024220 +0800
+--- a/linux-desktop/qml/PlaosDesktop/Dock.qml	2026-12-16 10:03:24.997490325 +0800
++++ b/linux-desktop/qml/PlaosDesktop/Dock.qml	2026-12-16 10:09:12.629024220 +0800
 @@ -716,6 +716,10 @@
          var desktopId = String(app.desktopId || "")
          var windows = nativeWindowsFor(desktopId)
@@ -390,8 +390,8 @@
          case "show": activateApplication({desktopId: entry.desktopId}); break
          case "login-item":
              if (!consumeLoginMenuIntent(entry) || !dock.visible || dock.externalMenuOpen || !loginItemsOwner || entry.loginOwner !== loginItemsOwner
---- a/linux-desktop/qml/MacosDesktop/DockTile.qml	2026-12-16 10:03:24.981679731 +0800
-+++ b/linux-desktop/qml/MacosDesktop/DockTile.qml	2026-12-16 10:09:12.627225335 +0800
+--- a/linux-desktop/qml/PlaosDesktop/DockTile.qml	2026-12-16 10:03:24.981679731 +0800
++++ b/linux-desktop/qml/PlaosDesktop/DockTile.qml	2026-12-16 10:09:12.627225335 +0800
 @@ -139,6 +139,23 @@
      Item {
          id: visualRect
@@ -416,8 +416,8 @@
          visible: !tile.isDivider
          transformOrigin: !tile.verticalDock ? Item.Bottom
              : (tile.dockOwner.dockPosition === "RIGHT" ? Item.Right : Item.Left)
---- a/linux-desktop/qml/MacosDesktop/FinderContent.qml	2026-12-16 10:03:24.981865065 +0800
-+++ b/linux-desktop/qml/MacosDesktop/FinderContent.qml	2026-12-16 10:09:12.624766411 +0800
+--- a/linux-desktop/qml/PlaosDesktop/FinderContent.qml	2026-12-16 10:03:24.981865065 +0800
++++ b/linux-desktop/qml/PlaosDesktop/FinderContent.qml	2026-12-16 10:09:12.624766411 +0800
 @@ -333,6 +333,13 @@
                      {id: "open-terminal-tab", label: "在此文件夹打开终端标签页", enabled: info.readable,
                          record: {directory: targetPath}}]).concat(finderMenu.actions.slice(2))
@@ -444,8 +444,8 @@
          if (action === "open-terminal" || action === "open-terminal-tab") {
              content.terminalOpenError = ""
              if (!record || typeof record.directory !== "string" || record.directory === "") return
---- a/linux-desktop/qml/MacosDesktop/TopBar.qml	2026-12-16 10:03:24.984293470 +0800
-+++ b/linux-desktop/qml/MacosDesktop/TopBar.qml	2026-12-16 12:13:49.604503230 +0800
+--- a/linux-desktop/qml/PlaosDesktop/TopBar.qml	2026-12-16 10:03:24.984293470 +0800
++++ b/linux-desktop/qml/PlaosDesktop/TopBar.qml	2026-12-16 12:13:49.604503230 +0800
 @@ -583,6 +583,7 @@
                  var trayPoint = statusNotifierTray.mapToItem(bar, trayRect.x, trayRect.y)
                  rects.push(Qt.rect(trayPoint.x, trayPoint.y, trayRect.width, trayRect.height))
@@ -505,7 +505,7 @@
 +#include "plaagent_status.h"
  #include "applications/dock_icon_provider.h"
  #include "applications/window_model.h"
- #ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
+ #ifdef PLAOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
 @@ -287,7 +288,15 @@
          wallpaperFile(QStringLiteral("wallpaper/macos-forest-hires.png")));
      DisplaySettings displaySettings(standaloneShell && qgetenv("PLANUX_DESKTOP") == "plaos");
@@ -641,7 +641,7 @@
 +        if(!installed() || !dir.isAbsolute() || !dir.isDir() || !dir.isReadable()) return false;
 +        QProcess p;
 +        auto env=QProcessEnvironment::systemEnvironment();
-+        for(const auto &key:env.keys()) if(key.startsWith("MACOS_DESKTOP_COMPOSITOR_")) env.remove(key);
++        for(const auto &key:env.keys()) if(key.startsWith("PLAOS_DESKTOP_COMPOSITOR_")) env.remove(key);
 +        p.setProcessEnvironment(env);
 +        p.setProgram("/usr/bin/plaagent");
 +        p.setArguments({"--open-project",dir.canonicalFilePath()});

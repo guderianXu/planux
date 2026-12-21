@@ -5,18 +5,18 @@ Subject: [PATCH] Use Qt Quick OpenGL on the nested WSLg desktop
 @@ -17,7 +17,10 @@
      // software adaptation exported for the Shell; the compositor's Vulkan
      // scene must not inherit that adaptation.
-     const QString renderMode = qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE", QStringLiteral("software-raster"));
+     const QString renderMode = qEnvironmentVariable("PLAOS_DESKTOP_RENDER_MODE", QStringLiteral("software-raster"));
 -    if (renderMode != QStringLiteral("software-raster") && renderMode != QStringLiteral("vulkan")
 +    const bool wslOpenGL = renderMode == QStringLiteral("wsl-opengl")
 +            && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")
 +            && qEnvironmentVariable("QT_QPA_PLATFORM") == QStringLiteral("wayland");
 +    if (!wslOpenGL && renderMode != QStringLiteral("software-raster") && renderMode != QStringLiteral("vulkan")
          && renderMode != QStringLiteral("vulkan-offscreen")) {
-         std::fprintf(stderr, "invalid MACOS_DESKTOP_RENDER_MODE: %s\\n", qPrintable(renderMode));
+         std::fprintf(stderr, "invalid PLAOS_DESKTOP_RENDER_MODE: %s\\n", qPrintable(renderMode));
          return 2;
 @@ -28,6 +31,10 @@
          QQuickWindow::setGraphicsApi(QSGRendererInterface::Vulkan);
-     } else if (qEnvironmentVariable("QT_QPA_PLATFORM") != QStringLiteral("macoslinux-drm")) {
+     } else if (qEnvironmentVariable("QT_QPA_PLATFORM") != QStringLiteral("plaos-drm")) {
          QCoreApplication::setAttribute(Qt::AA_ShareOpenGLContexts, true);
 +        if (wslOpenGL) {
 +            qunsetenv("QT_QUICK_BACKEND");
@@ -30,15 +30,15 @@ Subject: [PATCH] Use Qt Quick OpenGL on the nested WSLg desktop
 @@ -352,9 +352,12 @@
      parser.process(arguments);
  
-     const QString renderMode = qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE", QStringLiteral("software-raster"));
+     const QString renderMode = qEnvironmentVariable("PLAOS_DESKTOP_RENDER_MODE", QStringLiteral("software-raster"));
 -    if (renderMode != QStringLiteral("software-raster") && renderMode != QStringLiteral("vulkan")
 +    const bool wslOpenGL = renderMode == QStringLiteral("wsl-opengl")
 +            && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")
 +            && qEnvironmentVariable("QT_QPA_PLATFORM") == QStringLiteral("wayland");
 +    if (!wslOpenGL && renderMode != QStringLiteral("software-raster") && renderMode != QStringLiteral("vulkan")
          && renderMode != QStringLiteral("vulkan-offscreen")) {
--        qCritical() << "MACOS_DESKTOP_RENDER_MODE must be software-raster, vulkan, or vulkan-offscreen";
-+        qCritical() << "invalid MACOS_DESKTOP_RENDER_MODE for this desktop session";
+-        qCritical() << "PLAOS_DESKTOP_RENDER_MODE must be software-raster, vulkan, or vulkan-offscreen";
++        qCritical() << "invalid PLAOS_DESKTOP_RENDER_MODE for this desktop session";
          return 2;
      }
      if (renderMode == QStringLiteral("vulkan-offscreen") && parser.isSet(QStringLiteral("vulkan-qa-dir")))
@@ -47,13 +47,13 @@ Subject: [PATCH] Use Qt Quick OpenGL on the nested WSLg desktop
 @@ -88,10 +88,16 @@
      SessionEvents::ShellWaylandFailure::install();
  #endif
-     const QString shellRenderMode = qEnvironmentVariable("MACOS_SHELL_RENDER_MODE");
+     const QString shellRenderMode = qEnvironmentVariable("PLAOS_SHELL_RENDER_MODE");
 -    if (!shellRenderMode.isEmpty() && shellRenderMode != QStringLiteral("software") && shellRenderMode != QStringLiteral("vulkan")) {
 +    const bool wslOpenGL = shellRenderMode == QStringLiteral("wsl-opengl")
 +            && qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")
 +            && qEnvironmentVariable("QT_QPA_PLATFORM") == QStringLiteral("wayland");
 +    if (!wslOpenGL && !shellRenderMode.isEmpty() && shellRenderMode != QStringLiteral("software") && shellRenderMode != QStringLiteral("vulkan")) {
-         qCritical("invalid MACOS_SHELL_RENDER_MODE"); return 2;
+         qCritical("invalid PLAOS_SHELL_RENDER_MODE"); return 2;
      }
 -    if (shellRenderMode == QStringLiteral("vulkan")) {
 +    if (wslOpenGL) {
@@ -79,11 +79,11 @@ Subject: [PATCH] Use Qt Quick OpenGL on the nested WSLg desktop
  {
      AsyncTransientJsonWriter telemetryWriter;
 +    // Vulkan owns explicit devices. WSLg uses the current EGL context.
-     bool gpu = qEnvironmentVariable("MACOS_SHELL_RENDER_MODE") == QStringLiteral("vulkan");
-+    const bool wslOpenGL = qEnvironmentVariable("MACOS_SHELL_RENDER_MODE") == QStringLiteral("wsl-opengl");
+     bool gpu = qEnvironmentVariable("PLAOS_SHELL_RENDER_MODE") == QStringLiteral("vulkan");
++    const bool wslOpenGL = qEnvironmentVariable("PLAOS_SHELL_RENDER_MODE") == QStringLiteral("wsl-opengl");
      QString readyFile = qEnvironmentVariable("PLANUX_SHELL_READY");
-     QString path = qEnvironmentVariable("MACOS_SHELL_RENDER_TELEMETRY_JSON");
-     QString expected = qEnvironmentVariable("MACOS_SHELL_VULKAN_DEVICE_UUID").toLower();
+     QString path = qEnvironmentVariable("PLAOS_SHELL_RENDER_TELEMETRY_JSON");
+     QString expected = qEnvironmentVariable("PLAOS_SHELL_VULKAN_DEVICE_UUID").toLower();
 @@ -79,7 +83,7 @@
      qGuiApp->removeEventFilter(this);
      flush(true);

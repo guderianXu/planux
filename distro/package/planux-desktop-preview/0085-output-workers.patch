@@ -2,7 +2,7 @@
 +++ b/linux-desktop/rendering/vulkan_output_contract.h
 @@ -103,6 +103,10 @@
      bool (*select_outputs)(void *platform, uint32_t count) = nullptr;
-     bool (*acquire_output)(void *platform, uint32_t index, MacosVulkanOutputFrame *,
+     bool (*acquire_output)(void *platform, uint32_t index, PlaosVulkanOutputFrame *,
                             char *error, size_t error_size) = nullptr;
 +    // Before first acquisition, bind this head's ownership barriers to its
 +    // graphics queue in configure_instance's queue family. The caller
@@ -10,7 +10,7 @@
 +    bool (*bind_output_queue)(void *platform, uint32_t index, VkQueue queue) = nullptr;
  };
  #else
- typedef struct MacosVulkanOutputV1 MacosVulkanOutputV1;
+ typedef struct PlaosVulkanOutputV1 PlaosVulkanOutputV1;
 --- a/linux-desktop/native-session/vulkan_output_platform.cpp
 +++ b/linux-desktop/native-session/vulkan_output_platform.cpp
 @@ -127,6 +127,15 @@
@@ -36,7 +36,7 @@
 +    m_contract.bind_output_queue = [](void *p, uint32_t index, VkQueue queue) {
 +        return getAllocator(p)->bindQueue(index, queue);
 +    };
-     m_contract.acquire_output = [](void *p, uint32_t index, MacosVulkanOutputFrame *frame, char *error, size_t size) {
+     m_contract.acquire_output = [](void *p, uint32_t index, PlaosVulkanOutputFrame *frame, char *error, size_t size) {
          auto *allocator = getAllocator(p)->at(index);
          return allocator && allocator->acquire(frame, error, size);
 --- a/linux-desktop/compositor/output_color_pass.h
@@ -258,7 +258,7 @@
 +    m_outputDevice = std::make_unique<DisplayGpu::Device>();
      auto configuration = QQuickGraphicsConfiguration();
      QByteArrayList extensions = QRhiVulkanInitParams::preferredExtensionsForImportedDevice();
-     if (m_nativeOutput || qEnvironmentVariableIntValue("MACOS_DESKTOP_GPU_CLIENTS") == 1) {
+     if (m_nativeOutput || qEnvironmentVariableIntValue("PLAOS_DESKTOP_GPU_CLIENTS") == 1) {
 @@ -402,6 +388,14 @@
              }
              if (!extensions.contains(extension)) extensions.append(extension);
@@ -285,7 +285,7 @@
 +    }
      const auto outputs = qApp->property("planuxOutputs").toList();
      const bool perHead = outputs.size() > 1;
-     const bool extension = m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
+     const bool extension = m_outputContract->struct_size >= sizeof(PlaosVulkanOutputV1)
 -        && m_outputContract->select_outputs && m_outputContract->acquire_output;
 +        && m_outputContract->select_outputs && m_outputContract->acquire_output
 +        && m_outputContract->bind_output_queue;

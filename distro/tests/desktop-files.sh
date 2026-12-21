@@ -7,21 +7,22 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
+python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
 for patch in "$pkg"/[0-9][0-9][0-9][0-9]-*.patch; do
     patch --batch --fuzz=0 -s -p1 < "$patch"
 done
 cp "$pkg"/desktop_workspace.{cpp,h} linux-desktop/src/finder/
-qml=linux-desktop/qml/MacosDesktop
+qml=linux-desktop/qml/PlaosDesktop
 cp "$pkg"/{DesktopWorkspace,DockMenuSymbol}.qml "$qml/"
 mkdir -p "$qml/WindowControls"
 python3 "$root/distro/window-style/generate.py" qml > "$qml/WindowControls/WindowStyle.qml"
-printf '%s\n' 'module MacosDesktop.WindowControls' 'singleton WindowStyle 1.0 WindowStyle.qml' > "$qml/WindowControls/qmldir"
+printf '%s\n' 'module PlaosDesktop.WindowControls' 'singleton WindowStyle 1.0 WindowStyle.qml' > "$qml/WindowControls/qmldir"
 if grep -iE 'icloud|desktopFixture|data/fixtures/desktop.json' linux-desktop/{src/main.cpp,CMakeLists.txt,data/fixtures/{desktop,settings}.json} "$qml"/*.qml; then
     echo 'Unexpected cloud entry or demonstration desktop in the packaged Shell' >&2
     exit 1
 fi
 cat > "$qml/qmldir" <<'EOF'
-module MacosDesktop
+module PlaosDesktop
 singleton ThemeTokens 1.0 ThemeTokens.qml
 DesktopWorkspace 1.0 DesktopWorkspace.qml
 DesktopContextMenu 1.0 DesktopContextMenu.qml
@@ -30,7 +31,7 @@ DockMenuSymbol 1.0 DockMenuSymbol.qml
 EOF
 cat > "$qml/Harness.qml" <<'EOF'
 import QtQuick
-import MacosDesktop 1.0
+import PlaosDesktop 1.0
 Rectangle {
     width: 800; height: 600; color: "#254258"
     DesktopWorkspace {
@@ -67,7 +68,7 @@ cmake --build build -j 4
 export HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$work/home/.local/share"
 export XDG_RUNTIME_DIR="$work" QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software
 mkdir -p "$HOME"
-unset MACOS_FINDER_ROOT
+unset PLAOS_FINDER_ROOT
 # Only exercise mounts inside a private user and mount namespace.
 if unshare -Urm true 2>/dev/null; then
     timeout 90 xvfb-run -a -s '-screen 0 1440x900x24' unshare -Urm -- bash -ec '

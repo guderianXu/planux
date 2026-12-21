@@ -84,13 +84,10 @@ The desktop profile builds Qt 6.12.0 and the C++/QML shell from the
 The desktop includes the CPU shared library, headers and CMake package for
 `find_package(PlaCV CONFIG REQUIRED)` and `placv::placv`. The checkout needs
 read access to the private PlaCV and Placode submodules. One desktop
-filesystem includes Plaos, Sway and Weston. The default build publishes to
-`release/desktop-nvidia-0.2`. Planux starts the native Plaos session by
-default, with Sway available for startup recovery. The UEFI builder accepts
-`--plaos` for explicit native selection, `--sway` for direct Sway login
-and `--weston` for the development preview. The kernel
-option `planux.desktop=weston|sway|plaos` takes precedence over the older
-`planux.sway=1` flag. The last recognized explicit choice wins.
+filesystem includes Plaos and Weston. The default build publishes to
+`release/desktop-nvidia-0.2`. Planux starts native Plaos by default. The
+UEFI builder accepts `--plaos` and `--weston` for the development preview.
+The last recognized `planux.desktop=plaos|weston` option wins.
 
 The desktop configuration defaults to GCC and G++ 15.3.0 for `cc` and
 `c++`. It uses the matching Linux x86-64 Buildroot SDK drivers with the
@@ -114,12 +111,10 @@ previously configured with Clang, use a fresh build directory when switching.
 It leaves the running desktop and system images untouched. The full system
 builder still needs the separate Linux host prerequisites listed above.
 
-Set `PLANUX_DESKTOP_SWAY=0` for both desktop and UEFI builds to omit Sway
-and wlroots. This profile has separate output and release paths containing
-`-no-sway` and rejects `--sway`. The `planux-session` package handles the
-desktop account, greeter handoff, seatd and D-Bus in both profiles. Weston
-still hosts the greeter. If Vulkan fails before the first confirmed frame
-without Sway installed, Plaos retries once with native software rendering.
+The desktop account uses Bash for interactive terminals with Readline Tab
+completion. System scripts keep Dash at `/bin/sh`. Weston hosts the greeter.
+If Vulkan fails before the first confirmed frame, Plaos retries once with
+native software rendering.
 An established session always returns to the login supervisor on exit.
 
 The [native Plaos session](../docs/plaos-native-session.md) runs its own
@@ -157,7 +152,7 @@ If any output fails to present at startup, the configured recovery path runs.
 The desktop starts with **潮汐 · 晨光**. Both coastal wallpapers are
 available under **墙纸 → 自然景观**. A saved desktop selection takes
 precedence. Login and the native Plaos lock use **潮汐 · 月色** from the
-system directory. The lock preview and Sway lock follow a custom desktop
+system directory. The lock preview follows a custom desktop
 selection when one is available.
 
 Press **Super+L** or use the desktop menu to lock. The native session checks
@@ -187,7 +182,7 @@ The EFI System Partition contains the Linux EFI stub. The kernel finds
 the ext4 root partition by GPT partition UUID. It includes USB mass
 storage, NVMe, AHCI, the firmware framebuffer and Intel, AMD and NVIDIA
 DRM drivers. NVIDIA hardware uses the official driver only.
-On the first Plaos or Sway launch, the Moonveil splash runs alongside
+On the first Plaos launch, the Moonveil splash runs alongside
 device discovery on a compatible 32-bit framebuffer. Its light bar loops
 until discovery finishes. The launcher stops it before Weston starts,
 even if the intro is still playing. A missing framebuffer skips the artwork.
@@ -197,7 +192,7 @@ with Qt 6 SVG. An optional output directory receives six seconds of preview fram
 
 ### Install or try Planux
 
-Plaos and Sway installation media open a graphical welcome screen. The
+Plaos installation media open a graphical welcome screen. The
 desktop uses Asia/Shanghai (UTC+08:00) and the existing language and keyboard
 defaults. **试用 Planux** opens a temporary desktop. The home directory and
 `/tmp` are held in memory. Log out to return to the installer. Save work to
@@ -283,7 +278,7 @@ python3 distro/tools/prepare-apple-wallpapers.py "$HOME/.cache/planux-dist/apple
 ```
 
 Copy the resulting directory to the desktop user's
-`~/.local/share/MacOSDesktopResearch/MacOS Desktop/apple-wallpaper-gallery/`
+`~/.local/share/Plaos/Plaos Desktop/apple-wallpaper-gallery/`
 and restart Plaos. If `XDG_DATA_HOME` is set, use that in place of
 `~/.local/share`. Keep the catalog and media local to that account and out of
 the system image and version control. Preserve an existing `media/` directory
@@ -295,7 +290,7 @@ to generate its full-size poster. Some movies are hundreds of megabytes.
 The helper does not fetch the separate classic HEIC collection. Without
 a gallery, local images and the photo picker remain available.
 
-### Plaos and Sway laptop sessions
+### Plaos laptop sessions
 
 Use the shared desktop filesystem. On first boot choose a local username,
 enter a nonempty password and confirm it. Passwords can use up to 511 UTF-8
@@ -313,26 +308,20 @@ login protocol tests. `bash distro/tests/greeter-account.sh` exercises
 user renaming and PAM in private Linux namespaces with disposable accounts.
 It requires unprivileged user namespaces, shadow-utils and Linux-PAM.
 
-To select Sway directly for a recovery disk, use the following command.
-
-```bash
-bash distro/build-uefi.sh --sway
-```
-
-Sway confirms that every active output has presented a lock frame before
+Plaos confirms that every active output has presented a lock frame before
 the power daemon sleeps. The compositor keeps the session covered until
 the sleep request ends. `doctor` reports the active renderer and the last
 sleep transition. Physical lid wake and external-display behavior depend
 on the notebook and its firmware.
 
-Set `PLANUX_UEFI_SWAP_MIB` for the default Plaos session or Sway to add a dedicated
+Set `PLANUX_UEFI_SWAP_MIB` for the default Plaos session to add a dedicated
 swap partition for disk hibernation. Choose enough space for the saved
 session. The hibernation variant has a separate output name and requires a
 USB drive that fits the expanded image.
 
 ### Desktop rendering
 
-With `PLANUX_UEFI_RENDERER=auto`, Weston and Sway select a GPU with a
+With `PLANUX_UEFI_RENDERER=auto`, Weston selects a GPU with a
 connected display and an accessible render node. They ignore disconnected
 cards. When several cards drive displays, the compositor manages routing.
 The compositor checks Vulkan support on the actual device. Planux includes
@@ -343,11 +332,10 @@ to include Crocus, Iris and ANV.
 | Component | First choice | First fallback | Software |
 | --- | --- | --- | --- |
 | Weston preview | Vulkan | GL | Pixman |
-| Sway | Vulkan | GLES2 | Pixman |
-| Qt Quick Shell under Weston or Sway | Vulkan/QRhi | OpenGL | Qt Quick software |
-| Native Plaos compositor and Shell | Vulkan/QRhi | Sway if installed, otherwise native software | Explicit software mode |
+| Qt Quick Shell under Weston | Vulkan/QRhi | OpenGL | Qt Quick software |
+| Native Plaos compositor and Shell | Vulkan/QRhi | Native software | Explicit software mode |
 
-Under Weston and Sway, Qt starts at the compositor's selected tier.
+Under Weston, Qt starts at the compositor's selected tier.
 The Shell validates its graphics API and Vulkan device internally and reports
 its first desktop frame to the launcher. Qt can retry inside the existing
 session. After startup a Shell failure does not trigger compositor fallback.
@@ -355,7 +343,7 @@ Pixman sessions disable WebKit DMA-BUF. Login and lock UIs retain software
 rendering. Native Plaos also verifies compositor presentation before accepting
 a session.
 
-If no usable display GPU is found, Weston and Sway default to software. Set `PLANUX_UEFI_RENDERER=gpu` to attempt acceleration
+If no usable display GPU is found, Weston defaults to software. Set `PLANUX_UEFI_RENDERER=gpu` to attempt acceleration
 explicitly or `PLANUX_UEFI_RENDERER=software` for recovery. Both sessions also
 accept `auto`, `gpu` or `software` in `/etc/planux-renderer`. A kernel option
 such as `planux.render=software` takes priority. Use `doctor` to see the
@@ -413,7 +401,7 @@ driving the desktop.
 Run `bash distro/tests/desktop-policy.sh` to verify session selection,
 shared paths and cache invalidation without building an image.
 Run `bash distro/tests/nvidia.sh` for the Buildroot configurations and
-Weston, Sway and Qt fallback tests. The latter also run separately with
+Weston and Qt fallback tests. The latter also run separately with
 `bash distro/tests/desktop-renderers.sh`. `bash distro/tests/nvidia-startup.sh` simulates PCI binding
 and driver initialization failures. With the official archive in the Buildroot download cache,
 `bash distro/tests/nvidia-userspace.sh` verifies firmware and loads the
@@ -425,11 +413,13 @@ These tests use temporary directories and never build images or load kernel modu
 ### Built-in desktop applications
 
 The native Plaos compositor runs the project's own text-input-v3 adapter
-and `macos-desktop-ime-engine` with librime and the Simplified Pinyin schema.
-Use the input menu or the configured shortcut (Ctrl+Space or Caps Lock by
-default) to switch between Pinyin and ABC. The user dictionary lives in
-`~/.local/share/macos-linux/ime/rime`. The Sway and Weston fallback sessions
-do not run the Plaos compositor or its input method.
+and `plaos-desktop-ime-engine` with librime and the Simplified Pinyin schema.
+The top bar shows 拼音 or ABC. Both the input menu and the configured
+shortcut (Ctrl+Space or Caps Lock by default) select the active input source.
+ABC releases the Rime sessions and passes physical keys through. Selecting
+Pinyin starts a fresh session. The user dictionary lives in
+`~/.local/share/plaos-linux/ime/rime`. The Weston preview
+does not run the Plaos compositor or its input method.
 
 The desktop follows the [Planux and Plaos window and menu convention](../docs/desktop-conventions.md).
 
@@ -469,16 +459,10 @@ These libraries run as native code with reduced isolation.
 The browser receives updates through Planux
 image builds. Right-click Plafox in the Dock to open a new window.
 
-In the Sway session, click a running application to focus its most recently
-used window. Right-click its icon to select a specific window, hide the app
-or use the window controls. By default, minimized external windows appear
-after the Dock divider with a yellow minus badge. Click one to restore it.
-**Super + −** also works as a scratchpad shortcut.
-
-Run `bash distro/tests/dock-windows.sh` as a regular Linux user to exercise
-the patched Plaos Dock and window models in an isolated headless Sway session.
-The test uses foot windows with test application IDs. It needs Sway, swaymsg,
-foot, patch, CMake, Ninja, a C++20 compiler, pkg-config, development files for
+Use the Dock menu to select a specific window or restore a minimized window.
+Run `bash distro/tests/dock-windows.sh` to check application identity, window
+snapshots, idle settings and process exit tracking offscreen. It needs patch,
+CMake, Ninja, a C++20 compiler, pkg-config and development files for
 GIO, X11, Wayland and Qt 6.4+ (Quick, Network, Test and Wayland support),
 Qt Quick QML modules and the SVG image plugin. It leaves system images untouched.
 
@@ -612,11 +596,10 @@ screenshots may go to the model. The application runs with the desktop
 user's filesystem and network permissions. Use non-sensitive test data.
 
 Open **plaverge** from the application launcher, or run `plaverge`
-from the desktop terminal. Select a subscription and enable **System
-Proxy** to use its local HTTP proxy. A new `codex` process uses that
-loopback proxy unless the terminal already has a proxy configured.
-plaverge runs its bundled Mihomo core as the desktop user. Planux's
-desktop integration provides HTTP and SOCKS proxying.
+from the desktop terminal. On a new installation, launching plaverge enables
+TUN with automatic routing when the kernel and core support it. It preserves
+an explicit off setting and an existing system proxy preference. To use only
+HTTP and SOCKS, switch off TUN and select **System Proxy** as needed.
 
 For a private build, put one HTTPS subscription URL in the Git-ignored
 `.private/plaverge.url` at the repository root. This embeds the credential
@@ -647,13 +630,16 @@ On a fresh Planux desktop, run `/bin/dash distro/tests/desktop-apps.sh`
 from a checkout to check installed application versions, the default web
 handler and the system theme.
 
-In Plaos and Sway sessions, PlaAgent CLI settings, login and sessions are stored in
+In Plaos sessions, PlaAgent CLI settings, login and sessions are stored in
 `/home/planux/.plaagent`, and plaverge data in
 `/home/planux/.local/share/io.github.clash-verge-rev.clash-verge-rev`.
 These persist on the UEFI system disk.
 Without a default URL, import a subscription on first use.
-This integration runs Mihomo as the desktop user. System service/TUN
-mode requires additional integration and is not enabled by this image.
+At login the supervisor runs `plaverge-tun --prepare`. It grants
+`CAP_NET_ADMIN` to the two root-owned Mihomo executables restricted to the
+planux group. The GUI runs without this capability. Run
+`/usr/libexec/plaverge-tun --check` as the desktop user to check the device
+and file permissions. Kernels without TUN retain HTTP/SOCKS support.
 
 ### Local subscription proxy
 
@@ -665,6 +651,23 @@ The release image contains no subscription.
 
 ## SSH and Git
 
+The installed desktop runs OpenSSH on TCP port 22 when the build has a
+client key. Place one Ed25519 **public** key in the ignored file
+`.private/planux-ssh.pub` at the repository root, or set
+`PLANUX_SSH_PUBLIC_KEY_FILE` to its path. Anyone with the corresponding
+private key can sign in to systems made from this build. For distribution
+set `PLANUX_SSH_PUBLIC_KEY_FILE=` to remove cached authorization and keep
+the listener off. Never copy a client private key into the build.
+
+The service skips installer and trial sessions. It starts when initial
+account setup succeeds, then at the login screen on subsequent boots.
+The server generates its Ed25519 host key locally. Verify the fingerprint
+with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the laptop.
+From a private IPv4 network, use `ssh username@address` with the desktop
+login name. Password and root logins are disabled. The log is in
+`/run/planux-sshd.log`. Removing `/etc/ssh/planux_authorized_keys`
+revokes the key for new logins and prevents startup on the next boot.
+
 The image includes the OpenSSH client (`ssh`, `scp`, `sftp`, and
 `ssh-keygen`) and Git with SSH and HTTPS transport. Connect to a network before
 using remote repositories.
@@ -675,7 +678,7 @@ ssh researcher@workstation.example.org
 git clone https://example.org/team/project.git
 ```
 
-The local root shell uses `/data` as its home. The Plaos and Sway desktop user
+The local root shell uses `/data` as its home. The Plaos desktop user
 uses `/home/planux`. Keep SSH keys in the account's `~/.ssh` directory
 and register the public key with the destination account. Use `git commit -m 'message'` for
 terminal commits. Git workflows that run shell scripts still depend on
@@ -710,8 +713,15 @@ wifi disconnect
 Add `--wpa3` for a WPA3 Personal network or `--open` for an open network.
 If more than one radio is present, select it with `wifi -i wlan0 scan`
 or `wifi -i wlan0 connect 'My Wi-Fi'`. Once associated, the client requests
-an IPv4 address, gateway, and DNS over DHCP. Network profiles are held in
-memory and a fresh boot requires connecting again.
+an IPv4 address, gateway, and DNS over DHCP. Installed systems save authenticated WPA2 and WPA3 profiles in
+`/etc/planux-wifi` with root-only access. WPA2 stores the derived PSK. WPA3
+requires a recoverable SAE secret. On graphical boots, the desktop launcher
+starts Wi-Fi after udev has assigned the interface names, before login.
+On console-only boots, PID 1 starts the worker directly. DHCP stays active
+in the background while the access point is out of range. Check
+`/run/planux-wifi-boot.log` as root for the graphical boot interface name.
+Open networks and installer sessions
+do not save credentials. Disconnecting leaves saved profiles intact.
 
 ## System diagnostics
 
@@ -745,7 +755,7 @@ for units, limitations and host-only tests.
 
 ## Sleep and disk hibernation
 
-Build the Plaos or Sway UEFI image with a dedicated swap partition using
+Build the Plaos UEFI image with a dedicated swap partition using
 `PLANUX_UEFI_SWAP_MIB`, then check the active resume swap with `doctor`.
 
 With resume swap active, `suspend` saves the session to disk before

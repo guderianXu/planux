@@ -7,27 +7,27 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
  };
  
 +// Non-linear memory planes in the exact DRM order, excluding plane 0
-+// (MacosDirectBuffer). Physical metadata planes are not color channels.
-+struct MacosVideoLayout {
++// (PlaosDirectBuffer). Physical metadata planes are not color channels.
++struct PlaosVideoLayout {
 +    uint32_t count = 2;
-+    MacosChromaPlane planes[3]{};
++    PlaosChromaPlane planes[3]{};
 +};
-+using MacosVideoModifierSink = void (*)(void *, uint32_t, uint64_t);
++using PlaosVideoModifierSink = void (*)(void *, uint32_t, uint64_t);
 +
- struct MacosVulkanOutputV1 {
-     uint32_t abi_version = MACOS_VULKAN_OUTPUT_ABI_VERSION;
-     uint32_t struct_size = sizeof(MacosVulkanOutputV1);
+ struct PlaosVulkanOutputV1 {
+     uint32_t abi_version = PLAOS_VULKAN_OUTPUT_ABI_VERSION;
+     uint32_t struct_size = sizeof(PlaosVulkanOutputV1);
 @@ -135,6 +143,10 @@
-     bool (*present_overlay)(void *, uint64_t, uint64_t, const MacosDirectBuffer *, int32_t x, int32_t y) = nullptr;
-     bool (*present_yuv)(void *, uint64_t, uint64_t, const MacosDirectBuffer *,
-                         const MacosChromaPlane *, int32_t x, int32_t y) = nullptr;
+     bool (*present_overlay)(void *, uint64_t, uint64_t, const PlaosDirectBuffer *, int32_t x, int32_t y) = nullptr;
+     bool (*present_yuv)(void *, uint64_t, uint64_t, const PlaosDirectBuffer *,
+                         const PlaosChromaPlane *, int32_t x, int32_t y) = nullptr;
 +    // Optional tail. Query while outputs are idle. No callbacks are retained.
-+    void (*video_modifiers)(void *, MacosVideoModifierSink, void *) = nullptr;
-+    bool (*present_modified)(void *, uint64_t, uint64_t, const MacosDirectBuffer *,
-+                             const MacosVideoLayout *, int32_t, int32_t) = nullptr;
++    void (*video_modifiers)(void *, PlaosVideoModifierSink, void *) = nullptr;
++    bool (*present_modified)(void *, uint64_t, uint64_t, const PlaosDirectBuffer *,
++                             const PlaosVideoLayout *, int32_t, int32_t) = nullptr;
  };
  #else
- typedef struct MacosVulkanOutputV1 MacosVulkanOutputV1;
+ typedef struct PlaosVulkanOutputV1 PlaosVulkanOutputV1;
 --- a/linux-desktop/rendering/video_dmabuf.h
 +++ b/linux-desktop/rendering/video_dmabuf.h
 @@ -23,16 +23,67 @@
@@ -52,7 +52,7 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
 +// A non-disjoint Vulkan import binds one complete allocation. Non-linear
 +// pitches describe tiles or metadata, so linear pitch*height is not a bound.
 +// The Vulkan driver validates the exact layout, then KMS tests the framebuffer.
-+inline bool validModified(const MacosDirectBuffer &y, const MacosVideoLayout &layout)
++inline bool validModified(const PlaosDirectBuffer &y, const PlaosVideoLayout &layout)
 +{
 +    if (!yuv(y.fourcc) || !y.width || !y.height || ((y.width | y.height) & 1)
 +        || y.width > 16384 || y.height > 16384 || uint64_t(y.width)*y.height > 67108864
@@ -76,10 +76,10 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
  // PRIME returns a per-file GEM handle. Duplicated plane fds may therefore
  // yield just one handle. Never close a handle belonging to a scanout pool.
  template<class Import, class Reserved, class Add, class Close>
- uint32_t framebuffer(const MacosDirectBuffer &y, const MacosChromaPlane *uv,
+ uint32_t framebuffer(const PlaosDirectBuffer &y, const PlaosChromaPlane *uv,
 -                     Import import, Reserved reserved, Add add, Close close)
 +                     Import import, Reserved reserved, Add add, Close close,
-+                     const MacosVideoLayout *layout = nullptr)
++                     const PlaosVideoLayout *layout = nullptr)
  {
      uint32_t handles[4]{}, strides[4]{y.stride}, offsets[4]{y.offset};
      uint64_t modifiers[4]{y.modifier};
@@ -238,7 +238,7 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
 -    bool queueVideoOverlay(int index, uint32_t primary, uint32_t video, QRect local, quint64 token, uint32_t format = DRM_FORMAT_XRGB8888);
 +    bool queueVideoOverlay(int index, uint32_t primary, uint32_t video, QRect local, quint64 token, uint32_t format = DRM_FORMAT_XRGB8888,
 +                           uint64_t modifier = DRM_FORMAT_MOD_LINEAR);
-+    void videoModifiers(MacosVideoModifierSink sink, void *context);
++    void videoModifiers(PlaosVideoModifierSink sink, void *context);
      bool queueLocalFramebuffer(int index, uint32_t fb, quint64 token, QString *error);
      void setLocalRendering(bool local) { m_localRendering = local; }
      bool supportsFormatModifier(uint32_t format, uint64_t modifier) const;
@@ -251,7 +251,7 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
 -bool DrmOutput::queueVideoOverlay(int index, uint32_t primary, uint32_t video, QRect local, quint64 token, uint32_t format)
 +// A preference, not a promise of scanout. Re-check the exact destination
 +// and plane at admission, including after hotplug and resume.
-+void DrmOutput::videoModifiers(MacosVideoModifierSink sink, void *context)
++void DrmOutput::videoModifiers(PlaosVideoModifierSink sink, void *context)
 +{
 +    if (!sink || m_paused || m_changing || m_scanoutSealed) return;
 +    std::vector<VideoPlane::Pair> seen;
@@ -305,7 +305,7 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
          destroyOwnershipPool();
      }
  
-+    void videoModifiers(MacosVideoModifierSink sink, void *context) {
++    void videoModifiers(PlaosVideoModifierSink sink, void *context) {
 +        if (m_localCount < 2) return;
 +        if (auto *group = m_integration ? m_integration->scanoutGroup() : nullptr)
 +            group->videoModifiers(sink,context);
@@ -316,9 +316,9 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
 @@ -288,7 +293,7 @@
  
      template<class Import, class Flip>
-     bool submitDirect(uint64_t token, uint64_t generation, const MacosDirectBuffer &buffer,
--                      Import import, Flip flip, QRect overlay = {}, const MacosChromaPlane *uv = nullptr)
-+                      Import import, Flip flip, QRect overlay = {}, const MacosChromaPlane *uv = nullptr, const MacosVideoLayout *layout = nullptr)
+     bool submitDirect(uint64_t token, uint64_t generation, const PlaosDirectBuffer &buffer,
+-                      Import import, Flip flip, QRect overlay = {}, const PlaosChromaPlane *uv = nullptr)
++                      Import import, Flip flip, QRect overlay = {}, const PlaosChromaPlane *uv = nullptr, const PlaosVideoLayout *layout = nullptr)
      {
          if (!token || uint32_t(token >> 56) != m_slot || m_pendingToken || m_kmsQueuedToken || !m_configured
              || m_paused || m_detaching || m_deviceRevoked || m_scanoutFrozen
@@ -337,8 +337,8 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
      }
  
      bool presentDirect(VulkanOutputAllocator &root, uint64_t token, uint64_t generation,
--                       const MacosDirectBuffer *buffer, QRect overlay = {}, const MacosChromaPlane *uv = nullptr)
-+                       const MacosDirectBuffer *buffer, QRect overlay = {}, const MacosChromaPlane *uv = nullptr, const MacosVideoLayout *layout = nullptr)
+-                       const PlaosDirectBuffer *buffer, QRect overlay = {}, const PlaosChromaPlane *uv = nullptr)
++                       const PlaosDirectBuffer *buffer, QRect overlay = {}, const PlaosChromaPlane *uv = nullptr, const PlaosVideoLayout *layout = nullptr)
      {
          auto *group = m_integration ? m_integration->scanoutGroup() : nullptr;
          auto *output = m_slot ? m_localHead : group;
@@ -365,20 +365,20 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
 @@ -959,6 +966,17 @@
        }}
  {
-     m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, MacosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const MacosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { auto *a = f ? getAllocator(p)->owner(f->token) : nullptr; return a && a->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, MacosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
-+    m_contract.video_modifiers = [](void *p, MacosVideoModifierSink sink, void *context) {
+     m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, PlaosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const PlaosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { auto *a = f ? getAllocator(p)->owner(f->token) : nullptr; return a && a->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, PlaosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
++    m_contract.video_modifiers = [](void *p, PlaosVideoModifierSink sink, void *context) {
 +        getAllocator(p)->videoModifiers(sink,context);
 +    };
-+    m_contract.present_modified = [](void *p, uint64_t token, uint64_t generation, const MacosDirectBuffer *b,
-+                                      const MacosVideoLayout *layout, int32_t x, int32_t y) {
++    m_contract.present_modified = [](void *p, uint64_t token, uint64_t generation, const PlaosDirectBuffer *b,
++                                      const PlaosVideoLayout *layout, int32_t x, int32_t y) {
 +        auto *root = getAllocator(p);
 +        auto *a = root->owner(token);
 +        if (!a || !b || !layout || x < 0 || y < 0 || ((x | y) & 1) || !b->width || !b->height
 +            || uint64_t(x) + b->width > INT32_MAX || uint64_t(y) + b->height > INT32_MAX) return false;
 +        return a->presentDirect(*root, token, generation, b, QRect(x,y,int(b->width),int(b->height)), nullptr, layout);
 +    };
-     m_contract.present_yuv = [](void *p, uint64_t token, uint64_t generation, const MacosDirectBuffer *b,
-                                  const MacosChromaPlane *uv, int32_t x, int32_t y) {
+     m_contract.present_yuv = [](void *p, uint64_t token, uint64_t generation, const PlaosDirectBuffer *b,
+                                  const PlaosChromaPlane *uv, int32_t x, int32_t y) {
          auto *root = getAllocator(p);
 --- a/linux-desktop/native-session/vulkan_dmabuf_import.h
 +++ b/linux-desktop/native-session/vulkan_dmabuf_import.h
@@ -508,10 +508,10 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
 +++ b/linux-desktop/compositor/gpu_dmabuf_server.h
 @@ -10,6 +10,8 @@
  class QWaylandBufferRef;
- struct MacosDirectBuffer;
- struct MacosChromaPlane;
-+struct MacosVideoLayout;
-+struct MacosVulkanOutputV1;
+ struct PlaosDirectBuffer;
+ struct PlaosChromaPlane;
++struct PlaosVideoLayout;
++struct PlaosVulkanOutputV1;
  class GpuDmabufServer
  {
    public:
@@ -520,12 +520,12 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
      void removeScene(QQuickWindow *);
      ~GpuDmabufServer();
 -    bool initialize(QString *error);
-+    bool initialize(QString *error, const MacosVulkanOutputV1 *output = nullptr);
-+    void refreshVideoFeedback(const MacosVulkanOutputV1 *);
++    bool initialize(QString *error, const PlaosVulkanOutputV1 *output = nullptr);
++    void refreshVideoFeedback(const PlaosVulkanOutputV1 *);
      QJsonObject statistics() const;
-     static bool directBuffer(const QWaylandBufferRef &, QQuickWindow *, bool opaque, MacosDirectBuffer *,
--                             MacosChromaPlane *chroma = nullptr);
-+                             MacosChromaPlane *chroma = nullptr, MacosVideoLayout *layout = nullptr);
+     static bool directBuffer(const QWaylandBufferRef &, QQuickWindow *, bool opaque, PlaosDirectBuffer *,
+-                             PlaosChromaPlane *chroma = nullptr);
++                             PlaosChromaPlane *chroma = nullptr, PlaosVideoLayout *layout = nullptr);
 +    static bool needsVideoRefresh(const QWaylandBufferRef &, QSGTexture *);
      static bool videoBuffer(const QWaylandBufferRef &);
      static QSGTexture *chromaTexture(QSGTexture *luma, bool *tenBit);
@@ -534,10 +534,10 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
 +++ b/linux-desktop/compositor/direct_scanout.h
 @@ -32,7 +32,8 @@
      Marker *marker = nullptr;
-     MacosDirectBuffer buffer{};
-     MacosChromaPlane chroma{};
+     PlaosDirectBuffer buffer{};
+     PlaosChromaPlane chroma{};
 -    bool allowYuv = false;
-+    MacosVideoLayout layout{};
++    PlaosVideoLayout layout{};
 +    bool allowYuv = false, allowModified = false;
      bool top = false;
      ~Probe() { if (buffer.lease) buffer.release(buffer.lease); }
@@ -577,13 +577,13 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
  }
 @@ -1159,8 +1159,11 @@
          && monotonicNs() >= state.overlayRetryNs
-         && m_outputContract->struct_size >= offsetof(MacosVulkanOutputV1, present_yuv)
+         && m_outputContract->struct_size >= offsetof(PlaosVulkanOutputV1, present_yuv)
          && m_outputContract->present_overlay;
--    probe.allowYuv = probe.allowOverlay && m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
+-    probe.allowYuv = probe.allowOverlay && m_outputContract->struct_size >= sizeof(PlaosVulkanOutputV1)
 +    probe.allowYuv = probe.allowOverlay
-+        && m_outputContract->struct_size >= offsetof(MacosVulkanOutputV1, video_modifiers)
++        && m_outputContract->struct_size >= offsetof(PlaosVulkanOutputV1, video_modifiers)
          && m_outputContract->present_yuv;
-+    probe.allowModified = probe.allowYuv && m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
++    probe.allowModified = probe.allowYuv && m_outputContract->struct_size >= sizeof(PlaosVulkanOutputV1)
 +        && m_outputContract->present_modified;
      probe.skipForeign = m_overlayEnabled && index >= 0;
      if (index >= 0 && (m_directEnabled || m_overlayEnabled) && m_gpuClients) {
@@ -659,13 +659,13 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
 +    std::shared_ptr<Buffer> aux[2];
 +    std::atomic<quint64> commits{0};
 +    bool modified() const { return chroma && modifier != DRM_FORMAT_MOD_LINEAR; }
-+    MacosVideoLayout layout() const {
-+        MacosVideoLayout out;
++    PlaosVideoLayout layout() const {
++        PlaosVideoLayout out;
 +        out.planes[0] = chroma->uv();
 +        for (const auto &p : aux) if (p) out.planes[out.count++ - 1] = p->uv();
 +        return out;
 +    }
-     MacosChromaPlane uv() const { return {fd, stride, offset, modifier}; }
+     PlaosChromaPlane uv() const { return {fd, stride, offset, modifier}; }
      ProducerFenceDeadline producerDeadline;
      ~Buffer();
 @@ -82,6 +91,8 @@
@@ -817,7 +817,7 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
          return;
 @@ -425,7 +467,7 @@
      }
-     const MacosDirectBuffer layout{b->fd, uint32_t(width), uint32_t(height), format,
+     const PlaosDirectBuffer layout{b->fd, uint32_t(width), uint32_t(height), format,
                                     b->stride, b->offset, b->modifier};
 -    if (video ? !VideoDmaBuf::valid(layout, b->chroma->uv()) :
 +    if (video ? (!modified && !VideoDmaBuf::valid(layout, b->chroma->uv())) :
@@ -1004,7 +1004,7 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
      d->state->scenes.remove(window);
  }
 -bool GpuDmabufServer::initialize(QString *error)
-+bool GpuDmabufServer::initialize(QString *error, const MacosVulkanOutputV1 *output)
++bool GpuDmabufServer::initialize(QString *error, const PlaosVulkanOutputV1 *output)
  {
      auto s = d->state;
      auto *native = static_cast<const QRhiVulkanNativeHandles *>(s->rhi->nativeHandles());
@@ -1012,7 +1012,7 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
              && sampledLinear(VK_FORMAT_R16G16_UNORM, QRhiTexture::RG16))
              s->formats.append({DRM_FORMAT_P010,VK_FORMAT_R16_UNORM,QRhiTexture::R16,false,DRM_FORMAT_MOD_LINEAR});
      }
-+    if (output && output->struct_size >= sizeof(MacosVulkanOutputV1)
++    if (output && output->struct_size >= sizeof(PlaosVulkanOutputV1)
 +        && output->video_modifiers && output->present_modified && !s->formats.isEmpty()
 +        && qEnvironmentVariable("PLANUX_YUV_DMABUF") != QStringLiteral("0")
 +        && qEnvironmentVariable("PLANUX_VIDEO_MODIFIERS") != QStringLiteral("0")) {
@@ -1053,12 +1053,12 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
      s->active = true;
      return true;
 +}
-+void GpuDmabufServer::refreshVideoFeedback(const MacosVulkanOutputV1 *output)
++void GpuDmabufServer::refreshVideoFeedback(const PlaosVulkanOutputV1 *output)
 +{
 +    // The device format table stays immutable across modesets. Only the
 +    // tranche indices change. Previously advertised buffers remain importable
 +    // for v3 clients and for commits already in flight at unplug.
-+    if (!output || output->struct_size < sizeof(MacosVulkanOutputV1) ||
++    if (!output || output->struct_size < sizeof(PlaosVulkanOutputV1) ||
 +        !output->video_modifiers || !output->present_modified ||
 +        qEnvironmentVariable("PLANUX_VIDEO_MODIFIERS") == QStringLiteral("0") ||
 +        qEnvironmentVariable("PLANUX_YUV_DMABUF") == QStringLiteral("0")) return;
@@ -1084,9 +1084,9 @@ Negotiate tiled and compressed decoder buffers with KMS and Vulkan.
      s->pool = VK_NULL_HANDLE;
  }
  bool GpuDmabufServer::directBuffer(const QWaylandBufferRef &ref, QQuickWindow *window,
--                                   bool opaque, MacosDirectBuffer *out, MacosChromaPlane *chroma)
-+                                   bool opaque, MacosDirectBuffer *out, MacosChromaPlane *chroma,
-+                                   MacosVideoLayout *layout)
+-                                   bool opaque, PlaosDirectBuffer *out, PlaosChromaPlane *chroma)
++                                   bool opaque, PlaosDirectBuffer *out, PlaosChromaPlane *chroma,
++                                   PlaosVideoLayout *layout)
  {
      auto b = lookup(ref.wl_buffer());
      auto state = b ? b->state.lock() : nullptr;

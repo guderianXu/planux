@@ -27,6 +27,7 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 python3 "$root/distro/tests/plaos-qt-vulkan.py" "$build" "$work/qtgui"
 git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
+python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
 for patch in "$pkg"/[0-9]*.patch; do
     patch --forward --batch --fuzz=0 -s -p1 < "$patch"
 done

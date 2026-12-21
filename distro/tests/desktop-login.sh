@@ -14,6 +14,11 @@ sed -e '/^mkdir -p \/dev\/shm/,/^"\$shm_mounted"/d' \
     -e "s@/run/planux-desktop/control.sock@$tmp/menu.sock@g; s@/run/@$tmp/run/@g" \
     "$src/package/planux-session/planux-session" > supervisor
 mkdir run
+cat > bin/planux-sshd <<'EOF'
+#!/bin/dash
+echo ssh >> ssh-events
+exit "${SSH_RESULT:-0}"
+EOF
 cat > bin/planux-greeter <<'EOF'
 #!/bin/dash
 echo greeter >> events
@@ -71,18 +76,18 @@ chmod +x bin/*
 check() {
     local rc=0
     : > events
+    : > ssh-events
     PLANUX_DESKTOP="$1" WAYLAND_DISPLAY=old dash supervisor || rc=$?
     [[ $rc == "$2" && $(paste -sd, events) == "$3" ]]
     [[ ! -e run/seatd.sock && ! -e menu.sock ]]
 }
 GREETER_RESULT=7 check plaos 7 greeter
+[[ $(wc -l < ssh-events) == 1 ]]
+SSH_RESULT=1 check plaos 0 greeter,prepare,plaos
+[[ $(wc -l < ssh-events) == 2 ]]
 check plaos 0 greeter,prepare,plaos
 SESSION_RESULT=9 check plaos 9 greeter,prepare,plaos
 check plaos 0 greeter,prepare,plaos
-check sway 0 greeter,prepare,plaos
-touch bin/planux-run-sway
-chmod +x bin/planux-run-sway
-check sway 0 greeter,prepare,sway
 touch media
 GREETER_RESULT=7 check plaos 7 private,greeter
 check plaos 0 private,greeter,home,owner,tmp,prepare,plaos

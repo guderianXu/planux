@@ -1,0 +1,324 @@
+--- a/linux-desktop/compositor/text_input_v3_adapter.h
++++ b/linux-desktop/compositor/text_input_v3_adapter.h
+@@ -56,7 +56,11 @@
+     ~TextInputV3Adapter() override;
+ 
+     bool available() const { return m_available; }
+-    bool chineseModeEnabled() const { return m_chineseModeEnabled; }
++    enum class InputSource { Abc, Pinyin };
++    bool chineseModeEnabled() const { return m_source == InputSource::Pinyin; }
++    QString inputSource() const { return chineseModeEnabled() ? QStringLiteral("pinyin") : QStringLiteral("abc"); }
++    void selectInputSource(const QString &source);
++    void cycleInputSource();
+     void setChineseModeEnabled(bool enabled);
+     bool visible() const { return m_visible; }
+     QString preedit() const { return m_preedit; }
+@@ -342,7 +346,7 @@
+     bool m_verticalCandidates = false;
+     bool m_capsToggleEnabled = true;
+     bool m_controlSpaceToggleEnabled = true;
+-    bool m_chineseModeEnabled = true;
++    InputSource m_source = InputSource::Pinyin;
+     bool m_visible = false;
+     bool m_inReplay = false;
+     bool m_stopping = false;
+--- a/linux-desktop/compositor/text_input_v3_adapter.cpp
++++ b/linux-desktop/compositor/text_input_v3_adapter.cpp
+@@ -223,8 +223,35 @@
+ 
+ void TextInputV3Adapter::setChineseModeEnabled(bool enabled)
+ {
+-    if (m_chineseModeEnabled == enabled) return;
+-    m_chineseModeEnabled = enabled;
++    selectInputSource(enabled ? QStringLiteral("pinyin") : QStringLiteral("abc"));
++}
++
++void TextInputV3Adapter::cycleInputSource()
++{
++    selectInputSource(chineseModeEnabled() ? QStringLiteral("abc") : QStringLiteral("pinyin"));
++}
++
++void TextInputV3Adapter::selectInputSource(const QString &source)
++{
++    if (source != QStringLiteral("abc") && source != QStringLiteral("pinyin")) return;
++    const auto next = source == QStringLiteral("abc") ? InputSource::Abc : InputSource::Pinyin;
++    if (m_source == next) return;
++    m_source = next;
++    const bool enabled = chineseModeEnabled();
++    // ABC is the physical keyboard. Retire Rime sessions, including those
++    // still awaiting creation. Late replies cannot affect a new selection.
++    for (Context *item : std::as_const(m_contexts)) {
++        if (item->retired) continue;
++        if (enabled) {
++            if (item->enabled && !isSensitive(item)) createSession(item);
++        } else if (item->sessionReady || item->createPending) {
++            const QString oldToken = item->token;
++            item->token = newToken();
++            item->sessionReady = false;
++            sendHelper({{QStringLiteral("op"), QStringLiteral("destroy")},
++                        {QStringLiteral("token"), oldToken}}, item, QStringLiteral("destroy"));
++        }
++    }
+     emit chineseModeEnabledChanged();
+     Context *context = activeContext();
+     if (!enabled && context) {
+@@ -373,7 +400,7 @@
+                 bookkeeping.localSurface = context ? context->surface : nullptr;
+                 if (!hasModifier) {
+                     QPointer<TextInputV3Adapter> alive(this);
+-                    setChineseModeEnabled(!m_chineseModeEnabled);
++                    cycleInputSource();
+                     if (!alive) return true;
+                 }
+                 ++m_locallyConsumedPressCount;
+@@ -396,7 +423,7 @@
+             bookkeeping.localSurface = context ? context->surface : nullptr;
+             ++m_locallyConsumedPressCount;
+             QPointer<TextInputV3Adapter> alive(this);
+-            setChineseModeEnabled(!m_chineseModeEnabled);
++            cycleInputSource();
+             if (!alive) return true;
+             emit keyBookkeepingChanged();
+             if (alive) publishTelemetry();
+@@ -419,7 +446,7 @@
+         if (m_keyBookkeeping.contains(identity))
+             return handleKeyRelease(key, context);
+     }
+-    if (!context || !contextIsLive(context) || !m_chineseModeEnabled || isSensitive(context)) {
++    if (!context || !contextIsLive(context) || !chineseModeEnabled() || isSensitive(context)) {
+         return QObject::eventFilter(watched, event);
+     }
+     if (usesRawKeyboardPath(key)) return QObject::eventFilter(watched, event);
+@@ -536,7 +563,7 @@
+             return false;
+         }
+         if (!context || !contextIsLive(context) || isSensitive(context)
+-            || !m_chineseModeEnabled || !m_available || context->sessionReady
++            || !chineseModeEnabled() || !m_available || context->sessionReady
+             || !context->createPending || context->startupBypass
+             || m_helper->state() != QProcess::Running) return false;
+     }
+@@ -586,7 +613,7 @@
+     const bool live = context && context->generation == owner.generation
+         && context->surface == owner.surface && contextIsLive(context) && !isSensitive(context);
+     if (context && !submit) context->startupBypass = true;
+-    if (submit && live && m_chineseModeEnabled && context->sessionReady) {
++    if (submit && live && chineseModeEnabled() && context->sessionReady) {
+         // Preserve wire order using the same non-signalling key submission
+         // path, without re-entering popup UI callbacks while draining. The
+         // original context/generation remains the owner of every request.
+@@ -798,7 +825,7 @@
+         if (it != m_keyBookkeeping.cend() && it->numericHold) return true;
+     }
+     if (!context || !m_available || !context->sessionReady || isSensitive(context)
+-        || !m_chineseModeEnabled || m_preedit.isEmpty() || m_candidates.isEmpty()) {
++        || !chineseModeEnabled() || m_preedit.isEmpty() || m_candidates.isEmpty()) {
+         if (isExpandedDigit && !event->isAutoRepeat())
+             return runLocalKeyAction(event, context, true, [] { return true; });
+         return false;
+@@ -1159,6 +1186,7 @@
+         return;
+     }
+     if (pending.operation == QStringLiteral("destroy")) {
++        if (pending.token != context->token) return;
+         context->sessionReady = false;
+         publishTelemetry();
+         return;
+@@ -1352,7 +1380,7 @@
+ 
+ void TextInputV3Adapter::createSession(Context *context)
+ {
+-    if (!context || context->sessionReady || !m_available || context->token.isEmpty()) return;
++    if (!chineseModeEnabled() || !context || context->sessionReady || !m_available || context->token.isEmpty()) return;
+     QJsonObject request{{QStringLiteral("op"), QStringLiteral("create")},
+                         {QStringLiteral("token"), context->token}};
+     sendHelper(request, context, QStringLiteral("create"));
+@@ -1600,7 +1628,8 @@
+                       {QStringLiteral("helperQuarantined"), m_helperQuarantined},
+                       {QStringLiteral("retainedKeyEventCount"), retainedKeyEvents()},
+                       {QStringLiteral("ownedKeyCount"), ownedKeyCount()},
+-                      {QStringLiteral("chineseModeEnabled"), m_chineseModeEnabled},
++                      {QStringLiteral("inputSource"), inputSource()},
++                      {QStringLiteral("chineseModeEnabled"), chineseModeEnabled()},
+                       {QStringLiteral("expandedSelectedIndex"), m_expandedSelectedIndex},
+                       {QStringLiteral("expandedGridColumns"), expandedGridColumns()},
+                       {QStringLiteral("locallyConsumedPressCount"), m_locallyConsumedPressCount},
+@@ -1996,7 +2025,7 @@
+ {
+     Context *context = activeContext();
+     if (!context || !context->sessionReady || isSensitive(context)
+-        || !m_chineseModeEnabled || offset < 0 || offset > 4095
++        || !chineseModeEnabled() || offset < 0 || offset > 4095
+         || m_expandedCandidatesLoading) return false;
+     const StartupOwner owner{context->id, context->generation, context->surface};
+     QPointer<TextInputV3Adapter> alive(this);
+@@ -2005,7 +2034,7 @@
+         Context *current = findContext(owner.contextId);
+         return current && current->generation == owner.generation && current->surface == owner.surface
+             && contextIsLive(current) && !isSensitive(current) && current->sessionReady
+-            && m_available && m_chineseModeEnabled ? current : nullptr;
++            && m_available && chineseModeEnabled() ? current : nullptr;
+     };
+     ++m_expandedCandidatesEpoch;
+     setExpandedCandidatesVisibleInternal(true);
+@@ -2110,7 +2139,7 @@
+ {
+     Context *context = activeContext();
+     if (!context || !context->sessionReady || isSensitive(context)
+-        || !m_chineseModeEnabled || !m_expandedCandidatesVisible
++        || !chineseModeEnabled() || !m_expandedCandidatesVisible
+         || m_expandedCandidatesLoading || index < 0
+         || revision <= 0 || revision != m_expandedCandidatesRevision) return false;
+     bool served = false;
+--- a/linux-desktop/compositor/compositor_control.h
++++ b/linux-desktop/compositor/compositor_control.h
+@@ -66,7 +66,7 @@
+ 
+ signals:
+     void screenshotAppearance(const QVariantMap &appearance);
+-    void inputModeRequested(bool chinese);
++    void inputSourceRequested(const QString &source);
+     void wallpaperRequested(const QString &mediaId);
+     void authenticatedShell(qint64 pid);
+     void ownedShellDisconnected();
+--- a/linux-desktop/compositor/compositor_control.cpp
++++ b/linux-desktop/compositor/compositor_control.cpp
+@@ -523,9 +523,10 @@
+         }
+         QJsonObject extra;
+         extra.insert(QStringLiteral("epoch"), m_epoch);
++        if (isOwnedShell(&state)) extra.insert(QStringLiteral("inputSource"), m_inputSource);
+         reply(socket, id, true, {}, extra);
+         if(!state.captureOnly)sendSnapshot(socket);
+-        if (socket == m_ownedShellSocket) sendInputSource();
++
+         if (!state.observer && m_ownedShell && state.peerPid == m_ownedShell->processId())
+             emit authenticatedShell(state.peerPid);
+         return;
+@@ -621,7 +622,7 @@
+             reject(socket, id, QStringLiteral("input-source-unavailable"));
+             return;
+         }
+-        emit inputModeRequested(source == "pinyin");
++        emit inputSourceRequested(source);
+         reply(socket, id, true);
+         return;
+     }
+--- a/linux-desktop/compositor/compositor_application.cpp
++++ b/linux-desktop/compositor/compositor_application.cpp
+@@ -463,8 +463,8 @@
+         auto *keymap = seat->keymap();
+         if (keymap) {
+             QString options = keymap->options();
+-            if (!options.split(QLatin1Char(':')).contains(QStringLiteral("caps:none"))) {
+-                if (!options.isEmpty()) options += QLatin1Char(':');
++            if (!options.split(QLatin1Char(',')).contains(QStringLiteral("caps:none"))) {
++                if (!options.isEmpty()) options += QLatin1Char(',');
+                 options += QStringLiteral("caps:none");
+                 keymap->setOptions(options);
+             }
+@@ -654,11 +654,11 @@
+         // Send only the source, never composition text or surrounding text.
+         const auto publishSource = [control, ime] {
+             control->setInputSource(!ime->available() ? QStringLiteral("unavailable")
+-                : ime->chineseModeEnabled() ? QStringLiteral("pinyin") : QStringLiteral("abc"));
++                : ime->inputSource());
+         };
+         connect(ime, &TextInputV3Adapter::availableChanged, control, publishSource);
+         connect(ime, &TextInputV3Adapter::chineseModeEnabledChanged, control, publishSource);
+-        connect(control, &CompositorControl::inputModeRequested, ime, &TextInputV3Adapter::setChineseModeEnabled);
++        connect(control, &CompositorControl::inputSourceRequested, ime, &TextInputV3Adapter::selectInputSource);
+         publishSource();
+     }
+     auto *coreShortcutFilter = new CoreShortcutFilter(registry, &compositor);
+--- a/linux-desktop/src/applications/qt_compositor_backend.cpp
++++ b/linux-desktop/src/applications/qt_compositor_backend.cpp
+@@ -406,6 +406,11 @@
+             return;
+         }
+         m_authenticated = true;
++        const auto source = object.value("inputSource").toString();
++        if (source == "abc" || source == "pinyin" || source == "unavailable") {
++            m_inputSource = source;
++            emit inputSourceChanged();
++        }
+         if (!m_requestedWallpaper.isEmpty()) setWslWallpaper(m_requestedWallpaper);
+         m_retryTimer.stop();
+         setMessage(QStringLiteral("owned Qt compositor control active"), true);
+--- a/linux-desktop/qml/PlaosDesktop/InputSourceTrigger.qml
++++ b/linux-desktop/qml/PlaosDesktop/InputSourceTrigger.qml
+@@ -5,20 +5,20 @@
+     objectName: "inputSourceTrigger"
+     required property var controller
+     readonly property string source: controller ? controller.inputSource : ""
+-    visible: source !== ""
+-    width: 34
++    // Keep the input menu discoverable during login and Shell reconnect.
++    width: 46
+     accessibleName: source === "pinyin" ? "输入法，简体拼音"
+                   : source === "abc" ? "输入法，ABC" : "拼音暂不可用"
+     Rectangle {
+         anchors.centerIn: parent
+-        width: 22
+-        height: 17
++        width: 38
++        height: 19
+         radius: 5
+         color: "#edf6f8fd"
+         Text {
+             objectName: "inputSourceLabel"
+             anchors.centerIn: parent
+-            text: trigger.source === "pinyin" ? "拼" : trigger.source === "abc" ? "A" : "…"
++            text: trigger.source === "pinyin" ? "拼音" : trigger.source === "abc" ? "ABC" : "键盘"
+             font.pixelSize: 12
+             font.weight: Font.Bold
+             color: "#374253"
+--- a/linux-desktop/qml/PlaosDesktop/InputSourcePopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/InputSourcePopup.qml
+@@ -46,7 +46,7 @@
+     Text {
+         anchors.centerIn: parent
+         visible: !menu.ready
+-        text: "拼音暂不可用"
++        text: menu.source === "unavailable" ? "拼音暂不可用，使用 ABC" : "输入法服务未连接"
+         color: ThemeTokens.textStrong
+         font.pixelSize: WindowStyle.detailSize
+     }
+--- a/linux-desktop/compositor/tests/test_text_input_v3_adapter.cpp
++++ b/linux-desktop/compositor/tests/test_text_input_v3_adapter.cpp
+@@ -111,6 +111,35 @@
+         peer.pump();
+         const QVector<QPair<uint32_t, uint32_t>> expected{{92, 1}};
+         QCOMPARE(peer.rawKeys, expected);
++    }
++
++    void capsSwitchesInputSourceAndRetiresPinyin()
++    {
++        WireCompositor compositor;
++        DelayedTextInputHelper helper;
++        helper.flag(QStringLiteral("release"));
++        const QString path = helper.dir.filePath(QStringLiteral("state.json"));
++        TextInputV3Adapter adapter(&compositor, nullptr, helper.program, path);
++        RecordingQuickWindow window;
++        adapter.attachScene(&window, nullptr);
++        QTRY_VERIFY(adapter.available());
++        TextInputWirePeer peer(compositor);
++        peer.enable();
++        QTRY_VERIFY(sessionReady(path));
++        sendLetter(window, Qt::Key_N, QEvent::KeyPress);
++        sendLetter(window, Qt::Key_N, QEvent::KeyRelease);
++        QTRY_VERIFY(!adapter.preedit().isEmpty());
++        for (auto type : {QEvent::KeyPress, QEvent::KeyPress, QEvent::KeyRelease}) {
++            auto key = keyEvent(type);
++            QCoreApplication::sendEvent(&window, &key);
++        }
++        QCOMPARE(adapter.inputSource(), QStringLiteral("abc"));
++        QVERIFY(adapter.preedit().isEmpty());
++        QTRY_VERIFY(!sessionReady(path));
++        adapter.selectInputSource(QStringLiteral("pinyin"));
++        QTRY_VERIFY(sessionReady(path));
++        QCOMPARE(adapter.inputSource(), QStringLiteral("pinyin"));
++        QCOMPARE(window.capsEvents, 0);
+     }
+ 
+     void localCollapseReservesBeforeCapacityCallback()

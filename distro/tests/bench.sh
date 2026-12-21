@@ -17,8 +17,8 @@ done
 
 # Use a fixed elapsed time so timing jitter cannot change the expected delta.
 mkdir -p proc/{40,41} sys/class/power_supply/{BAT0,mouse} run/planux-session
-ln -s /usr/bin/macos-desktop-shell proc/40/exe
-ln -s /usr/bin/macos-desktop-compositor proc/41/exe
+ln -s /usr/bin/plaos-desktop-shell proc/40/exe
+ln -s /usr/bin/plaos-desktop-compositor proc/41/exe
 for pid in 40 41; do
     printf '%s (test ) name) S 0 0 0 0 0 0 0 0 0 0 10 5 0 0 0 0 0 0 123\n' "$pid" > "proc/$pid/stat"
     printf 'Rss: 8192 kB\nPss: 2048 kB\n' > "proc/$pid/smaps_rollup"

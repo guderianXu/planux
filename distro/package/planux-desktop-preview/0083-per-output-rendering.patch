@@ -8,11 +8,11 @@
 +    // Zero selects the original single-target API. Tokens route all subsequent
 +    // operations, including cancellation, independently of acquisition order.
 +    bool (*select_outputs)(void *platform, uint32_t count) = nullptr;
-+    bool (*acquire_output)(void *platform, uint32_t index, MacosVulkanOutputFrame *,
++    bool (*acquire_output)(void *platform, uint32_t index, PlaosVulkanOutputFrame *,
 +                           char *error, size_t error_size) = nullptr;
  };
  #else
- typedef struct MacosVulkanOutputV1 MacosVulkanOutputV1;
+ typedef struct PlaosVulkanOutputV1 PlaosVulkanOutputV1;
 --- a/linux-desktop/native-session/drm_output.h
 +++ b/linux-desktop/native-session/drm_output.h
 @@ -68,7 +68,7 @@
@@ -140,9 +140,9 @@
          // A follower can finish last on a different clock and sequence.
          sequence = sec = usec = 0;
      }
-     const MacosVulkanPresentationTiming timing{sequence, sec, usec,
--        output->m_timestampMonotonic && (sec || usec) ? MACOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC : 0u,
-+        clock->m_timestampMonotonic && (sec || usec) ? MACOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC : 0u,
+     const PlaosVulkanPresentationTiming timing{sequence, sec, usec,
+-        output->m_timestampMonotonic && (sec || usec) ? PLAOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC : 0u,
++        clock->m_timestampMonotonic && (sec || usec) ? PLAOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC : 0u,
          dispatchNs};
 -    if (output->m_timestampMonotonic && haveDispatch) {
 +    if (clock->m_timestampMonotonic && haveDispatch) {
@@ -160,7 +160,7 @@
 --- a/linux-desktop/native-session/platform_integration.cpp
 +++ b/linux-desktop/native-session/platform_integration.cpp
 @@ -623,7 +623,9 @@
- bool MacosLinuxIntegration::queueVulkanFramebuffer(uint32_t fb, uint64_t token, QString *error)
+ bool PlaosLinuxIntegration::queueVulkanFramebuffer(uint32_t fb, uint64_t token, QString *error)
  {
      if (!m_output) return false;
 -    if (m_output->queueExternalFramebuffer(fb, token, error)) return true;
@@ -269,16 +269,16 @@
          m_detaching = false;
          if (callbacks.detached) callbacks.detached(callbacks.opaque);
      }
--    void callbacks(MacosVulkanOutputCallbacks callbacks) { m_callbacks = callbacks; }
-+    MacosVulkanOutputCallbacks childCallbacks() const {
-+        MacosVulkanOutputCallbacks cb{};
+-    void callbacks(PlaosVulkanOutputCallbacks callbacks) { m_callbacks = callbacks; }
++    PlaosVulkanOutputCallbacks childCallbacks() const {
++        PlaosVulkanOutputCallbacks cb{};
 +        cb.frame_available = m_callbacks.frame_available;
 +        cb.frame_presented = m_callbacks.frame_presented;
 +        cb.fatal = m_callbacks.fatal;
 +        cb.opaque = m_callbacks.opaque;
 +        return cb;
 +    }
-+    void callbacks(MacosVulkanOutputCallbacks callbacks) {
++    void callbacks(PlaosVulkanOutputCallbacks callbacks) {
 +        m_callbacks = callbacks;
 +        for (auto &other : m_others) other->m_callbacks = childCallbacks();
 +    }
@@ -426,15 +426,15 @@
      bool m_scanoutFrozen = false;
      std::shared_ptr<const char> m_lifetime = std::make_shared<const char>(0);
 @@ -779,9 +852,17 @@
-           return static_cast<MacosLinuxIntegration *>(platform)->controlledLogindSessionPath();
+           return static_cast<PlaosLinuxIntegration *>(platform)->controlledLogindSessionPath();
        }}
  {
--    m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, MacosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const MacosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { return getAllocator(p)->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { getAllocator(p)->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { getAllocator(p)->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, MacosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
-+    m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, MacosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const MacosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { auto *a = f ? getAllocator(p)->owner(f->token) : nullptr; return a && a->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, MacosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
+-    m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, PlaosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const PlaosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { return getAllocator(p)->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { getAllocator(p)->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { getAllocator(p)->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, PlaosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
++    m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, PlaosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const PlaosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { auto *a = f ? getAllocator(p)->owner(f->token) : nullptr; return a && a->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, PlaosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
 +    m_contract.select_outputs = [](void *p, uint32_t count) {
 +        return getAllocator(p)->selectOutputs(count);
 +    };
-+    m_contract.acquire_output = [](void *p, uint32_t index, MacosVulkanOutputFrame *frame, char *error, size_t size) {
++    m_contract.acquire_output = [](void *p, uint32_t index, PlaosVulkanOutputFrame *frame, char *error, size_t size) {
 +        auto *allocator = getAllocator(p)->at(index);
 +        return allocator && allocator->acquire(frame, error, size);
 +    };
@@ -444,16 +444,16 @@
 +        return a && a->dropUnqueuedFrame(token, generation);
      };
  }
- MacosLinuxVulkanNativeInterface::~MacosLinuxVulkanNativeInterface() = default;
+ PlaosLinuxVulkanNativeInterface::~PlaosLinuxVulkanNativeInterface() = default;
 @@ -796,7 +877,7 @@
      return QPlatformNativeInterface::nativeResourceForIntegration(resource);
  }
- void MacosLinuxVulkanNativeInterface::notifyFramePresented(quint64 count) { Q_UNUSED(count); if (m_allocator) m_allocator->frameAvailable(); }
--void MacosLinuxVulkanNativeInterface::notifyExternalFramePresented(quint64 token, const MacosVulkanPresentationTiming &timing) { if (m_allocator) m_allocator->completedExternalFrame(token, timing); }
-+void MacosLinuxVulkanNativeInterface::notifyExternalFramePresented(quint64 token, const MacosVulkanPresentationTiming &timing) { if (auto *a = m_allocator->owner(token)) a->completedExternalFrame(token, timing); }
- void MacosLinuxVulkanNativeInterface::notifyPaused(bool force) { m_allocator->paused(force); }
- void MacosLinuxVulkanNativeInterface::notifyResumed() { m_allocator->resumed(); }
- void MacosLinuxVulkanNativeInterface::notifyFatal(const QString &message) { m_allocator->fatal(message); }
+ void PlaosLinuxVulkanNativeInterface::notifyFramePresented(quint64 count) { Q_UNUSED(count); if (m_allocator) m_allocator->frameAvailable(); }
+-void PlaosLinuxVulkanNativeInterface::notifyExternalFramePresented(quint64 token, const PlaosVulkanPresentationTiming &timing) { if (m_allocator) m_allocator->completedExternalFrame(token, timing); }
++void PlaosLinuxVulkanNativeInterface::notifyExternalFramePresented(quint64 token, const PlaosVulkanPresentationTiming &timing) { if (auto *a = m_allocator->owner(token)) a->completedExternalFrame(token, timing); }
+ void PlaosLinuxVulkanNativeInterface::notifyPaused(bool force) { m_allocator->paused(force); }
+ void PlaosLinuxVulkanNativeInterface::notifyResumed() { m_allocator->resumed(); }
+ void PlaosLinuxVulkanNativeInterface::notifyFatal(const QString &message) { m_allocator->fatal(message); }
 --- a/linux-desktop/compositor/compositor_vulkan_renderer.h
 +++ b/linux-desktop/compositor/compositor_vulkan_renderer.h
 @@ -1,6 +1,8 @@
@@ -504,10 +504,10 @@
  #include <QQuickWindow>
 @@ -72,7 +77,7 @@
  
- bool canDropUnqueuedFrame(const MacosVulkanOutputV1 *contract)
+ bool canDropUnqueuedFrame(const PlaosVulkanOutputV1 *contract)
  {
--    return contract && contract->struct_size >= sizeof(MacosVulkanOutputV1)
-+    return contract && contract->struct_size >= offsetof(MacosVulkanOutputV1, select_outputs)
+-    return contract && contract->struct_size >= sizeof(PlaosVulkanOutputV1)
++    return contract && contract->struct_size >= offsetof(PlaosVulkanOutputV1, select_outputs)
          && contract->drop_unqueued_frame;
  }
  }
@@ -577,7 +577,7 @@
      }
 +    const auto outputs = qApp->property("planuxOutputs").toList();
 +    const bool perHead = outputs.size() > 1;
-+    const bool extension = m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
++    const bool extension = m_outputContract->struct_size >= sizeof(PlaosVulkanOutputV1)
 +        && m_outputContract->select_outputs && m_outputContract->acquire_output;
 +    if ((perHead && !extension) || (extension && !m_outputContract->select_outputs(
 +            m_outputContract->platform, perHead ? uint32_t(outputs.size()) : 0))) {
@@ -585,7 +585,7 @@
 +        return false;
 +    }
 +    m_outputs.configure(perHead ? outputs : QVariantList{});
-+    if (!qEnvironmentVariableIsSet("MACOS_DESKTOP_NATIVE_DEADLINE_PACING"))
++    if (!qEnvironmentVariableIsSet("PLAOS_DESKTOP_NATIVE_DEADLINE_PACING"))
 +        m_deadlinePacing = perHead;
      char error[256]{};
      const uint32_t configured = m_outputContract->configure_instance(
@@ -911,7 +911,7 @@
 +        if (index < 0) return;
 +        auto &h = self->m_outputs.heads[index];
 +        bool valid = false;
-+        if (timing && (timing->flags & MACOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC)
++        if (timing && (timing->flags & PLAOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC)
 +            && timing->tv_usec < 1000000 && timing->callback_monotonic_ns <= quint64(INT64_MAX)) {
 +            const qint64 ns = qint64(timing->tv_sec) * 1000000000 + qint64(timing->tv_usec) * 1000;
 +            valid = ns >= h.submitNs && h.deadline.observePresentation(ns, timing->callback_monotonic_ns);
@@ -924,7 +924,7 @@
 +            }
 +        }
 +        if (!valid) {
-+            if (timing && (timing->flags & MACOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC))
++            if (timing && (timing->flags & PLAOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC))
 +                ++self->m_invalidKmsTimestamps;
 +            else ++self->m_unknownKmsClocks;
 +            h.lastKmsNs = 0;
@@ -946,7 +946,7 @@
 +    if (!token || !generation || token != self->m_pendingNativeToken
          || generation != self->m_pendingNativeGeneration)
          return;
-     if (timing && (timing->flags & MACOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC)) {
+     if (timing && (timing->flags & PLAOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC)) {
 --- a/linux-desktop/compositor/compositor_scene.h
 +++ b/linux-desktop/compositor/compositor_scene.h
 @@ -53,6 +53,8 @@

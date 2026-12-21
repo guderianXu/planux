@@ -6,7 +6,7 @@
  pkg_check_modules(GIO_UNIX REQUIRED IMPORTED_TARGET gio-unix-2.0)
 +add_subdirectory(planux-storage)
  
- if(MACOS_DESKTOP_ENABLE_WAYLAND)
+ if(PLAOS_DESKTOP_ENABLE_WAYLAND)
      pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
 @@ -209,8 +210,6 @@
      src/finder/text_editor_preferences.h
@@ -36,8 +36,8 @@
  #include "monitor/activity_monitor_model.h"
  #include "monitor/activity_monitor_preferences.h"
  #include "terminal/terminal_surface.h"
---- a/linux-desktop/qml/MacosDesktop/FinderWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/FinderWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/FinderWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/FinderWindow.qml
 @@ -12,6 +12,7 @@
      MaterialTokens { id: materialTokens }
      StorageVolumes {
@@ -46,8 +46,8 @@
          onOpenRequested: function(path) { if (finder.modelObject) finder.modelObject.setPath(path) }
          onVolumeUnavailable: function(path) {
              if (!finder.modelObject) return
---- a/linux-desktop/qml/MacosDesktop/FinderFileChooser.qml
-+++ b/linux-desktop/qml/MacosDesktop/FinderFileChooser.qml
+--- a/linux-desktop/qml/PlaosDesktop/FinderFileChooser.qml
++++ b/linux-desktop/qml/PlaosDesktop/FinderFileChooser.qml
 @@ -261,6 +261,7 @@
              anchors.bottomMargin: chooser.attached ? 9 : 0
              StorageVolumes {
@@ -65,8 +65,8 @@
                              textFormat: Text.PlainText
                              color: ThemeTokens.errorText
                              elide: Text.ElideMiddle
---- a/linux-desktop/qml/MacosDesktop/FinderSidebar.qml
-+++ b/linux-desktop/qml/MacosDesktop/FinderSidebar.qml
+--- a/linux-desktop/qml/PlaosDesktop/FinderSidebar.qml
++++ b/linux-desktop/qml/PlaosDesktop/FinderSidebar.qml
 @@ -17,8 +17,12 @@
      readonly property real maximumWidth: Math.max(120, Math.min(320, (parent ? parent.width : 920) - 300))
      /** Clamped width consumed by FinderWindow; no filesystem state is changed. */
@@ -76,8 +76,8 @@
 +    readonly property var volumeItems: storageService ? storageService.volumes.filter(
 +        v => v.external || v.mounted).map(function(volume) {
 +        const duplicate = sidebar.storageService.volumes.some(v => v.id !== volume.id && v.name === volume.name)
-+        return {name: volume.name + (duplicate ? " · " + volume.device.split("/").pop() : ""),
-+            description: [volume.kind, volume.os, volume.fileSystem, volume.device].filter(Boolean).join(" · "),
++        return {name: volume.name + (duplicate ? " · " + volume.device.split("/").pop() : "") + (volume.mounted && volume.readOnly ? "（只读）" : ""),
++            description: [volume.kind, volume.os, volume.fileSystem, volume.device, volume.mounted && volume.readOnly ? "只读" : ""].filter(Boolean).join(" · "),
 +            path: volume.mountPoint, volumeId: volume.id,
              mounted: volume.mounted, canEject: volume.canEject,
              icon: "M 4 3 H 12 L 14 10 V 13 H 2 V 10 Z M 2 10 H 14 M 5 11.5 H 6 M 9 11.5 H 11"}

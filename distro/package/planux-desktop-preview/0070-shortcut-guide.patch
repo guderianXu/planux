@@ -2,18 +2,18 @@ diff --git a/linux-desktop/CMakeLists.txt b/linux-desktop/CMakeLists.txt
 index 2569ff5..92efa8a 100755
 --- a/linux-desktop/CMakeLists.txt
 +++ b/linux-desktop/CMakeLists.txt
-@@ -374,6 +374,7 @@ qt_add_qml_module(macos-desktop-shell
-         qml/MacosDesktop/FinderFileIcon.qml
-         qml/MacosDesktop/FinderPreviewSettings.qml
-         qml/MacosDesktop/FinderRasterThumbnail.qml
-+        qml/MacosDesktop/ShortcutGuide.qml
-         qml/MacosDesktop/SettingsWindow.qml
-         qml/MacosDesktop/SettingsSidebar.qml
-         qml/MacosDesktop/SearchField.qml
-diff --git a/linux-desktop/qml/MacosDesktop/AppRoot.qml b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+@@ -374,6 +374,7 @@ qt_add_qml_module(plaos-desktop-shell
+         qml/PlaosDesktop/FinderFileIcon.qml
+         qml/PlaosDesktop/FinderPreviewSettings.qml
+         qml/PlaosDesktop/FinderRasterThumbnail.qml
++        qml/PlaosDesktop/ShortcutGuide.qml
+         qml/PlaosDesktop/SettingsWindow.qml
+         qml/PlaosDesktop/SettingsSidebar.qml
+         qml/PlaosDesktop/SearchField.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/AppRoot.qml b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 index 45b7fc4..2cdb262 100755
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -1124,7 +1124,7 @@ Window {
          onTrayMenuRequested: function(row, anchor) { root.openTrayMenu(row, anchor) }
          foregroundState: root.foregroundState
@@ -31,10 +31,10 @@ index 45b7fc4..2cdb262 100755
          onActiveChanged: if(active) root.enterBuiltin("系统设置")
      }
      ActivityMonitorWindow {
-diff --git a/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml b/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/BuiltinMenuCommands.qml b/linux-desktop/qml/PlaosDesktop/BuiltinMenuCommands.qml
 index 3c4e2d9..e5a1829 100755
---- a/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml
-+++ b/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml
+--- a/linux-desktop/qml/PlaosDesktop/BuiltinMenuCommands.qml
++++ b/linux-desktop/qml/PlaosDesktop/BuiltinMenuCommands.qml
 @@ -43,6 +43,14 @@ QtObject {
          // must refresh menu eligibility even when selection/path stayed equal.
          const metadataRevision = model ? model.metadataRevision : 0
@@ -59,10 +59,10 @@ index 3c4e2d9..e5a1829 100755
          case "search": owner.focusMenuSearch(); break
          case "undo": editor.undo(); break
          case "redo": editor.redo(); break
-diff --git a/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml b/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/SettingsCatalogPane.qml b/linux-desktop/qml/PlaosDesktop/SettingsCatalogPane.qml
 index ebba973..086be3f 100755
---- a/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsCatalogPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsCatalogPane.qml
 @@ -55,6 +55,7 @@ Item {
      property int optionMenuLeft: 0
      property int optionMenuTop: 0
@@ -98,10 +98,10 @@ index ebba973..086be3f 100755
          else if (row.route) openDetail(row)
          else if (row.type === "action") {
              if (row.writable) applySetting(row.service,row.action,row.extra || ({}))
-diff --git a/linux-desktop/qml/MacosDesktop/SettingsPane.qml b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/SettingsPane.qml b/linux-desktop/qml/PlaosDesktop/SettingsPane.qml
 index 2dce9ae..078fb12 100755
---- a/linux-desktop/qml/MacosDesktop/SettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsPane.qml
 @@ -36,6 +36,7 @@ Item {
      readonly property bool generalHomeAtTop: generalRoute && (generalPage.item ? generalPage.item.homeAtTop : generalSubpage === "")
      readonly property string batteryToolbarStatus: batteryRoute ? (batteryPage.item ? batteryPage.item.toolbarStatus : "") : ""
@@ -118,10 +118,10 @@ index 2dce9ae..078fb12 100755
                  id: settingsCatalogPane
                  pageTitle: pane.catalogRoute ? pane.title : ""
                  pageKind: pageTitle
-diff --git a/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml b/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/SettingsSidebar.qml b/linux-desktop/qml/PlaosDesktop/SettingsSidebar.qml
 index 2a7571e..cbb8ff9 100755
---- a/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsSidebar.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsSidebar.qml
 @@ -12,6 +12,7 @@ Item {
      property var accountState: ({})
      property string accountName: "当前用户"
@@ -159,10 +159,10 @@ index 2a7571e..cbb8ff9 100755
              Keys.onReturnPressed: activateRow()
              Keys.onSpacePressed: activateRow()
              MouseArea {
-diff --git a/linux-desktop/qml/MacosDesktop/SettingsWindow.qml b/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/SettingsWindow.qml b/linux-desktop/qml/PlaosDesktop/SettingsWindow.qml
 index 5865821..dbdd0fd 100755
---- a/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsWindow.qml
 @@ -22,6 +22,21 @@ AppWindow {
      readonly property string currentPageTitle: paneRoute.indexOf("general/") === 0
          ? (generalTitles[paneRoute.substring(8)] || "通用") : displayPageTitle(selectedPane)
@@ -201,10 +201,10 @@ index 5865821..dbdd0fd 100755
                  onGeneralNavigationRequested: function(value) { settings.navigateRoute("general/" + value) }
              }
  
-diff --git a/linux-desktop/qml/MacosDesktop/TopBar.qml b/linux-desktop/qml/MacosDesktop/TopBar.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/TopBar.qml b/linux-desktop/qml/PlaosDesktop/TopBar.qml
 index 42a55fc..b9ad798 100755
---- a/linux-desktop/qml/MacosDesktop/TopBar.qml
-+++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+--- a/linux-desktop/qml/PlaosDesktop/TopBar.qml
++++ b/linux-desktop/qml/PlaosDesktop/TopBar.qml
 @@ -224,7 +224,8 @@ Item {
          const anchor = ordinaryAnchor(title)
          if (!anchor || !anchor.visible) return

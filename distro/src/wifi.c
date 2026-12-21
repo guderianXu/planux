@@ -63,6 +63,24 @@ static int list_devices(char selected[IFNAMSIZ], int print)
     return count;
 }
 
+/* A late-loading driver can create wlan0 after the initial udev settle.
+ * Wait for its per-index udev record, then resolve the name again. */
+static int boot_device(char device[IFNAMSIZ])
+{
+    for (int i = 0; i < 60; ++i) {
+        if (list_devices(device, 0) > 0) {
+            if (access("/run/udev/control", F_OK)) return 0;
+            unsigned index = if_nametoindex(device);
+            char record[64];
+            snprintf(record, sizeof(record), "/run/udev/data/n%u", index);
+            if (index && !access(record, F_OK) && if_indextoname(index, device) &&
+                valid_device(device)) return 0;
+        }
+        usleep(500000);
+    }
+    return -1;
+}
+
 static int run(char *const argv[], int quiet)
 {
     pid_t child = fork();
@@ -288,6 +306,126 @@ static int connected(struct control *control, int network)
            strstr(reply, id) && strstr(reply, "\nwpa_state=COMPLETED\n");
 }
 
+#ifndef WIFI_PROFILES
+#define WIFI_PROFILES "/etc/planux-wifi"
+#endif
+
+/* Only the system Wi-Fi worker opens these files. A profile name is derived
+ * from the security mode and the exact SSID bytes, never a path from the UI. */
+static int profile_dir(int create)
+{
+    if (create && mkdir(WIFI_PROFILES, 0700) < 0 && errno != EEXIST) return -1;
+    int fd = open(WIFI_PROFILES, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) || st.st_uid != geteuid() || (st.st_mode & 077)) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int hex_field(const char *s, size_t min, size_t max)
+{
+    size_t n = strlen(s);
+    return n >= min && n <= max && !(n & 1) && strspn(s, "0123456789abcdef") == n;
+}
+
+static int valid_profile(const char *name)
+{
+    return (!strncmp(name, "wpa2-", 5) || !strncmp(name, "wpa3-", 5)) &&
+           hex_field(name + 5, 2, 64);
+}
+
+static int load_profile(int dir, const char *name, char key[129])
+{
+    if (dir < 0 || !valid_profile(name)) return -1;
+    int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat st;
+    int ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
+             !(st.st_mode & 077) && st.st_size > 0 && st.st_size <= 126;
+    ssize_t n = ok ? read(fd, key, 128) : -1;
+    close(fd);
+    if (n <= 0 || n != st.st_size) return -1;
+    key[n] = 0;
+    return strlen(key) == (size_t)n &&
+           (name[3] == '3' ? hex_field(key, 2, 126) : hex_field(key, 64, 64)) ? 0 : -1;
+}
+
+static int store_profile(const char *name, const char *key)
+{
+    if (!valid_profile(name)) return -1;
+    int dir = profile_dir(1);
+    if (dir < 0) return -1;
+    char tmp[48];
+    snprintf(tmp, sizeof(tmp), ".new-%ld", (long)getpid());
+    int fd = openat(dir, tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    int ok = 0;
+    if (fd >= 0) {
+        size_t len = strlen(key);
+        ok = write(fd, key, len) == (ssize_t)len && fsync(fd) == 0;
+        if (close(fd) || !ok || renameat(dir, tmp, dir, name)) {
+            unlinkat(dir, tmp, 0);
+            ok = 0;
+        } else ok = fsync(dir) == 0;
+    }
+    close(dir);
+    return ok ? 0 : -1;
+}
+
+static int add_network(struct control *control, const char *ssid_hex,
+                       int open_network, int sae, const char *credential)
+{
+    char reply[128], *end;
+    if (request(control, "ADD_NETWORK", reply, sizeof(reply)) < 0) return -1;
+    long id = strtol(reply, &end, 10);
+    if (end == reply || strcmp(end, "\n") || id < 0 || id > 1000000) return -1;
+    int network = (int)id;
+    if (send_command(control, "SET_NETWORK %d ssid %s", network, ssid_hex) < 0 ||
+        send_command(control, "SET_NETWORK %d key_mgmt %s", network,
+                     open_network ? "NONE" : sae ? "SAE" : "WPA-PSK") < 0 ||
+        (!open_network && (send_command(control, "SET_NETWORK %d proto RSN", network) < 0 ||
+         send_command(control, "SET_NETWORK %d %s %s", network,
+                      sae ? "sae_password" : "psk", credential) < 0)) ||
+        (sae && send_command(control, "SET_NETWORK %d ieee80211w 2", network) < 0)) {
+        send_command(control, "REMOVE_NETWORK %d", network);
+        return -1;
+    }
+    return network;
+}
+
+static int saved_networks(struct control *control, char *device)
+{
+    int dir = profile_dir(0);
+    if (dir < 0) return 0;
+    DIR *profiles = fdopendir(dir);
+    if (!profiles) { close(dir); return 1; }
+    int enabled = 0;
+    struct dirent *entry;
+    while ((entry = readdir(profiles))) {
+        const char *name = entry->d_name;
+        if (!valid_profile(name)) continue;
+        if (!control) {
+            printf("#saved\t%s\n", name);
+            continue;
+        }
+        char key[129] = {0};
+        int id = -1;
+        if (!load_profile(dir, name, key))
+            id = add_network(control, name + 5, 0, name[3] == '3', key);
+        OPENSSL_cleanse(key, sizeof(key));
+        if (id < 0) continue;
+        if (!send_command(control, "ENABLE_NETWORK %d", id)) enabled++;
+        else send_command(control, "REMOVE_NETWORK %d", id);
+    }
+    closedir(profiles);
+    if (!enabled) return 0;
+    /* Keep DHCP listening even if the access point is out of range at boot. */
+    char *dhcp[] = {"dhcpcd", "-4", "-b", "-L", "-t", "0", "-c", DHCP_HOOK, device, NULL};
+    return run(dhcp, 1) < 0;
+}
+
 static int connect_wifi(struct control *control, char *device,
                         const char *ssid, const char *security, int password_stdin)
 {
@@ -296,13 +434,20 @@ static int connect_wifi(struct control *control, char *device,
     int open_network = strcmp(security, "--open") == 0;
     int sae = strcmp(security, "--wpa3") == 0;
     char credential[129] = {0};
+    char ssid_hex[65], profile[72];
+    hex(ssid_hex, ssid, ssid_size);
+    snprintf(profile, sizeof(profile), "wpa%d-%s", sae ? 3 : 2, ssid_hex);
     if (!open_network) {
         char password[65] = {0};
         int count = password_stdin ? read_password_stdin(password) : read_password(password);
         unsigned char psk[32];
         int ok = count >= (sae ? 1 : 8) && count <= 63;
-        if (ok && sae) hex(credential, password, (size_t)count);
-        if (ok && !sae) {
+        if (count == 0 && password_stdin) {
+            int dir = profile_dir(0);
+            ok = load_profile(dir, profile, credential) == 0;
+            if (dir >= 0) close(dir);
+        } else if (ok && sae) hex(credential, password, (size_t)count);
+        else if (ok) {
             ok = PKCS5_PBKDF2_HMAC_SHA1(password, count,
                      (const unsigned char *)ssid, (int)ssid_size, 4096,
                      sizeof(psk), psk);
@@ -310,33 +455,23 @@ static int connect_wifi(struct control *control, char *device,
         }
         OPENSSL_cleanse(password, sizeof(password));
         OPENSSL_cleanse(psk, sizeof(psk));
-        if (!ok) return command_failed("password canceled or invalid length");
+        if (!ok) {
+            OPENSSL_cleanse(credential, sizeof(credential));
+            return command_failed("no saved credential, or password canceled or invalid");
+        }
     }
-    char ssid_hex[65], reply[128], *end;
-    hex(ssid_hex, ssid, ssid_size);
-    int network = -1, result = 1;
-    if (request(control, "ADD_NETWORK", reply, sizeof(reply)) < 0) goto done;
-    long id = strtol(reply, &end, 10);
-    if (end == reply || strcmp(end, "\n") != 0 || id < 0 || id > 1000000) goto done;
-    network = (int)id;
-    if (send_command(control, "SET_NETWORK %d ssid %s", network, ssid_hex) < 0 ||
-        send_command(control, "SET_NETWORK %d key_mgmt %s", network,
-                     open_network ? "NONE" : sae ? "SAE" : "WPA-PSK") < 0)
-        goto done;
-    if (!open_network && send_command(control, "SET_NETWORK %d proto RSN", network) < 0)
-        goto done;
-    if (!open_network &&
-        send_command(control, "SET_NETWORK %d %s %s", network,
-                     sae ? "sae_password" : "psk", credential) < 0)
-        goto done;
-    OPENSSL_cleanse(credential, sizeof(credential));
-    if (sae && send_command(control, "SET_NETWORK %d ieee80211w 2", network) < 0)
-        goto done;
+    int result = 1;
+    int network = add_network(control, ssid_hex, open_network, sae, credential);
+    if (network < 0) goto done;
     char *stop_dhcp[] = {"dhcpcd", "-4", "-k", device, NULL};
     run(stop_dhcp, 1);
     if (send_command(control, "SELECT_NETWORK %d", network) < 0) goto done;
     for (int i = 0; i < 25; i++) {
         if (connected(control, network)) {
+            if (!open_network && access("/usr/share/planux/install-kernel.efi", F_OK) != 0 &&
+                store_profile(profile, credential) < 0)
+                fprintf(stderr, "wifi: could not remember this network\n");
+            OPENSSL_cleanse(credential, sizeof(credential));
             puts("Wi-Fi associated. Requesting IPv4 address...");
             char *dhcp[] = {"dhcpcd", "-4", "-w", "-L", "-t", "25",
                             "-c", DHCP_HOOK, device, NULL};
@@ -369,6 +504,12 @@ static int usage(void)
 int main(int argc, char **argv)
 {
     char device[IFNAMSIZ];
+    int automatic = argc == 2 && !strcmp(argv[1], "auto");
+    if (automatic) {
+        if (access(WIFI_PROFILES, F_OK) != 0) return 0;
+        if (boot_device(device) < 0) return command_failed("no initialized wireless interface");
+        fprintf(stderr, "wifi: restoring saved networks on %s\n", device);
+    }
     int first = 1;
     if (argc > 2 && strcmp(argv[1], "-i") == 0) {
         if (!valid_device(argv[2])) return command_failed("wireless interface not found");
@@ -387,14 +528,14 @@ int main(int argc, char **argv)
         if (list_devices(NULL, 1) <= 0) return command_failed("no wireless interfaces found");
         return 0;
     }
-    if (!connecting && strcmp(cmd, "scan") && strcmp(cmd, "status") &&
+    if (!connecting && !automatic && strcmp(cmd, "scan-saved") && strcmp(cmd, "scan") && strcmp(cmd, "status") &&
         strcmp(cmd, "disconnect"))
         return usage();
     const char *security = connecting && argument_end == first + 3 ? argv[first + 2] : "";
     if ((*security && strcmp(security, "--wpa3") && strcmp(security, "--open")) ||
         (password_stdin && strcmp(security, "--open") == 0))
         return usage();
-    if (first == 1) {
+    if (first == 1 && !automatic) {
         int count = list_devices(device, 0);
         if (count <= 0) return command_failed("no wireless interface; check the driver and firmware");
         if (count > 1) return command_failed("multiple wireless interfaces; select one with -i");
@@ -426,10 +567,16 @@ int main(int argc, char **argv)
         close(fd);
         return command_failed("cannot start WPA supplicant");
     }
-    if (connecting) {
+    if (automatic) {
+        char status[2048];
+        if (request(&control, "STATUS", status, sizeof(status)) == 0 &&
+            !strstr(status, "wpa_state=COMPLETED") && !strstr(status, "wpa_state=ASSOCIATING"))
+            result = saved_networks(&control, device);
+    } else if (connecting) {
         result = connect_wifi(&control, device, argv[first + 1], security, password_stdin);
-    } else if (!strcmp(cmd, "scan")) {
+    } else if (!strcmp(cmd, "scan") || !strcmp(cmd, "scan-saved")) {
         if (scan(&control, device) < 0) result = command_failed("scan failed or timed out");
+        else if (!strcmp(cmd, "scan-saved")) result = saved_networks(NULL, NULL);
     } else if (!strcmp(cmd, "status")) {
         char reply[4096];
         if (request(&control, "STATUS", reply, sizeof(reply)) == 0) fputs(reply, stdout);

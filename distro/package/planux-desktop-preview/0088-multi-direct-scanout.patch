@@ -15,7 +15,7 @@ Route direct scanout through the owning display and its scene.
 --- a/linux-desktop/native-session/vulkan_output_platform.cpp
 +++ b/linux-desktop/native-session/vulkan_output_platform.cpp
 @@ -289,7 +289,7 @@
-     bool submitDirect(uint64_t token, uint64_t generation, const MacosDirectBuffer &buffer,
+     bool submitDirect(uint64_t token, uint64_t generation, const PlaosDirectBuffer &buffer,
                        Import import, Flip flip)
      {
 -        if (!token || m_localCount || m_pendingToken || m_kmsQueuedToken || !m_configured
@@ -27,11 +27,11 @@ Route direct scanout through the owning display and its scene.
          return true;
      }
  
--    bool presentDirect(uint64_t token, uint64_t generation, const MacosDirectBuffer *buffer)
+-    bool presentDirect(uint64_t token, uint64_t generation, const PlaosDirectBuffer *buffer)
 -    {
 -        auto *output = m_integration ? m_integration->scanoutGroup() : nullptr;
 +    bool presentDirect(VulkanOutputAllocator &root, uint64_t token, uint64_t generation,
-+                       const MacosDirectBuffer *buffer)
++                       const PlaosDirectBuffer *buffer)
 +    {
 +        auto *group = m_integration ? m_integration->scanoutGroup() : nullptr;
 +        auto *output = m_slot ? m_localHead : group;
@@ -78,8 +78,8 @@ Route direct scanout through the owning display and its scene.
  
 @@ -929,7 +939,9 @@
  {
-     m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, MacosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const MacosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { auto *a = f ? getAllocator(p)->owner(f->token) : nullptr; return a && a->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, MacosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
-     m_contract.present_direct = [](void *p, uint64_t token, uint64_t generation, const MacosDirectBuffer *b) {
+     m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, PlaosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const PlaosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { auto *a = f ? getAllocator(p)->owner(f->token) : nullptr; return a && a->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, PlaosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
+     m_contract.present_direct = [](void *p, uint64_t token, uint64_t generation, const PlaosDirectBuffer *b) {
 -        return getAllocator(p)->presentDirect(token, generation, b);
 +        auto *root = getAllocator(p);
 +        auto *a = root->owner(token);
@@ -161,7 +161,7 @@ Route direct scanout through the owning display and its scene.
 +    bool enabled = true;
      QQuickItem *item = nullptr;
      Marker *marker = nullptr;
-     MacosDirectBuffer buffer{};
+     PlaosDirectBuffer buffer{};
 @@ -27,9 +33,21 @@
  inline thread_local Probe *current = nullptr;
  
@@ -369,7 +369,7 @@ Route direct scanout through the owning display and its scene.
 +    probe.enabled = m_directEnabled && m_gpuClients && eligible && unmapped
 +        && (index < 0 ? m_nativeReady : m_outputs.heads[index].presented && m_outputs.canScanOut(index))
 +        && monotonicNs() >= state.retryNs && !m_captureCallback && captureAccessAllowed()
-+        && m_outputContract && m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
++        && m_outputContract && m_outputContract->struct_size >= sizeof(PlaosVulkanOutputV1)
 +        && m_outputContract->present_direct;
 +    if (index >= 0 && m_directEnabled && m_gpuClients) {
 +        probe.scenes.insert(m_window, m_outputs.heads[0].logical);
@@ -461,7 +461,7 @@ Route direct scanout through the owning display and its scene.
 -    const bool tryDirect = m_directEnabled && m_gpuClients && m_nativeReady && eligible && syncStart >= m_directRetryNs
 -        && reply->head < 0 && !m_captureCallback && captureAccessAllowed()
 -        && reply->outputLut.isEmpty() && reply->views.isEmpty()
--        && m_outputContract && m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
+-        && m_outputContract && m_outputContract->struct_size >= sizeof(PlaosVulkanOutputV1)
 -        && m_outputContract->present_direct;
      auto prepareComposite = [&] {
          if (reply->head >= 0) {
@@ -590,5 +590,5 @@ Route direct scanout through the owning display and its scene.
          auto &h = self->m_outputs.heads[index];
 +        if (h.directActive) ++self->m_directPresented;
          bool valid = false;
-         if (timing && (timing->flags & MACOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC)
+         if (timing && (timing->flags & PLAOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC)
              && timing->tv_usec < 1000000 && timing->callback_monotonic_ns <= quint64(INT64_MAX)) {

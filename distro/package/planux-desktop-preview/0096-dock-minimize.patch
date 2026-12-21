@@ -21,11 +21,11 @@ Subject: [PATCH] Minimize into the application icon and use the Genie mesh on WS
 +// Decide once per transition so the animation clock and QML use the same effect.
 +static bool useDockGenie()
 +{
-+    const QString renderer = qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE");
++    const QString renderer = qEnvironmentVariable("PLAOS_DESKTOP_RENDER_MODE");
 +    if (renderer != QStringLiteral("vulkan") && renderer != QStringLiteral("vulkan-offscreen")
 +        && renderer != QStringLiteral("wsl-opengl"))
 +        return false;
-+    return QSettings(QStringLiteral("MacOSDesktopResearch"), QStringLiteral("MacOS Desktop"))
++    return QSettings(QStringLiteral("Plaos"), QStringLiteral("Plaos Desktop"))
 +        .value(QStringLiteral("dock/minimizeEffect")).toString() != QStringLiteral("scale");
 +}
 +
@@ -33,9 +33,9 @@ Subject: [PATCH] Minimize into the application icon and use the Genie mesh on WS
  {
      if (m_minimized) return;
      if (!m_animationRunning) {
--        const QString renderer = qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE");
+-        const QString renderer = qEnvironmentVariable("PLAOS_DESKTOP_RENDER_MODE");
 -        m_animationGenie = (renderer == QStringLiteral("vulkan") || renderer == QStringLiteral("vulkan-offscreen"))
--            && QSettings(QStringLiteral("MacOSDesktopResearch"), QStringLiteral("MacOS Desktop"))
+-            && QSettings(QStringLiteral("Plaos"), QStringLiteral("Plaos Desktop"))
 -                .value(QStringLiteral("dock/minimizeEffect")).toString() != QStringLiteral("scale");
 +        m_animationGenie = useDockGenie();
          m_genieWindowGeometry = m_displayGeometry;
@@ -45,9 +45,9 @@ Subject: [PATCH] Minimize into the application icon and use the Genie mesh on WS
  {
      if (!m_minimized) return;
      if (!m_animationRunning) {
--        const QString renderer = qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE");
+-        const QString renderer = qEnvironmentVariable("PLAOS_DESKTOP_RENDER_MODE");
 -        m_animationGenie = (renderer == QStringLiteral("vulkan") || renderer == QStringLiteral("vulkan-offscreen"))
--            && QSettings(QStringLiteral("MacOSDesktopResearch"), QStringLiteral("MacOS Desktop"))
+-            && QSettings(QStringLiteral("Plaos"), QStringLiteral("Plaos Desktop"))
 -                .value(QStringLiteral("dock/minimizeEffect")).toString() != QStringLiteral("scale");
 +        m_animationGenie = useDockGenie();
          m_genieWindowGeometry = targetGeometry.isValid() ? targetGeometry : m_animationBufferGeometry;
@@ -58,9 +58,9 @@ Subject: [PATCH] Minimize into the application icon and use the Genie mesh on WS
 @@ -218,7 +218,6 @@
      m_engine->rootContext()->setContextProperty(QStringLiteral("compositorOutput"), m_output);
      m_engine->rootContext()->setContextProperty(QStringLiteral("compositorIme"), m_ime);
-     m_engine->rootContext()->setContextProperty(QStringLiteral("compositorBrightnessGlassEnabled"), vulkanMode && qEnvironmentVariableIntValue("MACOS_DESKTOP_BRIGHTNESS_GLASS") == 1);
+     m_engine->rootContext()->setContextProperty(QStringLiteral("compositorBrightnessGlassEnabled"), vulkanMode && qEnvironmentVariableIntValue("PLAOS_DESKTOP_BRIGHTNESS_GLASS") == 1);
 -    m_engine->rootContext()->setContextProperty(QStringLiteral("compositorGenieEnabled"), vulkanMode);
-     m_engine->rootContext()->setContextProperty(QStringLiteral("compositorDockGlassEnabled"), vulkanMode && qEnvironmentVariableIntValue("MACOS_DESKTOP_DOCK_GLASS") == 1);
+     m_engine->rootContext()->setContextProperty(QStringLiteral("compositorDockGlassEnabled"), vulkanMode && qEnvironmentVariableIntValue("PLAOS_DESKTOP_DOCK_GLASS") == 1);
      if (m_ime) m_ime->attachScene(m_window, m_output);
      if (m_compositor && m_compositor->defaultSeat() == nullptr) {
 --- a/linux-desktop/compositor/qml/CompositorWindowItem.qml

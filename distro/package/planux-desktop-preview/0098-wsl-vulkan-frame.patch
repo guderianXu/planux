@@ -21,7 +21,7 @@
 +        m_window->setFlag(Qt::FramelessWindowHint);
 +    }
      m_window->setTitle(m_wslWindow ? QStringLiteral("Planux · Plaos")
-                                    : QStringLiteral("macos-desktop-compositor"));
+                                    : QStringLiteral("plaos-desktop-compositor"));
  
 @@ -160,7 +166,14 @@
      m_output->setModel(QStringLiteral("Qt12 logical output"));

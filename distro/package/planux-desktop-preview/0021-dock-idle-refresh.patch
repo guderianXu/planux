@@ -1,8 +1,8 @@
 Use SettingsServiceQuery notifications for in-session writes, with a slow
 fallback for out-of-process edits and shorter retries for unavailable reads.
 
---- a/linux-desktop/qml/MacosDesktop/Dock.qml
-+++ b/linux-desktop/qml/MacosDesktop/Dock.qml
+--- a/linux-desktop/qml/PlaosDesktop/Dock.qml
++++ b/linux-desktop/qml/PlaosDesktop/Dock.qml
 @@ -1691,8 +1691,11 @@
      Timer {
          id: dockStateTimer

@@ -6,7 +6,7 @@ them before passing them in.
 +++ b/linux-desktop/src/main.cpp
 @@ -274,9 +274,13 @@
      const bool standaloneShell = qtCompositorSession
-         && qEnvironmentVariable("MACOS_DESKTOP_SESSION_MODE") == QStringLiteral("standalone");
+         && qEnvironmentVariable("PLAOS_DESKTOP_SESSION_MODE") == QStringLiteral("standalone");
      DesktopSettingsController desktopSettings;
 +    const auto wallpaperFile = [&assetUrls](const QString &key) {
 +        const QUrl url = assetUrls.value(key).toUrl();

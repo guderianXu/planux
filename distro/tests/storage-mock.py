@@ -17,9 +17,9 @@ BLOCK = BASE + "/block_devices/test"
 PATH = "/run/media/demo/test"
 
 
-def interfaces():
+def interfaces(fs_type="ntfs"):
     return {ROOT + ".Block": {"Drive": dbus.ObjectPath(DISK), "IdUsage": "filesystem",
-                              "IdLabel": "Test", "IdType": "exfat", "IdUUID": "abcd",
+                              "IdLabel": "Test", "IdType": fs_type, "IdUUID": "abcd",
                               "HintAuto": True, "HintSystem": False, "Size": dbus.UInt64(1024)},
             FS: {"MountPoints": dbus.Array([], signature="ay")}}
 
@@ -55,7 +55,14 @@ class Device(dbus.service.Object):
     @dbus.service.method(FS, in_signature="a{sv}", out_signature="s")
     def Mount(self, options):
         self.mounts += 1
-        assert bool(options.get("auth.no_user_interaction")) == (self.mounts == 2)
+        assert bool(options.get("auth.no_user_interaction")) == (self.mounts == 3)
+        if self.mounts == 1:
+            assert options.get("fstype") == "ntfs3" and options.get("options") == "iocharset=utf8"
+            raise dbus.exceptions.DBusException("dirty volume", name=ROOT + ".Error.Failed")
+        if self.mounts == 2:
+            assert options.get("fstype") == "ntfs3" and options.get("options") == "ro,iocharset=utf8"
+        else:
+            assert "fstype" not in options and "options" not in options
         data = dbus.Array([dbus.ByteArray(PATH.encode() + bytes(1))], signature="ay")
         self.PropertiesChanged(FS, {"MountPoints": data}, [])
         return PATH
@@ -71,7 +78,7 @@ class Device(dbus.service.Object):
     def PowerOff(self, options):
         self.powers += 1
         manager.InterfacesRemoved(BLOCK, list(interfaces()))
-        GLib.timeout_add(300, lambda: manager.InterfacesAdded(BLOCK, interfaces()))
+        GLib.timeout_add(300, lambda: manager.InterfacesAdded(BLOCK, interfaces("exfat")))
 
 
 DBusGMainLoop(set_as_default=True)
@@ -95,5 +102,5 @@ def check():
 GLib.timeout_add(100, check)
 loop.run()
 assert child.returncode == 0
-assert (manager.snapshots, device.mounts, device.attempts, drive.powers) == (1, 2, 2, 1)
-print("Shared discovery, manual mount, busy retry, unplug, device reuse and automount passed")
+assert (manager.snapshots, device.mounts, device.attempts, drive.powers) == (1, 3, 2, 1)
+print("NTFS read-only fallback, busy retry, unplug, device reuse and exFAT automount passed")

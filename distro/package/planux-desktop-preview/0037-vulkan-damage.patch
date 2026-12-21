@@ -313,7 +313,7 @@ bounded updates. Use the original clearing pass for uncertain scene changes.
  #include <QVariantList>
  #include <QWaylandQuickShellSurfaceItem>
  #include <QWaylandSurface>
-+#ifdef MACOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
++#ifdef PLAOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
 +#include "surface_damage.h"
 +#endif
  
@@ -322,7 +322,7 @@ bounded updates. Use the original clearing pass for uncertain scene changes.
 @@ -55,6 +58,8 @@
      void claimToplevelStatePolicy();
      bool acceptsPoint(const QPointF &point, bool includeHoverOnly = true) const;
- #ifdef MACOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
+ #ifdef PLAOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
 +    QMetaObject::Connection m_damageConnection;
 +    OutputDamage::Pending m_pendingDamage;
      QMetaObject::Connection m_gpuPopupConnection;
@@ -332,7 +332,7 @@ bounded updates. Use the original clearing pass for uncertain scene changes.
 +++ b/linux-desktop/compositor/compositor_surface_item.cpp
 @@ -29,6 +29,21 @@
      }, this);
-     if (qEnvironmentVariableIntValue("MACOS_DESKTOP_GPU_CLIENTS") == 1)
+     if (qEnvironmentVariableIntValue("PLAOS_DESKTOP_GPU_CLIENTS") == 1)
      {
 +        // currentDamage() only describes the newest commit. Accumulate every
 +        // commit until this view actually samples the replacement texture.
@@ -444,8 +444,8 @@ bounded updates. Use the original clearing pass for uncertain scene changes.
 +    NativeTarget *m_currentTarget = nullptr;
 +    std::unique_ptr<OutputDamage::Tracker> m_damageTracker;
      bool m_nativeTargetAttached = false;
-     MacosVulkanOutputV1 *m_outputContract = nullptr;
-     MacosVulkanOutputFrame m_acquiredFrame{};
+     PlaosVulkanOutputV1 *m_outputContract = nullptr;
+     PlaosVulkanOutputFrame m_acquiredFrame{};
 --- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
 +++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
 @@ -8,6 +8,7 @@

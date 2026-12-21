@@ -3,7 +3,7 @@ set -eu
 
 . /usr/libexec/planux-renderers
 requested=${PLANUX_RENDERER_REQUESTED:-software}
-compositor=${1:-${WLR_RENDERER:-pixman}}
+compositor=${1:-pixman}
 reason=${PLANUX_RENDERER_REASON:-selected-software}
 runtime=${XDG_RUNTIME_DIR:?}
 status="$runtime/renderer.status"
@@ -16,24 +16,22 @@ publish()
         "$requested" "$compositor" "$1" "$reason" > "$status"
 }
 
-# Sway must never be restarted after this point, even if Qt needs a retry.
-if [ "$#" -eq 0 ]; then : > "$runtime/.renderer-shell-started"; fi
 case "$compositor" in
     vulkan) backends='vulkan opengl' ;;
-    gles2|gl) backends=opengl ;;
+    gl) backends=opengl ;;
     *) backends= ;;
 esac
 
 rm -f "$ready"
 for backend in $backends; do
-    unset QT_QUICK_BACKEND MACOS_SHELL_RENDER_MODE
+    unset QT_QUICK_BACKEND PLAOS_SHELL_RENDER_MODE
     export QSG_RHI_BACKEND="$backend" PLANUX_SHELL_READY="$ready"
     if [ "$backend" = vulkan ]; then
         # Plaos selects a hardware device and validates each window's UUID.
-        export MACOS_SHELL_RENDER_MODE=vulkan
+        export PLAOS_SHELL_RENDER_MODE=vulkan
     fi
     publish "starting-$backend"
-    macos-desktop-shell --preview &
+    plaos-desktop-shell --preview &
     shell_pid=$!
     trap 'stop_renderer "$shell_pid"; exit 1' HUP INT TERM
 
@@ -58,6 +56,6 @@ for backend in $backends; do
 done
 
 unset QSG_RHI_BACKEND PLANUX_SHELL_READY
-export QT_QUICK_BACKEND=software MACOS_SHELL_RENDER_MODE=software
+export QT_QUICK_BACKEND=software PLAOS_SHELL_RENDER_MODE=software
 publish software
-exec macos-desktop-shell --preview
+exec plaos-desktop-shell --preview

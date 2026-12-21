@@ -15,7 +15,7 @@ Use the Planux desktop type scale and native rendering for shell text.
      }
      QGuiApplication app(argc, argv);
 +    PlanuxFrame::configureTypography();
- #ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
+ #ifdef PLAOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
      const SessionEvents::ShellWaylandFailure waylandFailure(app);
  #endif
 --- a/linux-desktop/compositor/main.cpp
@@ -33,8 +33,8 @@ Use the Planux desktop type scale and native rendering for shell text.
      }
      QGuiApplication application(argc, argv);
 +    PlanuxFrame::configureTypography();
-     application.setApplicationName(QStringLiteral("macos-desktop-compositor"));
-     application.setOrganizationName(QStringLiteral("MacOSDesktopResearch"));
+     application.setApplicationName(QStringLiteral("plaos-desktop-compositor"));
+     application.setOrganizationName(QStringLiteral("Plaos"));
      DesktopDiagnostics::ProbeRuntime diagnostics(DesktopDiagnostics::Role::Compositor);
 --- a/linux-desktop/lock-preview/main.cpp
 +++ b/linux-desktop/lock-preview/main.cpp
@@ -51,15 +51,15 @@ Use the Planux desktop type scale and native rendering for shell text.
  
      QGuiApplication app(argc, argv);
 +    PlanuxFrame::configureTypography();
-     QGuiApplication::setApplicationName(QStringLiteral("macos-desktop-lock-preview"));
+     QGuiApplication::setApplicationName(QStringLiteral("plaos-desktop-lock-preview"));
      QQuickStyle::setStyle(QStringLiteral("Basic"));
  
---- a/linux-desktop/qml/MacosDesktop/TypographyTokens.qml
-+++ b/linux-desktop/qml/MacosDesktop/TypographyTokens.qml
+--- a/linux-desktop/qml/PlaosDesktop/TypographyTokens.qml
++++ b/linux-desktop/qml/PlaosDesktop/TypographyTokens.qml
 @@ -1,27 +1,27 @@
  // qmllint disable unqualified
  import QtQml
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  
  QtObject {
      readonly property string evidenceId: "finder-settings-26A434"
@@ -98,8 +98,8 @@ Use the Planux desktop type scale and native rendering for shell text.
 +    readonly property int settingsDetailSize: detailSize
 +    readonly property int settingsCaptionSize: captionSize
  }
---- a/linux-desktop/qml/MacosDesktop/TopBar.qml
-+++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+--- a/linux-desktop/qml/PlaosDesktop/TopBar.qml
++++ b/linux-desktop/qml/PlaosDesktop/TopBar.qml
 @@ -942,7 +942,7 @@
              width: appTitle.implicitWidth + (bar.ordinaryWindowMenus ? 12 : 0); height: 22
              Rectangle { anchors.fill: parent; radius: 4
@@ -127,8 +127,8 @@ Use the Planux desktop type scale and native rendering for shell text.
              anchors.verticalCenter: parent.verticalCenter
          }
      }
---- a/linux-desktop/qml/MacosDesktop/Dock.qml
-+++ b/linux-desktop/qml/MacosDesktop/Dock.qml
+--- a/linux-desktop/qml/PlaosDesktop/Dock.qml
++++ b/linux-desktop/qml/PlaosDesktop/Dock.qml
 @@ -1023,9 +1023,7 @@
              text: nameTooltip.label
              elide: Text.ElideRight
@@ -140,8 +140,8 @@ Use the Planux desktop type scale and native rendering for shell text.
          }
      }
  
---- a/linux-desktop/qml/MacosDesktop/DesktopContextMenu.qml
-+++ b/linux-desktop/qml/MacosDesktop/DesktopContextMenu.qml
+--- a/linux-desktop/qml/PlaosDesktop/DesktopContextMenu.qml
++++ b/linux-desktop/qml/PlaosDesktop/DesktopContextMenu.qml
 @@ -326,7 +326,7 @@
                      textFormat: menu.dockStyle ? Text.PlainText : Text.AutoText
                      elide: menu.dockStyle && modelData.record ? Text.ElideMiddle : Text.ElideRight
@@ -151,13 +151,13 @@ Use the Planux desktop type scale and native rendering for shell text.
                      visible: modelData.separator !== true
                  }
                  Text {
---- a/linux-desktop/qml/MacosDesktop/AppleMenuItem.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppleMenuItem.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppleMenuItem.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppleMenuItem.qml
 @@ -1,5 +1,6 @@
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
- import MacosDesktop 1.0
++import PlaosDesktop.WindowControls
+ import PlaosDesktop 1.0
  
  Item {
 @@ -52,7 +53,7 @@
@@ -169,12 +169,12 @@ Use the Planux desktop type scale and native rendering for shell text.
      }
      MouseArea {
          anchors.fill: parent
---- a/linux-desktop/qml/MacosDesktop/BentoCell.qml
-+++ b/linux-desktop/qml/MacosDesktop/BentoCell.qml
+--- a/linux-desktop/qml/PlaosDesktop/BentoCell.qml
++++ b/linux-desktop/qml/PlaosDesktop/BentoCell.qml
 @@ -1,5 +1,6 @@
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  
  Item {
      id: cell
@@ -196,13 +196,13 @@ Use the Planux desktop type scale and native rendering for shell text.
          elide: Text.ElideRight
          width: parent.width - 24
      }
---- a/linux-desktop/qml/MacosDesktop/ControlCenterScene.qml
-+++ b/linux-desktop/qml/MacosDesktop/ControlCenterScene.qml
+--- a/linux-desktop/qml/PlaosDesktop/ControlCenterScene.qml
++++ b/linux-desktop/qml/PlaosDesktop/ControlCenterScene.qml
 @@ -1,5 +1,6 @@
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
- import MacosDesktop 1.0
++import PlaosDesktop.WindowControls
+ import PlaosDesktop 1.0
  
  FocusScope {
 @@ -88,7 +89,7 @@
@@ -232,14 +232,14 @@ Use the Planux desktop type scale and native rendering for shell text.
                      font.bold: true
                  }
              }
---- a/linux-desktop/qml/MacosDesktop/NotificationCenter.qml
-+++ b/linux-desktop/qml/MacosDesktop/NotificationCenter.qml
+--- a/linux-desktop/qml/PlaosDesktop/NotificationCenter.qml
++++ b/linux-desktop/qml/PlaosDesktop/NotificationCenter.qml
 @@ -1,6 +1,7 @@
  // Linux notification presentation, not a reconstruction of Apple's notification center.
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
- import MacosDesktop 1.0
++import PlaosDesktop.WindowControls
+ import PlaosDesktop 1.0
  
  Item {
 @@ -36,7 +37,7 @@
@@ -266,11 +266,11 @@ Use the Planux desktop type scale and native rendering for shell text.
                          Flow {
                              width: parent.width; spacing: 6
                              Repeater {
---- a/linux-desktop/qml/MacosDesktop/StatusNotifierMenu.qml
-+++ b/linux-desktop/qml/MacosDesktop/StatusNotifierMenu.qml
+--- a/linux-desktop/qml/PlaosDesktop/StatusNotifierMenu.qml
++++ b/linux-desktop/qml/PlaosDesktop/StatusNotifierMenu.qml
 @@ -1,4 +1,5 @@
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  import QtQuick.Controls
  
  FocusScope {
@@ -283,8 +283,8 @@ Use the Planux desktop type scale and native rendering for shell text.
                              elide: Text.ElideRight
                          }
                          Text {
---- a/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/TextEditorWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/TextEditorWindow.qml
 @@ -103,7 +103,7 @@
                      }
                      Button {
@@ -357,8 +357,8 @@ Use the Planux desktop type scale and native rendering for shell text.
  }
  void TextEditorPreferences::save(const QString &key, const QVariant &value) {
      QSettings().setValue("textEditor/" + key, value);
---- a/linux-desktop/qml/MacosDesktop/ActivityMonitorWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/ActivityMonitorWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/ActivityMonitorWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/ActivityMonitorWindow.qml
 @@ -396,7 +396,7 @@
                  Column {
                      x: 94; y: (WindowStyle.toolbarHeight - height) / 2; width: monitor.narrow?160:148; spacing: 1

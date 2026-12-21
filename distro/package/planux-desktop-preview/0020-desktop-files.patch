@@ -4,7 +4,7 @@ diff --git a/linux-desktop/CMakeLists.txt b/linux-desktop/CMakeLists.txt
 index 6d675b9..cd3a4cc 100644
 --- a/linux-desktop/CMakeLists.txt
 +++ b/linux-desktop/CMakeLists.txt
-@@ -176,6 +176,7 @@ qt_add_executable(macos-desktop-shell
+@@ -176,6 +176,7 @@ qt_add_executable(plaos-desktop-shell
      src/applications/kwin_wayland_backend.cpp
      src/applications/kwin_wayland_backend.h
      src/finder/finder_tabs.cpp src/finder/finder_tabs.h
@@ -12,23 +12,23 @@ index 6d675b9..cd3a4cc 100644
      src/finder/finder_model.cpp
      src/finder/finder_model.h
      src/finder/file_manager_service.cpp src/finder/file_manager_service.h
-@@ -300,7 +301,7 @@ qt_add_qml_module(macos-desktop-shell
-         qml/MacosDesktop/DesktopSurface.qml
-         qml/MacosDesktop/WallpaperVideoLayer.qml
-         qml/MacosDesktop/DesktopContextMenu.qml
--        qml/MacosDesktop/DesktopIcon.qml
-+        qml/MacosDesktop/DesktopWorkspace.qml
-         qml/MacosDesktop/TopBar.qml
-         qml/MacosDesktop/StatusTrigger.qml
-         qml/MacosDesktop/StatusPopupFrame.qml
-@@ -438,7 +439,6 @@ qt_add_resources(macos-desktop-shell fixture_assets
+@@ -300,7 +301,7 @@ qt_add_qml_module(plaos-desktop-shell
+         qml/PlaosDesktop/DesktopSurface.qml
+         qml/PlaosDesktop/WallpaperVideoLayer.qml
+         qml/PlaosDesktop/DesktopContextMenu.qml
+-        qml/PlaosDesktop/DesktopIcon.qml
++        qml/PlaosDesktop/DesktopWorkspace.qml
+         qml/PlaosDesktop/TopBar.qml
+         qml/PlaosDesktop/StatusTrigger.qml
+         qml/PlaosDesktop/StatusPopupFrame.qml
+@@ -438,7 +439,6 @@ qt_add_resources(plaos-desktop-shell fixture_assets
          data/fixtures/finder.json
          data/fixtures/settings.json
          data/fixtures/dock.json
 -        data/fixtures/desktop.json
  )
  
- qt_add_resources(macos-desktop-shell shader_assets
+ qt_add_resources(plaos-desktop-shell shader_assets
 diff --git a/linux-desktop/data/fixtures/desktop.json b/linux-desktop/data/fixtures/desktop.json
 index c76f841..b0d57dd 100644
 --- a/linux-desktop/data/fixtures/desktop.json
@@ -70,10 +70,10 @@ index 6afb3a5..80e8cae 100644
 -  "sidebar": ["Wi‑Fi", "蓝牙", "网络", "VPN", "电池", "通用", "无障碍", "聚焦", "墙纸", "外观", "显示器", "桌面与程序坞", "Apple 智能与 Siri", "通知", "声音", "专注模式", "屏幕使用时间", "锁定屏幕", "隐私与安全性", "触控 ID 与密码", "用户与群组", "互联网账户", "游戏中心", "iCloud", "钱包与 Apple Pay", "共享", "键盘", "鼠标", "触控板", "游戏控制器", "打印机与扫描仪"]
 +  "sidebar": ["Wi‑Fi", "蓝牙", "网络", "VPN", "电池", "通用", "无障碍", "聚焦", "墙纸", "外观", "显示器", "桌面与程序坞", "Apple 智能与 Siri", "通知", "声音", "专注模式", "屏幕使用时间", "锁定屏幕", "隐私与安全性", "触控 ID 与密码", "用户与群组", "互联网账户", "游戏中心", "钱包与 Apple Pay", "共享", "键盘", "鼠标", "触控板", "游戏控制器", "打印机与扫描仪"]
  }
-diff --git a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml b/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
 index daff51e..7a6cbb6 100644
---- a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
-+++ b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+--- a/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
++++ b/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
 @@ -64,7 +64,6 @@ Item {
      readonly property bool contextMenuOpen: desktopMenu.opened || dock.menuItem.opened
      property string activeApplicationName: "访达"
@@ -336,10 +336,10 @@ index daff51e..7a6cbb6 100644
      }
      TopBar {
          id: topBar
-diff --git a/linux-desktop/qml/MacosDesktop/FinderContent.qml b/linux-desktop/qml/MacosDesktop/FinderContent.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/FinderContent.qml b/linux-desktop/qml/PlaosDesktop/FinderContent.qml
 index 9123523..33c9775 100644
---- a/linux-desktop/qml/MacosDesktop/FinderContent.qml
-+++ b/linux-desktop/qml/MacosDesktop/FinderContent.qml
+--- a/linux-desktop/qml/PlaosDesktop/FinderContent.qml
++++ b/linux-desktop/qml/PlaosDesktop/FinderContent.qml
 @@ -474,6 +474,21 @@ Item {
          color: ThemeTokens.mutedText
          font.pixelSize: 13
@@ -362,10 +362,10 @@ index 9123523..33c9775 100644
      MouseArea {
          id: contentPointer
          anchors.fill: parent
-diff --git a/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml b/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/SettingsCatalogPane.qml b/linux-desktop/qml/PlaosDesktop/SettingsCatalogPane.qml
 index fb36c03..b109964 100644
---- a/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsCatalogPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsCatalogPane.qml
 @@ -112,7 +112,7 @@ Item {
              "锁定屏幕":"lock-screen", "共享":"sharing", "屏幕使用时间":"screen-time", "游戏中心":"game-center",
              "窗口与工作区":"window-workspace", "桌面与程序坞":"desktop", "Apple 智能与 Siri":"siri",
@@ -409,10 +409,10 @@ index fb36c03..b109964 100644
  
      Rectangle { anchors.fill: parent; color: ThemeTokens.windowBackground }
      Flickable {
-diff --git a/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml b/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/SettingsNativeIcon.qml b/linux-desktop/qml/PlaosDesktop/SettingsNativeIcon.qml
 index 638502b..d192b69 100644
---- a/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsNativeIcon.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsNativeIcon.qml
 @@ -25,7 +25,7 @@ Item {
      readonly property string legacySource: chooseSource([asset])
      readonly property bool nativeTile: nativeSource !== ""
@@ -422,10 +422,10 @@ index 638502b..d192b69 100644
          var modules = "|wifi|battery|airdrop|screen-mirroring|now-playing|user-switcher|keyboard-brightness|vpn|timer|music-recognition|hearing-accessibility|energy|"
          return names.indexOf("|" + key + "|") !== -1 || (String(asset).indexOf("/modules/") !== -1 && modules.indexOf("|" + key + "|") !== -1)
      }
-diff --git a/linux-desktop/qml/MacosDesktop/SettingsPane.qml b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/SettingsPane.qml b/linux-desktop/qml/PlaosDesktop/SettingsPane.qml
 index b1346fa..98f8e64 100644
---- a/linux-desktop/qml/MacosDesktop/SettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsPane.qml
 @@ -53,7 +53,7 @@ Item {
          || pane.title === "锁定屏幕"
          || pane.title === "游戏中心" || pane.title === "隐私与安全性"
@@ -435,10 +435,10 @@ index b1346fa..98f8e64 100644
          || pane.title === "鼠标" || pane.title === "游戏控制器" || pane.title === "打印机与扫描仪"
      property color paneBackground: ThemeTokens.windowBackground
  
-diff --git a/linux-desktop/qml/MacosDesktop/SettingsSection.qml b/linux-desktop/qml/MacosDesktop/SettingsSection.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/SettingsSection.qml b/linux-desktop/qml/PlaosDesktop/SettingsSection.qml
 index 42fa581..1f76e89 100644
---- a/linux-desktop/qml/MacosDesktop/SettingsSection.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsSection.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsSection.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsSection.qml
 @@ -32,7 +32,7 @@ Column {
  
      function primary(button) { return typeof inputRouter !== "undefined" ? inputRouter.isPrimaryButton(button) : button === Qt.LeftButton }
@@ -448,10 +448,10 @@ index 42fa581..1f76e89 100644
          var key = String(asset || "").split("/").pop().replace(/\.(png|svg)$/, "")
          return names.indexOf("|" + key + "|") !== -1
      }
-diff --git a/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml b/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/SettingsSidebar.qml b/linux-desktop/qml/PlaosDesktop/SettingsSidebar.qml
 index e1c0f5f..b068025 100644
---- a/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsSidebar.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsSidebar.qml
 @@ -46,7 +46,7 @@ Item {
              ["通用", "无障碍", "菜单栏", "聚焦", "墙纸", "外观", "显示器", "桌面与程序坞", "Apple 智能与 Siri"],
              ["通知", "声音", "专注模式", "屏幕使用时间"],
@@ -509,7 +509,7 @@ index 1e829a8..e45787e 100644
 +        setPath(fixedDirectory_, false);
 +        return;
 +    }
-     QString root = qEnvironmentVariable("MACOS_FINDER_ROOT").trimmed();
+     QString root = qEnvironmentVariable("PLAOS_FINDER_ROOT").trimmed();
      if (root.isEmpty()) root = QDir::homePath();
      if (!setPath(root, false)) setPath(QDir::homePath(), false);
 @@ -569,6 +573,10 @@ bool FinderModel::setPath(const QString &path, bool addHistory) {
@@ -611,5 +611,5 @@ index 116cdcb..e7a72e4 100644
 -    engine.rootContext()->setContextProperty(QStringLiteral("desktopFixture"), fixtureStore.load(QStringLiteral("desktop")));
 +    engine.rootContext()->setContextProperty(QStringLiteral("desktopFiles"), &desktopFiles);
      engine.rootContext()->setContextProperty(QStringLiteral("glassFallback"),
-                                                qEnvironmentVariableIntValue("MACOS_GLASS_FALLBACK") == 1);
+                                                qEnvironmentVariableIntValue("PLAOS_GLASS_FALLBACK") == 1);
      // Development-only preset through the SAME shared Settings preview model;

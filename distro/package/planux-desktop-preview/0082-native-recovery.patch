@@ -65,7 +65,7 @@ Recover transient KMS submission failures and re-probe the complete group on wak
      const bool cooperative = request.kind == QStringLiteral("pause");
      const bool force = request.kind == QStringLiteral("force");
 @@ -351,7 +355,7 @@
- void MacosLinuxIntegration::tryResumeDevices()
+ void PlaosLinuxIntegration::tryResumeDevices()
  {
      const QPointer<QObject> context(m_callbackContext.data());
 -    if (!context || m_initializing || !m_logind || m_reloading) return;
@@ -115,7 +115,7 @@ Recover transient KMS submission failures and re-probe the complete group on wak
 +    recoverFlip(m_output->transientFlipFailure());
      return false;
  }
- bool MacosLinuxIntegration::waitVulkanFramebuffer(QString *error) { return m_output && m_output->waitExternalFramebuffer(error); }
+ bool PlaosLinuxIntegration::waitVulkanFramebuffer(QString *error) { return m_output && m_output->waitExternalFramebuffer(error); }
 --- a/linux-desktop/native-session/drm_output.h
 +++ b/linux-desktop/native-session/drm_output.h
 @@ -108,6 +108,7 @@
@@ -128,7 +128,7 @@ Recover transient KMS submission failures and re-probe the complete group on wak
      /** Replace the external framebuffer with an erased dumb buffer on the
 @@ -138,7 +139,7 @@
      void cursorCountersChanged();
-     void externalFramePresented(quint64 token, const MacosVulkanPresentationTiming &timing);
+     void externalFramePresented(quint64 token, const PlaosVulkanPresentationTiming &timing);
      void outputFailed(const QString &reason);
 -    void deferredFlipFailed(const QString &reason);
 +    void deferredFlipFailed(const QString &reason, bool transient);

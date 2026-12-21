@@ -1,0 +1,398 @@
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -331,5 +331,5 @@
+         qml/PlaosDesktop/BuiltinMenuCommands.qml
+         qml/PlaosDesktop/BuiltinAppMenu.qml
+-        qml/PlaosDesktop/AppleMenuItem.qml
++        qml/PlaosDesktop/SystemMenu.qml
+         qml/PlaosDesktop/Dock.qml
+         qml/PlaosDesktop/DockMenuSymbol.qml
+--- a/linux-desktop/qml/PlaosDesktop/TopBar.qml
++++ b/linux-desktop/qml/PlaosDesktop/TopBar.qml
+@@ -917,5 +917,10 @@
+             id: appleMenuTrigger
+             property bool interactive: bar.standaloneSession || bar.planuxSession
+-            width: 28; height: 20
++            width: 30; height: 23
++            Rectangle {
++                anchors.fill: parent
++                radius: 6
++                color: sessionMenu.visible ? "#45ffffff" : systemPointer.containsMouse ? "#25ffffff" : "transparent"
++            }
+             Image {
+                 objectName: "systemMenuIcon"
+@@ -929,4 +934,6 @@
+             MouseArea {
+                 anchors.fill: parent
++                id: systemPointer
++                hoverEnabled: true
+                 enabled: appleMenuTrigger.interactive
+                 acceptedButtons: Qt.LeftButton | Qt.RightButton
+@@ -1039,95 +1046,30 @@
+     }
+ 
+-    MotionPopup {
++    SystemMenu {
+         id: sessionMenu
+-        objectName: "appleSessionMenu"
+         parent: bar.panelWindow ? bar.panelWindow.contentItem : bar
+-        x: 8; y: bar.height
+-        width: 268; padding: 6
+-        popupType: Popup.Item
+-        modal: true; dim: false; focus: true
+-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
++        x: 8; y: bar.height + 3
++        router: inputRouter
++        canMonitor: bar.monitorParentWindow !== null
++        canRefresh: bar.desktopRefreshAvailable
++        canSuspend: bar.systemActionAvailable("suspend")
++        canReboot: bar.systemActionAvailable("reboot")
++        canPowerOff: bar.systemActionAvailable("powerOff")
++        canLock: bar.systemActionAvailable("lock")
++        previewLock: bar.systemActionAvailable("lockPreview")
+         onOpened: {
+             bar.dismissTerminalMenu()
+             bar.dismissMonitorMenu()
+             bar.dismissWindowMenu()
+-            menuContent.setHighlight(-1)
+-            menuContent.forceActiveFocus()
+-            if (bar.planuxSession)
+-                desktopSettings.refreshDomain("systemActions")
+-        }
+-        background: Rectangle { radius: 11; color: ThemeTokens.surfaceElevated; border.color: ThemeTokens.border; border.width: 1 }
+-        contentItem: FocusScope {
+-            id: menuContent
+-            focus: true
+-            implicitWidth: 256
+-            implicitHeight: menuColumn.implicitHeight
+-            property int highlightedIndex: -1
+-            function rows() {
+-                var list = [aboutRow, settingsRow, forceQuitRow, sleepRow, rebootRow, powerOffRow]
+-                if (bar.desktopRefreshAvailable) list.push(refreshRow)
+-                if (lockRow.visible) list.push(lockRow)
+-                list.push(logoutRow)
+-                return list
+-            }
+-            function setHighlight(index) {
+-                var list = rows()
+-                for (var i = 0; i < list.length; ++i) list[i].highlighted = i === index
+-                highlightedIndex = index
+-            }
+-            function moveHighlight(delta) {
+-                var list = rows()
+-                var next = highlightedIndex < 0 ? (delta > 0 ? -1 : 0) : highlightedIndex
+-                for (var step = 0; step < list.length; ++step) {
+-                    next = (next + delta + list.length) % list.length
+-                    if (list[next].enabled) { setHighlight(next); return }
+-                }
+-            }
+-            Keys.onPressed: function(event) {
+-                var list = rows()
+-                if (event.key === Qt.Key_Escape) sessionMenu.close()
+-                else if (event.key === Qt.Key_Up) moveHighlight(-1)
+-                else if (event.key === Qt.Key_Down) moveHighlight(1)
+-                else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+-                    if (highlightedIndex >= 0 && list[highlightedIndex].enabled) list[highlightedIndex].triggered()
+-                } else return
+-                event.accepted = true
+-            }
+-            Column {
+-                id: menuColumn
+-                anchors.fill: parent
+-                spacing: 0
+-                AppleMenuItem { id: aboutRow; objectName: "appleMenuAbout"; text: "关于本机"; iconKind: "computer"; onPointerEntered: menuContent.setHighlight(0); onPointerExited: menuContent.setHighlight(-1); onTriggered: { sessionMenu.close(); bar.systemActionRequested("about") } }
+-                Rectangle { width: parent.width; height: 8; color: "transparent"; Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; height: 1; color: ThemeTokens.divider } }
+-                AppleMenuItem { id: settingsRow; objectName: "appleMenuSettings"; text: "系统设置…"; iconKind: "gear"; onPointerEntered: menuContent.setHighlight(1); onTriggered: { sessionMenu.close(); bar.systemActionRequested("settings") } }
+-                Rectangle { width: parent.width; height: 8; color: "transparent"; Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; height: 1; color: ThemeTokens.divider } }
+-                AppleMenuItem { id: forceQuitRow; objectName: "appleMenuForceQuit"; text: "强制退出…"; enabled: bar.monitorParentWindow !== null; onPointerEntered: menuContent.setHighlight(2); onTriggered: { sessionMenu.close(); if (bar.monitorParentWindow) bar.monitorParentWindow.showMonitor() } }
+-                Rectangle { width: parent.width; height: 8; color: "transparent"; Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; height: 1; color: ThemeTokens.divider } }
+-                AppleMenuItem { id: sleepRow; objectName: "appleMenuSleep"; text: "睡眠"; enabled: bar.systemActionAvailable("suspend"); onPointerEntered: menuContent.setHighlight(3); onTriggered: { sessionMenu.close(); bar.systemActionRequested("suspend") } }
+-                AppleMenuItem { id: rebootRow; objectName: "appleMenuRestart"; text: "重新启动…"; enabled: bar.systemActionAvailable("reboot"); onPointerEntered: menuContent.setHighlight(4); onTriggered: { sessionMenu.close(); bar.systemActionRequested("reboot") } }
+-                AppleMenuItem { id: powerOffRow; objectName: "appleMenuPowerOff"; text: "关机…"; enabled: bar.systemActionAvailable("powerOff"); onPointerEntered: menuContent.setHighlight(5); onTriggered: { sessionMenu.close(); bar.systemActionRequested("powerOff") } }
+-                Rectangle { width: parent.width; height: 8; color: "transparent"; Rectangle { anchors.left: parent.left; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; height: 1; color: ThemeTokens.divider } }
+-                AppleMenuItem {
+-                    id: refreshRow
+-                    objectName: "appleMenuRefresh"
+-                    visible: bar.desktopRefreshAvailable
+-                    text: "刷新桌面…"
+-                    onPointerEntered: menuContent.setHighlight(6)
+-                    onTriggered: { sessionMenu.close(); bar.refreshRequested() }
+-                }
+-                AppleMenuItem {
+-                    id: lockRow
+-                    objectName: "appleMenuLock"
+-                    readonly property bool preview: bar.systemActionAvailable("lockPreview")
+-                    visible: preview || bar.systemActionAvailable("lock")
+-                    text: preview ? "锁屏预览" : "锁屏"
+-                    onPointerEntered: menuContent.setHighlight(menuContent.rows().indexOf(lockRow))
+-                    onTriggered: {
+-                        sessionMenu.close()
+-                        bar.systemActionRequested(preview ? "lockPreview" : "lock")
+-                    }
+-                }
+-                AppleMenuItem { id: logoutRow; objectName: "appleMenuLogout"; text: "退出桌面会话…"; onPointerEntered: menuContent.setHighlight(menuContent.rows().indexOf(logoutRow)); onTriggered: { sessionMenu.close(); bar.logoutRequested() } }
+-            }
++            if (bar.planuxSession) desktopSettings.refreshDomain("systemActions")
++        }
++        onWidthChanged: bar.scheduleInputRegionLayout()
++        onHeightChanged: bar.scheduleInputRegionLayout()
++        onInvoked: action => {
++            if (action === "forceQuit") {
++                if (bar.monitorParentWindow) bar.monitorParentWindow.showMonitor()
++            } else if (action === "refresh") bar.refreshRequested()
++            else if (action === "logout") bar.logoutRequested()
++            else bar.systemActionRequested(action)
+         }
+     }
+--- /dev/null
++++ b/linux-desktop/qml/PlaosDesktop/SystemMenu.qml
+@@ -0,0 +1,249 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Controls
++import QtQuick.Shapes
++import PlaosDesktop.WindowControls
++
++MotionPopup {
++    id: menu
++    objectName: "appleSessionMenu"
++    required property var router
++    property bool canMonitor: false
++    property bool canRefresh: false
++    property bool canSuspend: false
++    property bool canReboot: false
++    property bool canPowerOff: false
++    property bool canLock: false
++    property bool previewLock: false
++    signal invoked(string command)
++
++    popupType: Popup.Item
++    modal: true
++    dim: false
++    focus: true
++    padding: 6
++    width: Math.min(224, Math.max(1, parent.width - 2 * x))
++    height: Math.min(entries.implicitHeight + 2 * padding,
++                     Math.max(1, (Overlay.overlay ? Overlay.overlay.height : parent.height) - y - 8))
++    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
++
++    property Item currentRow: null
++    property bool acceptingActions: false
++    readonly property color ink: ThemeTokens.isDark ? "#d6dae2" : "#444c5a"
++    readonly property color selectionText: ThemeTokens.accent.hslLightness > 0.66
++                                           || ["yellow", "green", "orange"].includes(ThemeTokens.accentName)
++                                           ? "#17191f" : ThemeTokens.selectedText
++
++    function move(step) {
++        const rows = entries.children
++        let i = currentRow ? rows.indexOf(currentRow) : (step > 0 ? -1 : 0)
++        for (let k = 0; k < rows.length; ++k) {
++            i = (i + step + rows.length) % rows.length
++            const row = rows[i]
++            if (!row.visible || !row.enabled || !row.command) continue
++            currentRow = row
++            if (row.y < viewport.contentY) viewport.contentY = row.y
++            else if (row.y + row.height > viewport.contentY + viewport.height)
++                viewport.contentY = row.y + row.height - viewport.height
++            return
++        }
++    }
++    function activate(row) {
++        if (!acceptingActions || !row || !row.visible || !row.enabled) return
++        const action = row.command
++        close()
++        invoked(action)
++    }
++    onAboutToHide: acceptingActions = false
++    onAboutToShow: {
++        acceptingActions = true
++        currentRow = null
++        viewport.contentY = 0
++    }
++    onOpened: keyboard.forceActiveFocus()
++    onClosed: currentRow = null
++
++    background: Item {
++        // Draw the falloff outside the hit area, including on software-rendered seats.
++        Repeater {
++            model: WindowStyle.shadowExtent
++            Rectangle {
++                required property int index
++                anchors.fill: parent
++                anchors.margins: -index
++                transform: Translate { y: WindowStyle.shadowOffset }
++                radius: WindowStyle.radius + 2 + index
++                color: "#101728"
++                opacity: (ThemeTokens.isDark ? 0.062 : 0.029) * (1 - index / WindowStyle.shadowExtent)
++            }
++        }
++        Rectangle {
++            anchors.fill: parent
++            radius: WindowStyle.radius + 2
++            color: Qt.alpha(ThemeTokens.isDark ? "#292b30" : "#f9faff",
++                            ThemeTokens.reduceTransparency ? 1 : 0.91 + 0.08 * ThemeTokens.glassTint)
++            border.width: 1
++            border.color: ThemeTokens.isDark ? "#42ffffff" : "#260d172e"
++            Rectangle {
++                anchors.fill: parent
++                anchors.margins: 1
++                radius: parent.radius - 1
++                color: "transparent"
++                border.color: ThemeTokens.isDark ? "#0cffffff" : "#bcffffff"
++            }
++        }
++    }
++
++    component Divider: Item {
++        width: entries.width
++        height: 11
++        Rectangle {
++            x: 10; y: 5
++            width: parent.width - 20; height: 1
++            color: ThemeTokens.isDark ? "#2cffffff" : "#2113213c"
++        }
++    }
++
++    component Entry: Item {
++        id: entry
++        required property string label
++        required property string command
++        required property string glyph
++        readonly property bool selected: enabled && menu.currentRow === entry
++        width: entries.width
++        height: Math.max(32, caption.implicitHeight + 10)
++        Accessible.role: Accessible.MenuItem
++        Accessible.name: label
++        Accessible.onPressAction: menu.activate(entry)
++        onEnabledChanged: if (!enabled && menu.currentRow === entry) menu.currentRow = null
++        onVisibleChanged: if (!visible && menu.currentRow === entry) menu.currentRow = null
++
++        Rectangle {
++            anchors.fill: parent
++            radius: 8
++            color: !entry.selected ? "transparent" : pointer.pressed
++                   ? Qt.darker(ThemeTokens.accent, 1.12) : ThemeTokens.accent
++        }
++        Shape {
++            width: 18; height: 18
++            x: 10; anchors.verticalCenter: parent.verticalCenter
++            preferredRendererType: Shape.CurveRenderer
++            ShapePath {
++                strokeColor: !entry.enabled ? ThemeTokens.tertiaryText
++                             : entry.selected ? menu.selectionText : menu.ink
++                strokeWidth: 1.45
++                fillColor: "transparent"
++                capStyle: ShapePath.RoundCap
++                joinStyle: ShapePath.RoundJoin
++                PathSvg { path: entry.glyph }
++            }
++        }
++        Text {
++            id: caption
++            anchors.left: parent.left; anchors.leftMargin: 38
++            anchors.right: parent.right; anchors.rightMargin: 10
++            anchors.verticalCenter: parent.verticalCenter
++            text: entry.label
++            elide: Text.ElideRight
++            font.pixelSize: WindowStyle.bodySize
++            color: !entry.enabled ? ThemeTokens.tertiaryText
++                   : entry.selected ? menu.selectionText : ThemeTokens.textStrong
++        }
++        MouseArea {
++            id: pointer
++            anchors.fill: parent
++            acceptedButtons: Qt.LeftButton | Qt.RightButton
++            hoverEnabled: true
++            onEntered: menu.currentRow = entry
++            onExited: if (entry.selected) menu.currentRow = null
++            onPressed: mouse => menu.router.publishSurfaceEvent("apple-menu", mouse.button, true, 1, mouse.x, mouse.y)
++            onReleased: mouse => menu.router.publishSurfaceEvent("apple-menu", mouse.button, false, 1, mouse.x, mouse.y)
++            onClicked: mouse => { if (menu.router.isPrimaryButton(mouse.button)) menu.activate(entry) }
++        }
++    }
++
++    contentItem: FocusScope {
++        id: keyboard
++        focus: true
++        Accessible.role: Accessible.PopupMenu
++        Accessible.name: "系统菜单"
++        Keys.onPressed: event => {
++            switch (event.key) {
++            case Qt.Key_Escape: menu.close(); break
++            case Qt.Key_Up: menu.move(-1); break
++            case Qt.Key_Down: menu.move(1); break
++            case Qt.Key_Return:
++            case Qt.Key_Enter:
++            case Qt.Key_Space: if (!event.isAutoRepeat) menu.activate(menu.currentRow); break
++            default: return
++            }
++            event.accepted = true
++        }
++        Flickable {
++            id: viewport
++            anchors.fill: parent
++            boundsBehavior: Flickable.StopAtBounds
++            contentHeight: entries.implicitHeight
++            interactive: contentHeight > height
++            clip: true
++            Column {
++                id: entries
++                width: viewport.width
++                Entry {
++                    objectName: "appleMenuAbout"
++                    label: "关于本机"; command: "about"
++                    glyph: "M3 2.75 H15 Q16.5 2.75 16.5 4.25 V11.5 Q16.5 13 15 13 H3 Q1.5 13 1.5 11.5 V4.25 Q1.5 2.75 3 2.75 Z M9 13 V15.6 M6 15.6 H12"
++                }
++                Entry {
++                    objectName: "appleMenuSettings"
++                    label: "系统设置…"; command: "settings"
++                    glyph: "M7.6 1.6 H10.4 L11 3.5 L12.5 4.3 L14.4 3.9 L15.9 6.3 L14.5 7.8 V10.2 L15.9 11.7 L14.4 14.1 L12.5 13.7 L11 14.5 L10.4 16.4 H7.6 L7 14.5 L5.5 13.7 L3.6 14.1 L2.1 11.7 L3.5 10.2 V7.8 L2.1 6.3 L3.6 3.9 L5.5 4.3 L7 3.5 Z M11.6 9 A2.6 2.6 0 1 1 6.4 9 A2.6 2.6 0 1 1 11.6 9"
++                }
++                Entry {
++                    objectName: "appleMenuForceQuit"
++                    label: "强制退出…"; command: "forceQuit"
++                    enabled: menu.canMonitor
++                    glyph: "M6 2 H12 L16 6 V12 L12 16 H6 L2 12 V6 Z M6.7 6.7 L11.3 11.3 M11.3 6.7 L6.7 11.3"
++                }
++                Entry {
++                    objectName: "appleMenuRefresh"
++                    label: "刷新桌面…"; command: "refresh"
++                    visible: menu.canRefresh
++                    glyph: "M2.6 6.6 A6.8 6.8 0 0 1 15.4 6.6 M15.4 2.8 V6.6 H11.6 M15.4 11.4 A6.8 6.8 0 0 1 2.6 11.4 M2.6 15.2 V11.4 H6.4"
++                }
++                Divider {}
++                Entry {
++                    objectName: "appleMenuSleep"
++                    label: "睡眠"; command: "suspend"
++                    enabled: menu.canSuspend
++                    glyph: "M8 2 A7.1 7.1 0 1 0 16 11 A6.9 6.9 0 0 1 8 2 Z"
++                }
++                Entry {
++                    objectName: "appleMenuRestart"
++                    label: "重新启动…"; command: "reboot"
++                    enabled: menu.canReboot
++                    glyph: "M2.9 6.15 A6.65 6.65 0 1 1 2.65 11 M2.9 2.1 V6.15 H7"
++                }
++                Entry {
++                    objectName: "appleMenuPowerOff"
++                    label: "关机…"; command: "powerOff"
++                    enabled: menu.canPowerOff
++                    glyph: "M9 1.5 V8.7 M5.4 3.8 A6.6 6.6 0 1 0 12.6 3.8"
++                }
++                Divider {}
++                Entry {
++                    objectName: "appleMenuLock"
++                    label: menu.previewLock ? "锁屏预览" : "锁屏"
++                    command: menu.previewLock ? "lockPreview" : "lock"
++                    visible: menu.canLock || menu.previewLock
++                    glyph: "M5.5 7 V5 A3.5 3.5 0 0 1 12.5 5 V7 M4.7 7 H13.3 Q15 7 15 8.7 V14 Q15 15.7 13.3 15.7 H4.7 Q3 15.7 3 14 V8.7 Q3 7 4.7 7 Z M9 10.6 V12.25"
++                }
++                Entry {
++                    objectName: "appleMenuLogout"
++                    label: "退出桌面会话…"; command: "logout"
++                    glyph: "M8.25 2.5 H4 Q2.5 2.5 2.5 4 V14 Q2.5 15.5 4 15.5 H8.25 M7 9 H16 M12.5 5.5 L16 9 L12.5 12.5"
++                }
++            }
++        }
++    }
++}

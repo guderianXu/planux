@@ -68,7 +68,7 @@ Subject: [PATCH] Decode 4K aerials using WSL NVDEC and reuse OpenGL textures
 @@ -88,7 +88,8 @@
      void setFrame(QQuickWindow *window, const QImage &frame)
      {
- #ifdef MACOS_WALLPAPER_RHI_UPLOAD
+ #ifdef PLAOS_WALLPAPER_RHI_UPLOAD
 -        if (window->rendererInterface()->graphicsApi() == QSGRendererInterface::Vulkan) {
 +        const auto api = window->rendererInterface()->graphicsApi();
 +        if (api == QSGRendererInterface::Vulkan || api == QSGRendererInterface::OpenGL) {
@@ -93,7 +93,7 @@ Subject: [PATCH] Decode 4K aerials using WSL NVDEC and reuse OpenGL textures
 +    void startProcess(const QString &path, double rate, quint64 generation, bool tryHardware)
      {
          if (cancelled(generation)) return;
- #ifdef MACOS_WALLPAPER_MOVIE_SOURCE
+ #ifdef PLAOS_WALLPAPER_MOVIE_SOURCE
 @@ -171,15 +175,30 @@
              publish(generation, {});
              return;
@@ -109,7 +109,7 @@ Subject: [PATCH] Decode 4K aerials using WSL NVDEC and reuse OpenGL textures
 -                         "-stream_loop", "-1", "-protocol_whitelist", "file", "-threads", vulkan ? "2" : "4"};
 +        const bool wsl = qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl");
 +        const QFileInfo companion(QStringLiteral("/usr/lib/plaos-wsl/plaos-wsl-ffmpeg"));
-+        const bool nvdec = tryHardware && wsl && qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE") == QStringLiteral("wsl-opengl")
++        const bool nvdec = tryHardware && wsl && qEnvironmentVariable("PLAOS_DESKTOP_RENDER_MODE") == QStringLiteral("wsl-opengl")
 +                && companion.isFile() && companion.isExecutable() && !companion.isSymLink()
 +                && QFileInfo::exists(QStringLiteral("/usr/lib/wsl/lib/libnvcuvid.so.1"));
 +        const bool vulkan = tryHardware && !wsl;
@@ -127,7 +127,7 @@ Subject: [PATCH] Decode 4K aerials using WSL NVDEC and reuse OpenGL textures
 +                    .arg(fps, source.tenBit ? QStringLiteral("p010le") : QStringLiteral("nv12"), dimensions);
 +        } else if (vulkan) {
              args << "-hwaccel" << "vulkan";
-             const QFileInfo companion(QCoreApplication::applicationDirPath() + QStringLiteral("/macos-wallpaper-ffmpeg"));
+             const QFileInfo companion(QCoreApplication::applicationDirPath() + QStringLiteral("/plaos-wallpaper-ffmpeg"));
              if (companion.isFile() && companion.isExecutable() && !companion.isSymLink()) {
 @@ -203,6 +222,11 @@
              publish(generation, {});

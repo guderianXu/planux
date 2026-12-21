@@ -17,6 +17,7 @@
 #include <memory>
 #undef signals
 #include <gio/gio.h>
+#include <gio/gunixmounts.h>
 #define signals Q_SIGNALS
 
 namespace {
@@ -68,6 +69,22 @@ QStringList strings(GDBusProxy *proxy, const char *key) {
     }
     return result;
 }
+// UDisks Block.ReadOnly describes the medium, not the flags of this mount.
+bool readOnlyMount(const QString &path) {
+    if (path.isEmpty()) return false;
+#if GLIB_CHECK_VERSION(2, 84, 0)
+    auto *entry = g_unix_mount_entry_at(QFile::encodeName(path).constData(), nullptr);
+    if (!entry) return false;
+    const bool ro = g_unix_mount_entry_is_readonly(entry);
+    g_unix_mount_entry_free(entry);
+#else
+    auto *entry = g_unix_mount_at(QFile::encodeName(path).constData(), nullptr);
+    if (!entry) return false;
+    const bool ro = g_unix_mount_is_readonly(entry);
+    g_unix_mount_free(entry);
+#endif
+    return ro;
+}
 QString remoteCode(GError *error) {
     if (!error) return {};
     gchar *name = g_dbus_error_get_remote_error(error);
@@ -84,7 +101,7 @@ QString explain(const QString &code, const QString &fs) {
         return QStringLiteral("连接已改变，请重新选择磁盘");
     if (code == "AlreadyMounted") return QStringLiteral("卷已挂载，请刷新后打开");
     if (code == "OptionNotPermitted") return QStringLiteral("此卷不允许使用所请求的挂载选项");
-    if (fs == "ntfs") return QStringLiteral("NTFS 操作失败，请检查卷状态并确认 Windows 已完全关机");
+    if (fs == "ntfs") return QStringLiteral("NTFS 操作失败。请在 Windows 中检查此卷，完全关机后再试。");
     return QStringLiteral("磁盘操作失败，请检查连接和文件系统状态");
 }
 }
@@ -126,7 +143,9 @@ private:
     QHash<QString, QString> systems;
     QPointer<QProcess> helper;
     using Done = std::function<void(QString,QString)>;
-    void call(const QString &path, const char *iface, const char *method, Done done);
+    void call(const QString &path, const char *iface, const char *method, Done done,
+              const char *ntfsOptions = nullptr);
+    void mountExternal(const QVariantMap &row, bool readOnly);
     void finish(QString error = {}, const QString &path = {});
     void inspect(const QVariantMap &row);
     void authorize(const QVariantMap &row);
@@ -294,7 +313,7 @@ void VolumeCatalog::scan() {
         next << QVariantMap{{"id",id},{"object",blockPath},{"drive",drivePath},{"device",path},{"uuid",uuid},
             {"name",label},{"mountPoint",mount},{"mounted",!mount.isEmpty()},{"fileSystem",type},{"size",bytes},
             {"external",external},{"system",system},{"kind",kind},{"os",os},{"model",stringProperty(drive.get(),"Model")},
-            {"readOnly",boolProperty(block.get(),"ReadOnly")},{"hintAuto",boolProperty(block.get(),"HintAuto")},
+            {"readOnly",boolProperty(block.get(),"ReadOnly") || readOnlyMount(mount)},{"hintAuto",boolProperty(block.get(),"HintAuto")},
             {"canPowerOff",power},{"driveEjectable",eject},
             {"canEject",external ? (!mount.isEmpty() || power || eject) : mount.startsWith("/run/media/")}};
     }
@@ -336,12 +355,17 @@ void VolumeCatalog::scan() {
     QTimer::singleShot(0, this, &VolumeCatalog::drain);
 }
 
-void VolumeCatalog::call(const QString &path, const char *iface, const char *method, Done done) {
+void VolumeCatalog::call(const QString &path, const char *iface, const char *method, Done done,
+                         const char *ntfsOptions) {
     auto proxy = get(path, iface);
     if (!proxy) { done("UnknownObject", {}); return; }
     struct Request { QPointer<VolumeCatalog> self; quint64 generation; Done done; };
     GVariantBuilder options;
     g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
+    if (ntfsOptions) {
+        g_variant_builder_add(&options, "{sv}", "fstype", g_variant_new_string("ntfs3"));
+        g_variant_builder_add(&options, "{sv}", "options", g_variant_new_string(ntfsOptions));
+    }
     if (!requester) g_variant_builder_add(&options, "{sv}", "auth.no_user_interaction", g_variant_new_boolean(TRUE));
     g_dbus_proxy_call(proxy.get(), method, g_variant_new("(a{sv})", &options),
         G_DBUS_CALL_FLAGS_NO_AUTO_START, 60000, cancel,
@@ -356,7 +380,7 @@ void VolumeCatalog::call(const QString &path, const char *iface, const char *met
                 value = QString::fromUtf8(s);
             }
             auto code = remoteCode(error);
-            if (!reply && code.isEmpty()) code = "Failed";
+            if (!reply && code.isEmpty()) code = "NoReply";
             g_clear_error(&error);
             if (op->self && op->self->generation == op->generation) op->done(code, value);
         }, new Request{this,generation,std::move(done)});
@@ -421,6 +445,30 @@ void VolumeCatalog::drain() {
     }
 }
 
+void VolumeCatalog::mountExternal(const QVariantMap &row, bool readOnly) {
+    const auto id = row["id"].toString(), type = row["fileSystem"].toString();
+    const char *options = type != "ntfs" ? nullptr :
+        (readOnly ? "ro,iocharset=utf8" : "iocharset=utf8");
+    call(row["object"].toString(), filesystemInterface, "Mount",
+         [this,id,type,readOnly](QString code, QString mount) {
+        scan();
+        if (busy != id) return;
+        const auto current = find(id);
+        if (current.isEmpty()) { finish(explain("UnknownObject", type)); return; }
+        // ntfs3 can reject a dirty volume for writing but permit a read-only
+        // mount. Never force it, bypass authorization or retry a replaced disk.
+        if (!readOnly && code == "Failed" && type == "ntfs" && requester && requester->active()
+            && current["fileSystem"] == type && current["external"].toBool()
+            && !current["system"].toBool() && !current["mounted"].toBool()) {
+            mountExternal(current, true);
+            return;
+        }
+        if (!code.isEmpty()) { finish(explain(code,type)); return; }
+        if (!mount.startsWith('/')) { finish(explain("UnknownObject",type)); return; }
+        finish({}, mount);
+    }, options);
+}
+
 void VolumeCatalog::operate(StorageVolumes *view, const QString &id, bool eject) {
     if (!busy.isEmpty() || !ready || id.isEmpty()) return;
     scan();
@@ -442,13 +490,7 @@ void VolumeCatalog::operate(StorageVolumes *view, const QString &id, bool eject)
             else finish();
             return;
         }
-        call(object, filesystemInterface, "Mount", [this,id,type](QString code, QString mount) {
-            if (!code.isEmpty()) { finish(explain(code,type)); return; }
-            scan();
-            if (busy != id) return;
-            if (find(id).isEmpty() || !mount.startsWith('/')) { finish(explain("UnknownObject",type)); return; }
-            finish({}, mount);
-        });
+        mountExternal(row, row["readOnly"].toBool());
         return;
     }
     if (!row["canEject"].toBool()) { finish(QStringLiteral("此卷不能推出")); return; }

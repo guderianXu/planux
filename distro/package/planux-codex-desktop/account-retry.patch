@@ -1,0 +1,67 @@
+--- a/qml/session/Client.qml
++++ b/qml/session/Client.qml
+@@ -54,4 +54,6 @@
+     }
+     property int accountRevision: 0
++    property bool checkingAccount: false
++    property bool accountCheckFailed: false
+     property bool needsLogin: false
+     property string error: ""
+@@ -518,4 +520,8 @@
+         bridge.discardAuth()
+         ++accountRevision
++        checkingAccount = false
++        accountCheckFailed = false
++        account = ""
++        needsLogin = false
+         usage.accountType = ""
+         online = false
+@@ -571,12 +577,21 @@
+     }
+     function readAccount() {
++        if (!online) return
+         const revision = ++accountRevision
++        checkingAccount = true
++        accountCheckFailed = false
+         usage.accountType = ""
+         call("account/read", {refreshToken:false}, function(r) {
+             if (revision !== accountRevision) return
++            checkingAccount = false
+             usage.accountType = r.account?.type || ""
+             needsLogin = !r.account && r.requiresOpenaiAuth
+             account = r.account ? (r.account.email || (r.account.type === "apiKey" ? "API Key" : "OpenAI 账号"))
+                                 : needsLogin ? "登录模型服务" : "本地配置"
++        }, function() {
++            if (revision !== accountRevision) return
++            checkingAccount = false
++            accountCheckFailed = true
++            account = "无法确认账号"
+         })
+     }
+--- a/qml/settings/Preferences.qml
++++ b/qml/settings/Preferences.qml
+@@ -126,9 +126,19 @@
+                     color: look.subtle; border.color: look.line
+                     SettingRow {
+-                        glyph: "person"; interactive: false; height: 83
+-                        text: prefs.session.needsLogin ? "尚未登录" : prefs.session.account || "PlaAgent"
+-                        detail: prefs.session.needsLogin ? "选择下方的一种方式登录" : "当前账户"
+-                        value: !prefs.session.online ? "未连接" : prefs.session.needsLogin ? "待登录" : "当前使用"
+-                        badge: true; valueColor: prefs.session.online && !prefs.session.needsLogin ? look.success : look.muted
++                        glyph: "person"; height: 83
++                        readonly property bool retry: prefs.session.online && prefs.session.accountCheckFailed
++                        interactive: retry
++                        text: retry ? "无法确认账号" : prefs.session.needsLogin ? "尚未登录" : prefs.session.account || "PlaAgent"
++                        detail: retry ? "请检查网络和代理设置后重试" : prefs.session.needsLogin ? "选择下方的一种方式登录" : "当前账户"
++                        value: !prefs.session.online ? "未连接" : prefs.session.checkingAccount ? "检查中"
++                             : retry ? "重新检查" : prefs.session.needsLogin ? "待登录" : "当前使用"
++                        badge: true
++                        valueColor: retry ? look.accent : prefs.session.online && !prefs.session.checkingAccount
++                                    && !prefs.session.needsLogin ? look.success : look.muted
++                        onClicked: {
++                            if (!retry) return
++                            prefs.session.readAccount()
++                            prefs.session.loadModels()
++                        }
+                     }
+                 }

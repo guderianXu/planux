@@ -1,7 +1,7 @@
 Subject: [PATCH] Ease departing transient Dock slots and fade activity indicators
 
---- a/linux-desktop/qml/MacosDesktop/Dock.qml
-+++ b/linux-desktop/qml/MacosDesktop/Dock.qml
+--- a/linux-desktop/qml/PlaosDesktop/Dock.qml
++++ b/linux-desktop/qml/PlaosDesktop/Dock.qml
 @@ -226,6 +226,37 @@
          && applicationModel.dockPins !== null ? applicationModel.dockPins : defaultDockPins
      property var managedItems: []
@@ -98,8 +98,8 @@ Subject: [PATCH] Ease departing transient Dock slots and fade activity indicator
              property int preparedIconRevision: 0
              // A minimized view uses the app's artwork but retains its own
              // activation token, context menu and position after the divider.
---- a/linux-desktop/qml/MacosDesktop/DockTile.qml
-+++ b/linux-desktop/qml/MacosDesktop/DockTile.qml
+--- a/linux-desktop/qml/PlaosDesktop/DockTile.qml
++++ b/linux-desktop/qml/PlaosDesktop/DockTile.qml
 @@ -6,6 +6,8 @@
      objectName: "dockTile"
      property string dockKey: ""

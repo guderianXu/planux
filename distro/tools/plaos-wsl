@@ -4,13 +4,14 @@ umask 077
 export LANG=C.UTF-8
 export TZ="${TZ:-CST-8}"
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
-export SHELL=/bin/dash
+if [ -x /bin/bash ]; then export SHELL=/bin/bash; else export SHELL=/bin/dash; fi
 cd "$HOME"
+if [ -x /usr/libexec/planux-migrate-plaos ]; then /usr/libexec/planux-migrate-plaos; fi
 # Prefer the local WSL user's verified Plaos bundle.
-if [ -z "${MACOS_UI_ASSETS_ROOT:-}" ]; then
+if [ -z "${PLAOS_UI_ASSETS_ROOT:-}" ]; then
     for assets in "$HOME/.local/share/plaos-wsl/ui-assets" /data/.planux-ui-assets; do
         if [ -r "$assets/manifest.json" ]; then
-            export MACOS_UI_ASSETS_ROOT="$assets"
+            export PLAOS_UI_ASSETS_ROOT="$assets"
             break
         fi
     done
@@ -62,10 +63,10 @@ export QT_QPA_PLATFORM=wayland
 # Nested WSLg sessions use the Windows session lock, not the DRM seat.
 export PLANUX_DESKTOP=plaos-wsl PLANUX_DESKTOP_MENU=1 PLANUX_WINDOW_DECORATIONS=1
 export QT_WAYLAND_DECORATION=planux PLANUX_NO_STATUS_NOTIFIER=1
-export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=MacOSLinux
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Plaos
 export GSETTINGS_BACKEND=keyfile WEBKIT_DISABLE_DMABUF_RENDERER=1
-unset MACOS_DESKTOP_SESSION_MODE QSG_RHI_BACKEND QT_QUICK_BACKEND MACOS_DESKTOP_GPU_CLIENTS
-unset MACOS_SHELL_VULKAN_DEVICE_UUID PLANUX_RENDER_NODE PLANUX_SHELL_READY
+unset PLAOS_DESKTOP_SESSION_MODE QSG_RHI_BACKEND QT_QUICK_BACKEND PLAOS_DESKTOP_GPU_CLIENTS
+unset PLAOS_SHELL_VULKAN_DEVICE_UUID PLANUX_RENDER_NODE PLANUX_SHELL_READY
 trap 'rm -rf "$runtime"' EXIT
 if [ -n "${PLANUX_DEV_SHELL_WRAPPER:-}" ]; then
     trap 'exit 143' TERM
@@ -85,10 +86,10 @@ probe_gpu() {
     (gpu_environment && exec "$gpu/probe") 2>"$runtime/egl.log"
 }
 run_desktop() {
-    dbus-run-session -- /usr/bin/macos-desktop-compositor \
+    dbus-run-session -- /usr/bin/plaos-desktop-compositor \
         --shell "${PLANUX_DEV_SHELL_WRAPPER:-/usr/libexec/planux-plaos-shell}" \
         --state-json "$XDG_RUNTIME_DIR/plaos/state.json" \
-        --ime-rime --ime-helper /usr/bin/macos-desktop-ime-engine \
+        --ime-rime --ime-helper /usr/bin/plaos-desktop-ime-engine \
         --ime-state-json "$XDG_RUNTIME_DIR/plaos/ime-state.json" "$@" 2>"$runtime/session.log"
 }
 vulkan_environment() {
@@ -113,8 +114,8 @@ EOF
         result=0
         (
             vulkan_environment
-            export MACOS_DESKTOP_RENDER_MODE=wsl-vulkan QSG_RHI_BACKEND=vulkan QSG_RENDER_LOOP=basic
-            export QT_VK_PHYSICAL_DEVICE_INDEX="$device" MACOS_SHELL_VULKAN_DEVICE_UUID="$uuid"
+            export PLAOS_DESKTOP_RENDER_MODE=wsl-vulkan QSG_RHI_BACKEND=vulkan QSG_RENDER_LOOP=basic
+            export QT_VK_PHYSICAL_DEVICE_INDEX="$device" PLAOS_SHELL_VULKAN_DEVICE_UUID="$uuid"
             export PLANUX_SHELL_READY="$runtime/vulkan-ready"
             run_desktop "$@"
         ) || result=$?
@@ -144,9 +145,9 @@ if [ "$backend" != software ] && [ -c /dev/dxg ] && [ -x "$gpu/probe" ]; then
 fi
 if [ -n "$renderer" ]; then
     gpu_environment
-    export MACOS_DESKTOP_RENDER_MODE=wsl-opengl QSG_RHI_BACKEND=opengl QSG_RENDER_LOOP=basic
+    export PLAOS_DESKTOP_RENDER_MODE=wsl-opengl QSG_RHI_BACKEND=opengl QSG_RENDER_LOOP=basic
 else
-    export MACOS_DESKTOP_RENDER_MODE=software-raster QT_QUICK_BACKEND=software
+    export PLAOS_DESKTOP_RENDER_MODE=software-raster QT_QUICK_BACKEND=software
     if [ "$backend" != software ]; then
         echo "Plaos: WSLg GPU unavailable, using software rendering." >&2
     fi

@@ -152,7 +152,7 @@ bool DrmOutput::planGroup(const QString &preferred, const QByteArray &profile,
 {
     auto &heads = plan->heads;
     QMap<QString, QString> renderers;
-    const bool vulkan = qgetenv("MACOS_DESKTOP_RENDER_MODE") == "vulkan";
+    const bool vulkan = qgetenv("PLAOS_DESKTOP_RENDER_MODE") == "vulkan";
     const QDir sys("/sys/class/drm");
     for (const auto &name : sys.entryList({"card[0-9]*"}, QDir::Dirs | QDir::NoDotAndDotDot)) {
         if (name.contains('-') || !QFileInfo::exists(sys.filePath(name + "/dev"))) continue;

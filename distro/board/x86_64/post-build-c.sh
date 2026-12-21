@@ -14,7 +14,11 @@ ln -sfnT ../run "${target_dir}/var/run"
 # OpenSSH resolves its home directory from the account entry.
 sed -i '/^root:/s|:/root:|:/data:|' "${target_dir}/etc/passwd"
 test ! -e "${target_dir}/bin/busybox"
-test ! -e "${target_dir}/bin/bash"
+if [ -n "${BR2_CONFIG:-}" ] && grep -qx 'BR2_PACKAGE_BASH=y' "$BR2_CONFIG"; then
+    test -x "${target_dir}/bin/bash"
+else
+    test ! -e "${target_dir}/bin/bash"
+fi
 
 # Buildroot's dirclean leaves files installed under the old application name.
 # Only remove the discontinued client after verifying the PlaAgent launchers.

@@ -30,7 +30,7 @@ Linux title bar. GTK themes only style toolkit-owned controls.
 +          <IconButton aria-label={t('shared.actions.close')} className="close" onClick={close}>
 +            <Close fontSize="inherit" />
 +          </IconButton>
-+          {/* Keep the surface in Sway's scratchpad for the Dock to restore. */}
++          {/* Keep the surface mapped so the Dock can restore it. */}
 +          <IconButton
 +            aria-label={t('shared.window.minimize')}
 +            className="minimize"

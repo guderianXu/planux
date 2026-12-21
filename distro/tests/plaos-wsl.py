@@ -45,17 +45,17 @@ def check(root):
         if [ "$CASE" = isolated ]; then
             [ "$PLANUX_WSL_NO_CLIPBOARD" = 1 ]
         fi
-        echo "$MACOS_DESKTOP_RENDER_MODE" >> "$HOME/result"
-        case "$MACOS_DESKTOP_RENDER_MODE" in
+        echo "$PLAOS_DESKTOP_RENDER_MODE" >> "$HOME/result"
+        case "$PLAOS_DESKTOP_RENDER_MODE" in
             wsl-vulkan)
                 [ "$QT_VK_PHYSICAL_DEVICE_INDEX" = 1 ]
-                [ "$MACOS_SHELL_VULKAN_DEVICE_UUID" = abcdef0123456789abcdef0123456789 ]
+                [ "$PLAOS_SHELL_VULKAN_DEVICE_UUID" = abcdef0123456789abcdef0123456789 ]
                 [ "$QSG_RHI_BACKEND" = vulkan ]
                 [ "$CASE" != early ] || exit 70
                 echo 123 > "$PLANUX_SHELL_READY"
                 [ "$CASE" != late ] || exit 70 ;;
             wsl-opengl)
-                [ -z "${VK_DRIVER_FILES:-}${MACOS_SHELL_VULKAN_DEVICE_UUID:-}" ]
+                [ -z "${VK_DRIVER_FILES:-}${PLAOS_SHELL_VULKAN_DEVICE_UUID:-}" ]
                 [ "$QSG_RHI_BACKEND" = opengl ] ;;
             software-raster) [ "$QT_QUICK_BACKEND" = software ] ;;
             *) exit 2 ;;

@@ -15,10 +15,10 @@ Signal the first presented preview frame and match the active DRM node.
 @@ -37,6 +40,7 @@
  {
      AsyncTransientJsonWriter telemetryWriter;
-     bool gpu = qEnvironmentVariable("MACOS_SHELL_RENDER_MODE") == QStringLiteral("vulkan");
+     bool gpu = qEnvironmentVariable("PLAOS_SHELL_RENDER_MODE") == QStringLiteral("vulkan");
 +    QString readyFile = qEnvironmentVariable("PLANUX_SHELL_READY");
-     QString path = qEnvironmentVariable("MACOS_SHELL_RENDER_TELEMETRY_JSON");
-     QString expected = qEnvironmentVariable("MACOS_SHELL_VULKAN_DEVICE_UUID").toLower();
+     QString path = qEnvironmentVariable("PLAOS_SHELL_RENDER_TELEMETRY_JSON");
+     QString expected = qEnvironmentVariable("PLAOS_SHELL_VULKAN_DEVICE_UUID").toLower();
      QVulkanInstance instance;
 @@ -96,6 +100,11 @@
          }

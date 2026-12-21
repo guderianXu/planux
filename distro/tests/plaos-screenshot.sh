@@ -6,6 +6,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
 git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
+python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
 for change in "$root"/distro/package/planux-desktop-preview/[0-9]*.patch; do
     patch --batch --fuzz=0 -s -p1 < "$change"
 done

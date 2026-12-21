@@ -23,7 +23,7 @@ DATA = Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share").absolute
 CACHE = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache").absolute() / "planux-dev"
 MARK = "X-Planux-Dev-Release="
 SHELL = ("shell", "finder", "settings", "dock", "topbar")
-SHELL_BIN = "macos-desktop-shell"
+SHELL_BIN = "plaos-desktop-shell"
 
 
 def prepare_vterm(repo, folder):
@@ -183,10 +183,10 @@ done
     out = folder / "ninja"
     vterm = folder / "vterm" if (folder / "vterm/lib/libvterm.a").exists() else Path("/usr")
     configure = ["cmake", "-S", source, "-B", out, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug",
-            "-DBUILD_TESTING=OFF", "-DMACOS_DESKTOP_ENABLE_WAYLAND=OFF",
-            "-DMACOS_DESKTOP_ENABLE_QT_COMPOSITOR=OFF",
-            "-DMACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT=ON",
-            "-DMACOS_DESKTOP_ENABLE_NATIVE_COMPONENTS=OFF",
+            "-DBUILD_TESTING=OFF", "-DPLAOS_DESKTOP_ENABLE_WAYLAND=OFF",
+            "-DPLAOS_DESKTOP_ENABLE_QT_COMPOSITOR=OFF",
+            "-DPLAOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT=ON",
+            "-DPLAOS_DESKTOP_ENABLE_NATIVE_COMPONENTS=OFF",
             "-DWAYLAND_PROTOCOLS_DIR=/usr/share/wayland-protocols",
             "-DPLANUX_WAYLAND_PROTOCOLS_DIR=/usr/share/wayland-protocols",
             "-DVTERM_ROOT=" + os.getenv("VTERM_ROOT", str(vterm))]

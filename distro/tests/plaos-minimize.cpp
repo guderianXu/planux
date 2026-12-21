@@ -8,7 +8,7 @@
 int main(int argc, char **argv)
 {
     QGuiApplication app(argc, argv);
-    QSettings settings("MacOSDesktopResearch", "MacOS Desktop");
+    QSettings settings("Plaos", "Plaos Desktop");
     const QRect frame(70, 60, 590, 410);
     const QRect icon(490, 530, 48, 48);
     MotionSpringState motion;
@@ -23,7 +23,7 @@ int main(int argc, char **argv)
     MotionSpring::retarget(motion, 2, 0, 2, 0);
     assert(!motion.running && motion.position == 2);
     auto check = [&](const char *renderer, bool genie) {
-        qputenv("MACOS_DESKTOP_RENDER_MODE", renderer);
+        qputenv("PLAOS_DESKTOP_RENDER_MODE", renderer);
         CompositorWindow window("test", 1, nullptr, nullptr);
         window.setDisplayGeometry(frame);
         window.setDockTarget(icon, "BOTTOM", "default");

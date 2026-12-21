@@ -1,7 +1,7 @@
-Enable the system menu in the Planux Sway preview session.
+Enable the system menu in the Planux desktop session.
 
---- a/linux-desktop/qml/MacosDesktop/TopBar.qml
-+++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+--- a/linux-desktop/qml/PlaosDesktop/TopBar.qml
++++ b/linux-desktop/qml/PlaosDesktop/TopBar.qml
 @@ -18,6 +18,8 @@
      property bool desktopRefreshAvailable: false
      signal systemActionRequested(string action)
@@ -50,8 +50,8 @@ Enable the system menu in the Planux Sway preview session.
              active: bar.activeRightPopup === "battery"
              accessibleName: "电池 " + bar.batteryPercent()
              onTriggered: bar.rightPopupRequested("battery", batteryStatusTrigger)
---- a/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
-+++ b/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
+--- a/linux-desktop/qml/PlaosDesktop/WifiStatusPopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/WifiStatusPopup.qml
 @@ -75,9 +75,9 @@
                  Accessible.role: Accessible.CheckBox
                  Accessible.name: "Wi‑Fi"

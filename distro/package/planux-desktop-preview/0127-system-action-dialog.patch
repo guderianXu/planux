@@ -1,0 +1,251 @@
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -314,4 +314,5 @@
+         qml/PlaosDesktop/NotificationCenter.qml
+         qml/PlaosDesktop/AppRoot.qml
++        qml/PlaosDesktop/SystemActionDialog.qml
+         qml/PlaosDesktop/ApplicationsPopup.qml
+         qml/PlaosDesktop/GlassSurface.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
+@@ -2041,65 +2041,15 @@
+         }
+     }
+-    Popup {
++    SystemActionDialog {
+         id: systemActionConfirmation
+         objectName: "systemActionConfirmation"
+         parent: root.waylandMode ? waylandPanel.contentItem : Overlay.overlay
+-        modal: true
+-        focus: true
+         visible: root.systemActionConfirmationOpen
+-        width: Math.min(440, root.width - 40)
+-        height: 190
+-        anchors.centerIn: parent
+-        closePolicy: root.systemActionAwaiting ? Popup.NoAutoClose : Popup.CloseOnEscape
++        actionName: root.pendingSystemAction
++        awaiting: root.systemActionAwaiting
++        busy: root.systemActionState().busy === true
++        errorText: root.systemActionError
+         onClosed: root.systemActionConfirmationOpen = false
+-        onOpened: systemActionCancel.forceActiveFocus()
+-        background: Rectangle { radius: 14; color: ThemeTokens.windowBackground; border.color: ThemeTokens.border }
+-        contentItem: Column {
+-            anchors.fill: parent; anchors.margins: 20; spacing: 10
+-            Text {
+-                text: root.pendingSystemAction === "suspend" ? "让电脑进入睡眠状态？"
+-                    : root.pendingSystemAction === "reboot" ? "重新启动电脑？"
+-                    : root.pendingSystemAction === "powerOff" ? "关闭电脑？"
+-                    : "确认系统动作"
+-                color: ThemeTokens.textStrong; font.pixelSize: 17; font.weight: Font.DemiBold
+-            }
+-            Text {
+-                text: root.pendingSystemAction === "suspend"
+-                    ? "电脑将进入睡眠状态。请先保存正在编辑的内容。"
+-                    : root.pendingSystemAction === "reboot"
+-                        ? "电脑将重新启动。请先保存正在编辑的内容。"
+-                        : root.pendingSystemAction === "powerOff"
+-                            ? "电脑将关机。请先保存正在编辑的内容。"
+-                            : "请确认要继续此系统操作。"
+-                color: ThemeTokens.text; wrapMode: Text.WordWrap; font.pixelSize: 12
+-            }
+-            Text {
+-                width: parent.width
+-                visible: root.systemActionError !== ""
+-                text: root.systemActionError
+-                color: ThemeTokens.errorText
+-                wrapMode: Text.Wrap
+-                maximumLineCount: 3
+-                elide: Text.ElideRight
+-                font.pixelSize: 11
+-            }
+-            Row {
+-                anchors.right: parent.right; spacing: 8
+-                Button {
+-                    id: systemActionCancel
+-                    text: "取消"
+-                    enabled: !root.systemActionAwaiting
+-                    onClicked: root.systemActionConfirmationOpen = false
+-                }
+-                Button {
+-                    text: root.systemActionError !== "" ? "重试"
+-                        : root.pendingSystemAction === "suspend" ? "睡眠"
+-                        : root.pendingSystemAction === "reboot" ? "重新启动"
+-                        : root.pendingSystemAction === "powerOff" ? "关机" : "确认"
+-                    enabled: !root.systemActionAwaiting && !(root.systemActionState().busy === true)
+-                    onClicked: root.confirmSystemAction()
+-                }
+-            }
+-        }
++        onConfirmed: root.confirmSystemAction()
+     }
+     // Explicit standalone logout exits from the authenticated C++ application
+--- /dev/null
++++ b/linux-desktop/qml/PlaosDesktop/SystemActionDialog.qml
+@@ -0,0 +1,166 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Controls
++import QtQuick.Shapes
++import PlaosDesktop.WindowControls
++
++MotionPopup {
++    id: dialog
++    required property string actionName
++    property bool awaiting: false
++    property bool busy: false
++    property string errorText: ""
++    signal confirmed()
++
++    // Keep the last icon and label during the exit transition.
++    property string displayedAction: "powerOff"
++    onActionNameChanged: if (actionName) displayedAction = actionName
++    onAboutToShow: displayedAction = actionName
++    readonly property bool shutdown: displayedAction === "powerOff"
++    readonly property bool sleep: displayedAction === "suspend"
++    readonly property string verb: shutdown ? "关机" : sleep ? "睡眠" : displayedAction === "reboot" ? "重新启动" : ""
++
++    modal: true
++    focus: true
++    anchors.centerIn: parent
++    width: Math.min(336, Math.max(1, parent.width - 32))
++    height: body.implicitHeight + topPadding + bottomPadding
++    padding: 20
++    topPadding: 24
++    closePolicy: awaiting ? Popup.NoAutoClose : Popup.CloseOnEscape
++    onOpened: cancelButton.forceActiveFocus(Qt.OtherFocusReason)
++    onAwaitingChanged: if (!awaiting && opened) cancelButton.forceActiveFocus(Qt.OtherFocusReason)
++    Overlay.modal: Rectangle { color: ThemeTokens.isDark ? "#58040910" : "#33060e20" }
++
++    background: Item {
++        WindowShadow { anchors.fill: parent; strength: WindowStyle.shadowAlpha }
++        Rectangle {
++            anchors.fill: parent
++            radius: WindowStyle.radius + 6
++            color: ThemeTokens.isDark ? "#292b30" : "#f9faff"
++            opacity: ThemeTokens.reduceTransparency ? 1 : 0.91 + 0.08 * ThemeTokens.glassTint
++            border.color: ThemeTokens.isDark ? "#34ffffff" : "#c0ffffff"
++        }
++    }
++
++    component Choice: Button {
++        id: choice
++        property bool primary: false
++        width: (body.width - actions.spacing) / 2
++        height: 36
++        hoverEnabled: true
++        opacity: enabled ? 1 : 0.55
++        Accessible.name: text
++        function activate(event) {
++            event.accepted = true
++            if (!event.isAutoRepeat && enabled) clicked()
++        }
++        Keys.onReturnPressed: event => activate(event)
++        Keys.onEnterPressed: event => activate(event)
++        background: Rectangle {
++            radius: 9
++            color: choice.primary ? ThemeTokens.textStrong : ThemeTokens.isDark ? ThemeTokens.surfaceElevated : "#e6e9ef"
++            Rectangle {
++                anchors.fill: parent
++                radius: parent.radius
++                color: parent.color.hslLightness > 0.5 ? "black" : "white"
++                opacity: choice.down ? 0.19 : choice.hovered ? 0.09 : 0
++            }
++            FocusRing {
++                anchors.fill: parent
++                anchors.margins: -3
++                radius: 12
++                controlFocus: choice.visualFocus
++            }
++        }
++        contentItem: Text {
++            text: choice.text
++            font.pixelSize: WindowStyle.bodySize
++            font.weight: Font.Medium
++            color: choice.primary ? ThemeTokens.windowBackground : ThemeTokens.textStrong
++            horizontalAlignment: Text.AlignHCenter
++            verticalAlignment: Text.AlignVCenter
++        }
++    }
++
++    contentItem: Column {
++        id: body
++        spacing: 16
++        Rectangle {
++            width: 56; height: 56
++            anchors.horizontalCenter: parent.horizontalCenter
++            radius: width / 2
++            color: ThemeTokens.isDark ? "#3d4149" : "#e8ecf3"
++            border.color: ThemeTokens.isDark ? "#1cffffff" : "#0e142038"
++            Shape {
++                anchors.centerIn: parent
++                width: 32; height: 32
++                ShapePath {
++                    strokeColor: ThemeTokens.text
++                    strokeWidth: 2.6
++                    capStyle: ShapePath.RoundCap
++                    joinStyle: ShapePath.RoundJoin
++                    fillColor: "transparent"
++                    PathSvg {
++                        path: dialog.shutdown ? "M16 2.5 V15 M9 6.5 A12 12 0 1 0 23 6.5"
++                            : dialog.sleep ? "M20 3 A13 13 0 1 0 29 20 A12 12 0 0 1 20 3 Z"
++                            : "M26 9 A12 12 0 1 0 27.5 19 M26 2.5 V9 H19.5"
++                    }
++                }
++            }
++        }
++        Column {
++            width: parent.width
++            spacing: 6
++            Text {
++                width: parent.width
++                text: dialog.sleep ? "让电脑进入睡眠状态吗？" : "确定要" + dialog.verb + "吗？"
++                font.pixelSize: WindowStyle.titleSize + 4
++                font.weight: Font.DemiBold
++                color: ThemeTokens.textStrong
++                horizontalAlignment: Text.AlignHCenter
++                wrapMode: Text.Wrap
++            }
++            Text {
++                width: parent.width
++                text: dialog.sleep ? "唤醒后可以继续当前的工作。" : "所有应用都将关闭，未保存的更改可能会丢失。"
++                font.pixelSize: WindowStyle.detailSize
++                color: ThemeTokens.isDark ? ThemeTokens.mutedText : "#595b65"
++                horizontalAlignment: Text.AlignHCenter
++                wrapMode: Text.Wrap
++            }
++            Text {
++                width: parent.width
++                visible: text.length > 0
++                text: dialog.errorText
++                textFormat: Text.PlainText
++                font.pixelSize: WindowStyle.detailSize
++                color: ThemeTokens.errorText
++                horizontalAlignment: Text.AlignHCenter
++                wrapMode: Text.Wrap
++                maximumLineCount: 3
++                elide: Text.ElideRight
++            }
++        }
++        Row {
++            id: actions
++            spacing: 10
++            Choice {
++                id: cancelButton
++                objectName: "systemActionCancel"
++                text: "取消"
++                enabled: !dialog.awaiting
++                KeyNavigation.right: confirmButton
++                onClicked: dialog.close()
++            }
++            Choice {
++                id: confirmButton
++                objectName: "systemActionConfirm"
++                primary: true
++                text: dialog.awaiting ? "处理中…" : dialog.errorText ? "重试" : dialog.verb
++                enabled: !dialog.awaiting && !dialog.busy && dialog.verb !== "" && dialog.actionName === dialog.displayedAction
++                onClicked: if (enabled && dialog.opened) dialog.confirmed()
++            }
++        }
++    }
++}

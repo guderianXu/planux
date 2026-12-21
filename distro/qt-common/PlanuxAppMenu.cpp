@@ -35,7 +35,7 @@ const QDBusArgument &operator>>(const QDBusArgument &in, PlanuxMenuNode &node)
 namespace {
 // The Plaos shell owns Finder in both nested and standalone sessions.
 // The canonical registrar only exists in a standalone session.
-constexpr auto shellService = "org.macoslinux.Finder";
+constexpr auto shellService = "org.plaos.Finder";
 Q_LOGGING_CATEGORY(menuLog, "planux.menu", QtInfoMsg)
 
 class WindowMenu final : public QObject, protected QDBusContext {

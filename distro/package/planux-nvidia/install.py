@@ -65,6 +65,7 @@ def install(payload, target):
     for tool in ("nvidia-smi", "nvidia-modprobe"):
         copy(payload / tool, "usr/bin", 0o755)
     copy(package / "planux-nvidia-init", "usr/libexec", 0o755)
+    copy(package / "nvidia-nodes.py", "usr/libexec")
     copy(package / "planux-nvidia.conf", "etc/modprobe.d")
 
 

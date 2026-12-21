@@ -48,7 +48,7 @@ int main(int argc, char **argv) {
     view.rootContext()->setContextProperty("desktopFiles", &desktop);
     view.rootContext()->setContextProperty("inputRouter", &input);
     view.setResizeMode(QQuickView::SizeRootObjectToView);
-    view.setSource(QUrl::fromLocalFile(QDir::current().filePath("linux-desktop/qml/MacosDesktop/Harness.qml")));
+    view.setSource(QUrl::fromLocalFile(QDir::current().filePath("linux-desktop/qml/PlaosDesktop/Harness.qml")));
     CHECK(view.status() == QQuickView::Ready);
     view.show();
     CHECK(QTest::qWaitForWindowExposed(&view));

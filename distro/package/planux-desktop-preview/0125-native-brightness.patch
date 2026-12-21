@@ -1,0 +1,57 @@
+--- a/linux-desktop/src/linux_adapters/brightness_controller.cpp
++++ b/linux-desktop/src/linux_adapters/brightness_controller.cpp
+@@ -13,4 +13,5 @@
+ #include <QMetaObject>
+ #include <QTimer>
++#include <QProcess>
+ #include <QVector>
+ #include <QtMath>
+@@ -99,5 +100,5 @@
+     result.percent = qBound(0, qRound((100.0 * candidate.raw) / candidate.maximum), 100);
+     // Sysfs readability is established here. Write authorization is established
+-    // separately by the typed logind session check before each write.
++    // separately by the desktop broker or logind before each write.
+     result.writable = false;
+     result.writableError = QStringLiteral("尚未验证当前前台会话的亮度写入权限");
+@@ -192,4 +193,21 @@
+ };
+ 
++// Planux uses seatd. Its desktop broker is scoped to the signed-in desktop UID.
++// Keep the original logind transport for other distributions.
++static bool planuxDesktop() {
++    return qEnvironmentVariableIntValue("PLANUX_DESKTOP_MENU") == 1
++        && QFileInfo::exists(QStringLiteral("/usr/bin/planux-desktopctl"));
++}
++
++static QString planuxBrightness(const QString &device, int percent = -1) {
++    QProcess ctl;
++    QStringList args{percent < 0 ? QStringLiteral("brightness-check") : QStringLiteral("brightness-set"), device};
++    if (percent >= 0) args.append(QString::number(percent));
++    ctl.start(QStringLiteral("/usr/bin/planux-desktopctl"), args);
++    if (!ctl.waitForFinished(kCallTimeoutMs) || ctl.exitStatus() != QProcess::NormalExit || ctl.exitCode() != 0)
++        return QStringLiteral("当前桌面会话无法调节内屏亮度");
++    return {};
++}
++
+ class SysfsLogindBackend final : public BrightnessBackend {
+ public:
+@@ -197,4 +215,9 @@
+         BrightnessReading result = readBrightnessSysfsImpl(QStringLiteral("/sys/class/backlight"));
+         if (!result.available) return result;
++        if (planuxDesktop()) {
++            result.writableError = planuxBrightness(result.device);
++            result.writable = result.writableError.isEmpty();
++            return result;
++        }
+         QString permissionError;
+         result.writable = transport_.validateSession(&permissionError);
+@@ -204,4 +227,9 @@
+ 
+     QString write(int percent) override {
++        if (planuxDesktop()) {
++            const auto current = readBrightnessSysfsImpl(QStringLiteral("/sys/class/backlight"));
++            if (!current.available) return current.errorText;
++            return planuxBrightness(current.device, qBound(current.minimumPercent, percent, 100));
++        }
+         const BrightnessReading current = read();
+         if (!current.available) return current.errorText;

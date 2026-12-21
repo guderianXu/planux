@@ -74,8 +74,8 @@ Subject: [PATCH] Display verified full-size Apple movie stills instead of commit
          if (QFile::rename(light, poster) || privateFile(poster, maxPosterBytes))
              cachedPoster = fileUrl(poster);
      }
---- a/linux-desktop/qml/MacosDesktop/WallpaperSettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/WallpaperSettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/WallpaperSettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/WallpaperSettingsPane.qml
 @@ -13,8 +13,16 @@
      readonly property var serviceState: domain.state
      readonly property var selection: serviceState.selection || ({})
@@ -167,8 +167,8 @@ Subject: [PATCH] Display verified full-size Apple movie stills instead of commit
              }
              const pair = light !== dark
              pane.apply(light, dark, pair ? "light-dark" : "static", pair,
---- a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
-+++ b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+--- a/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
++++ b/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
 @@ -76,7 +76,8 @@
      readonly property var wallpaperSelection: wallpaperState.selection || ({})
      readonly property bool wallpaperAnimationEnabled: wallpaperState.animationEnabled === true

@@ -16,8 +16,8 @@
     std::fprintf(stderr, "line %d failed: %s\n", __LINE__, #expr); std::exit(1); \
 } } while (0)
 
-bool MacosLinuxIntegration::queueVulkanFramebuffer(uint32_t, uint64_t, QString *) { std::abort(); }
-bool MacosLinuxIntegration::restoreSafeFramebufferAndWait(QString *) { std::abort(); }
+bool PlaosLinuxIntegration::queueVulkanFramebuffer(uint32_t, uint64_t, QString *) { std::abort(); }
+bool PlaosLinuxIntegration::restoreSafeFramebufferAndWait(QString *) { std::abort(); }
 void DrmOutput::unshareFrame(uint32_t, bool) { std::abort(); }
 
 static std::atomic<int> waits{0};
@@ -62,8 +62,8 @@ public:
             const int alias = dup(fd), second = memfd_create("video-uv",MFD_CLOEXEC);
             CHECK(fd>=0 && alias>=0 && second>=0);
             CHECK(!ftruncate(fd,pitch*270) && !ftruncate(second,pitch*90));
-            MacosDirectBuffer y{fd,320,180,format,pitch,0,DRM_FORMAT_MOD_LINEAR};
-            MacosChromaPlane uv{alias,pitch,pitch*180,DRM_FORMAT_MOD_LINEAR};
+            PlaosDirectBuffer y{fd,320,180,format,pitch,0,DRM_FORMAT_MOD_LINEAR};
+            PlaosChromaPlane uv{alias,pitch,pitch*180,DRM_FORMAT_MOD_LINEAR};
             CHECK(valid(y,uv) && valid(y,{second,pitch,0,0}));
             CHECK(!valid(y,{alias,pitch,pitch*179,0}) && !valid(y,{second,pitch,4,0}));
             CHECK(!valid(y,{second,317,0,0}) && !valid(y,{second,pitch,0,1}));
@@ -75,7 +75,7 @@ public:
             y.offset=0;
             for (int scenario=0; scenario<5; ++scenario) {
                 const bool shared = scenario==0;
-                auto plane = shared ? uv : MacosChromaPlane{second,pitch,0,0};
+                auto plane = shared ? uv : PlaosChromaPlane{second,pitch,0,0};
                 QList<uint32_t> closed;
                 int adds=0;
                 auto fb = framebuffer(y,&plane,[&](int input,uint32_t *handle) {
@@ -93,7 +93,7 @@ public:
                 CHECK(closed.contains(11) && closed.contains(12)==(scenario==1 || scenario==4));
             }
             y.modifier=I915_FORMAT_MOD_Y_TILED_GEN12_MC_CCS;
-            MacosVideoLayout layout;
+            PlaosVideoLayout layout;
             layout.count=4;
             layout.planes[0]={alias,pitch,pitch*160,y.modifier};
             layout.planes[1]={fd,64,pitch*250,y.modifier};
@@ -203,15 +203,15 @@ public:
         ops.queueFramebuffer = [&](uint32_t fb, uint64_t, QString *) {
             CHECK(fb == 1); ++queued; return true;
         };
-        MacosVulkanOutputCallbacks callbacks{};
+        PlaosVulkanOutputCallbacks callbacks{};
         callbacks.opaque = &completed;
-        callbacks.frame_presented = [](void *p, uint64_t, uint64_t, const MacosVulkanPresentationTiming *) {
+        callbacks.frame_presented = [](void *p, uint64_t, uint64_t, const PlaosVulkanPresentationTiming *) {
             ++*static_cast<int *>(p);
         };
         output.callbacks(callbacks);
         char error[256]{};
-        MacosVulkanOutputFrame frame{};
-        MacosDirectBuffer b{3, 640, 480, DRM_FORMAT_XRGB8888, 2560, 0, DRM_FORMAT_MOD_LINEAR,
+        PlaosVulkanOutputFrame frame{};
+        PlaosDirectBuffer b{3, 640, 480, DRM_FORMAT_XRGB8888, 2560, 0, DRM_FORMAT_MOD_LINEAR,
                             &released, [](void *p) { ++*static_cast<int *>(p); }};
         auto attempt = [&](bool accept) {
             return output.submitDirect(frame.token, frame.generation, b,
@@ -279,8 +279,8 @@ public:
             auto *direct = root.at(game);
             auto *desktop = root.at(1-game);
             char error[256]{};
-            MacosVulkanOutputFrame frame{};
-            MacosDirectBuffer b{3,640,480,DRM_FORMAT_XRGB8888,2560,0,DRM_FORMAT_MOD_LINEAR,
+            PlaosVulkanOutputFrame frame{};
+            PlaosDirectBuffer b{3,640,480,DRM_FORMAT_XRGB8888,2560,0,DRM_FORMAT_MOD_LINEAR,
                                 &released, [](void *p) { ++*static_cast<int *>(p); }};
             CHECK(direct->acquire(&frame, error, sizeof(error)));
             auto attempt = [&](VulkanOutputAllocator *a, bool accept) {
@@ -291,7 +291,7 @@ public:
             CHECK(!attempt(desktop,true) && attempt(root.owner(frame.token),true));
             const auto first = frame.token;
             for (int n=1; n<=3; ++n) {
-                MacosVulkanOutputFrame other{};
+                PlaosVulkanOutputFrame other{};
                 CHECK(desktop->acquire(&other,error,sizeof(error)));
                 CHECK(desktop->present(&other,VK_NULL_HANDLE,error,sizeof(error)));
                 runLoop(20);
@@ -312,18 +312,18 @@ public:
                 };
                 const auto *base = desktop->m_previousFront;
                 CHECK(base && base->front);
-                MacosDirectBuffer video{4,320,180,DRM_FORMAT_XRGB8888,1280,0,DRM_FORMAT_MOD_LINEAR,
+                PlaosDirectBuffer video{4,320,180,DRM_FORMAT_XRGB8888,1280,0,DRM_FORMAT_MOD_LINEAR,
                                         &drops, [](void *p) { ++*static_cast<int *>(p); }};
                 int yuvFd = memfd_create("mixed-scanout",MFD_CLOEXEC);
                 CHECK(yuvFd>=0 && !ftruncate(yuvFd,640*270));
-                MacosChromaPlane uv{yuvFd,640,640*180,0};
+                PlaosChromaPlane uv{yuvFd,640,640*180,0};
                 for (unsigned n=0; n<4; ++n) {
                     if (n) {
                         video.fd=yuvFd;
                         video.stride=640;
                         video.fourcc=n==1 ? DRM_FORMAT_NV12 : DRM_FORMAT_P010;
                     }
-                    MacosVulkanOutputFrame f{};
+                    PlaosVulkanOutputFrame f{};
                     CHECK(desktop->acquire(&f,error,sizeof(error)));
                     CHECK(desktop->find(f.token)!=base);
                     auto submit = [&](QRect rect) {
@@ -403,7 +403,7 @@ public:
         }
         char error[256]{};
         auto submit = [&](VulkanOutputAllocator *a) {
-            MacosVulkanOutputFrame frame{};
+            PlaosVulkanOutputFrame frame{};
             barrierQueue = VK_NULL_HANDLE;
             CHECK(a->acquire(&frame, error, sizeof(error)));
             CHECK(a->present(&frame, VK_NULL_HANDLE, error, sizeof(error)));
@@ -455,7 +455,7 @@ public:
         auto &storage = output.m_frames.emplace_back();
         storage.fb = 1;
         storage.publicFrame.external_layout = VK_IMAGE_LAYOUT_GENERAL;
-        MacosVulkanOutputCallbacks callbacks{};
+        PlaosVulkanOutputCallbacks callbacks{};
         callbacks.opaque = &available;
         callbacks.frame_available = [](void *p) { ++*static_cast<int *>(p); };
         output.callbacks(callbacks);
@@ -474,7 +474,7 @@ public:
             if (s.inFlight) ++polls;
             return pollVulkanImageOwnershipBarrier(d, s);
         };
-        MacosVulkanOutputFrame frame{};
+        PlaosVulkanOutputFrame frame{};
         ops.queueFramebuffer = [&](uint32_t fb, uint64_t token, QString *) {
             CHECK(QThread::currentThread() == QCoreApplication::instance()->thread());
             CHECK(fb == 1 && token == frame.token && !queued);
@@ -526,7 +526,7 @@ public:
             CHECK(!queued && !output.m_failed);
             if (test == Drop) {
                 CHECK(output.dropUnqueuedFrame(frame.token, frame.generation));
-                MacosVulkanOutputFrame other{};
+                PlaosVulkanOutputFrame other{};
                 CHECK(!output.acquire(&other, error, sizeof(error)));
             }
             signal();

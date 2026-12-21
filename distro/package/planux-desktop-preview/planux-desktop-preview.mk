@@ -24,22 +24,23 @@ PLANUX_DESKTOP_PREVIEW_DEPENDENCIES += ffmpeg
 endif
 PLANUX_DESKTOP_PREVIEW_CONF_OPTS = \
 	-DBUILD_TESTING=OFF \
-	-DMACOS_DESKTOP_ENABLE_WAYLAND=OFF \
-	-DMACOS_DESKTOP_ENABLE_QT_COMPOSITOR=ON \
-	-DMACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT=ON \
-	-DMACOS_DESKTOP_ENABLE_NATIVE_COMPONENTS=ON \
+	-DPLAOS_DESKTOP_ENABLE_WAYLAND=OFF \
+	-DPLAOS_DESKTOP_ENABLE_QT_COMPOSITOR=ON \
+	-DPLAOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT=ON \
+	-DPLAOS_DESKTOP_ENABLE_NATIVE_COMPONENTS=ON \
 	-DWAYLAND_PROTOCOLS_DIR=$(STAGING_DIR)/usr/share/wayland-protocols \
 	-DQT_HOST_PATH=$(HOST_DIR) \
 	-DPLANUX_WAYLAND_PROTOCOLS_DIR=$(STAGING_DIR)/usr/share/wayland-protocols \
 	-DVTERM_ROOT=$(STAGING_DIR)/usr
 
 define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
+	python3 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/prepare-plaos.py $(@D)/linux-desktop
 	$(APPLY_PATCHES) $(@D) $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview \
 		0002-preview-wallpaper-background.patch \
 		0003-install-lock-preview.patch 0004-display-lock-username.patch \
 		0005-qt-wayland-session-lock.patch 0006-planux-desktop-menu.patch \
 		0007-enable-planux-session-popups.patch 0008-anchor-top-menus-to-desktop.patch \
-		0009-sway-window-model.patch 0010-dock-and-window-menu.patch 0011-shared-window-style.patch \
+		0009-dock-minimized-items.patch 0010-dock-and-window-menu.patch 0011-shared-window-style.patch \
 		0020-desktop-files.patch 0021-dock-idle-refresh.patch \
 		0022-shell-ready.patch 0023-idle-surface-resources.patch \
 		0030-native-seatd.patch 0031-native-lock.patch 0032-vulkan-client-submissions.patch \
@@ -63,12 +64,14 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 		0111-screenshot-tools.patch 0112-screenshot-interface.patch 0113-finder-screenshots.patch \
 		0114-mapped-launch-windows.patch 0115-tidal-wallpapers.patch 0116-dock-artwork.patch \
 		0117-finder-scroll.patch 0118-launcher-overlay.patch 0119-native-network.patch \
-		0120-launcher-input.patch 0121-storage.patch
+		0120-launcher-input.patch 0121-storage.patch 0122-input-sources.patch 0123-launcher-controls.patch \
+		0124-wifi-terminal.patch 0125-native-brightness.patch 0126-system-menu.patch \
+		0127-system-action-dialog.patch
 	$(INSTALL) -d $(@D)/linux-desktop/planux-storage
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/storage/* $(@D)/linux-desktop/planux-storage/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/placode_menu.h $(@D)/linux-desktop/src/
 	$(INSTALL) -m 0644 $(PLANUX_PRINT_DIR)/printing.h $(@D)/linux-desktop/src/
-	$(INSTALL) -m 0644 $(PLANUX_PRINT_DIR)/PrinterSettingsPane.qml $(@D)/linux-desktop/qml/MacosDesktop/
+	$(INSTALL) -m 0644 $(PLANUX_PRINT_DIR)/PrinterSettingsPane.qml $(@D)/linux-desktop/qml/PlaosDesktop/
 	$(INSTALL) -d $(@D)/linux-desktop/qt-common
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/qt-common/* $(@D)/linux-desktop/qt-common/
 	$(INSTALL) -d $(@D)/linux-desktop/qt-render
@@ -90,14 +93,14 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/display_settings.* \
 		$(@D)/linux-desktop/src/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/DisplayArrangement.qml \
-		$(@D)/linux-desktop/qml/MacosDesktop/
+		$(@D)/linux-desktop/qml/PlaosDesktop/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/lock-pam.h \
 		$(@D)/linux-desktop/
 	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/,\
 		native_lock.h native_lock.cpp lock_output.cpp lock_visual.h lock-native.c display_group.cpp display_layout.h display_monitor.cpp) \
 		$(@D)/linux-desktop/native-session/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/apps/*.qml \
-		$(@D)/linux-desktop/qml/MacosDesktop/
+		$(@D)/linux-desktop/qml/PlaosDesktop/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/apps/*.svg \
 		$(@D)/linux-desktop/data/assets/
 	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/apps/,\
@@ -110,14 +113,12 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/,\
 		desktop_workspace.cpp desktop_workspace.h) $(@D)/linux-desktop/src/finder/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/DesktopWorkspace.qml \
-		$(@D)/linux-desktop/qml/MacosDesktop/
+		$(@D)/linux-desktop/qml/PlaosDesktop/
 	$(PLANUX_WINDOW_STYLE) qml > $(@D)/linux-desktop/qml/shared/WindowStyle.qml
 	$(PLANUX_WINDOW_STYLE) cpp > $(@D)/linux-desktop/planuxwindowstyle.h
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/DockMenuSymbol.qml \
 		$(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/moonveil.svg \
-		$(@D)/linux-desktop/qml/MacosDesktop/
-	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/,\
-		sway_window_backend.cpp sway_window_backend.h) $(@D)/linux-desktop/src/applications/
+		$(@D)/linux-desktop/qml/PlaosDesktop/
 	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/,\
 		session-lock.cpp session-lock.cmake session-lock.json) $(@D)/linux-desktop/lock-preview/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/assets/moonveil/Moonveil-Loop.png \
@@ -135,13 +136,15 @@ endef
 PLANUX_DESKTOP_PREVIEW_POST_INSTALL_TARGET_HOOKS += PLANUX_DESKTOP_PREVIEW_INSTALL_COMPUTER_SKILL
 
 define PLANUX_DESKTOP_PREVIEW_INSTALL_LOCK_LAUNCHER
+	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/migrate-plaos \
+		$(TARGET_DIR)/usr/libexec/planux-migrate-plaos
 	$(INSTALL) -d $(TARGET_DIR)/usr/share/planux/wallpapers
 	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/assets/wallpapers/,\
 		tide-dawn.png tide-moon.png) $(TARGET_DIR)/usr/share/planux/wallpapers/
-	$(INSTALL) -D -m 0644 $(@D)/linux-desktop/share/xdg-desktop-portal/portals/macoslinux-filechooser.portal \
-		$(TARGET_DIR)/usr/share/xdg-desktop-portal/portals/macoslinux-filechooser.portal
-	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-portal/macoslinux-portals.conf \
-		$(TARGET_DIR)/usr/share/xdg-desktop-portal/macoslinux-portals.conf
+	$(INSTALL) -D -m 0644 $(@D)/linux-desktop/share/xdg-desktop-portal/portals/plaos-filechooser.portal \
+		$(TARGET_DIR)/usr/share/xdg-desktop-portal/portals/plaos-filechooser.portal
+	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-portal/plaos-portals.conf \
+		$(TARGET_DIR)/usr/share/xdg-desktop-portal/plaos-portals.conf
 	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/56-planux-ui.conf \
 		$(TARGET_DIR)/etc/fonts/conf.d/56-planux-ui.conf
 	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/planux-run-plaos \

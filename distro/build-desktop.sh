@@ -12,16 +12,8 @@ qt_version=6.12.0
 buildroot_archive="${cache_dir}/downloads/buildroot-${buildroot_version}.tar.xz"
 buildroot_dir="${cache_dir}/buildroot-${buildroot_version}"
 source "${source_dir}/tools/desktop-paths.sh"
-if [[ ${1:-} == --sway ]]; then
-  if [[ $desktop_sway == 0 ]]; then
-    echo 'Cannot select --sway with PLANUX_DESKTOP_SWAY=0.' >&2
-    exit 2
-  fi
-  echo 'All sessions share one desktop build. Select --sway when building UEFI.' >&2
-  shift
-fi
 if (( $# != 0 )); then
-  echo 'Usage: build-desktop.sh [--sway]' >&2
+  echo 'Usage: build-desktop.sh' >&2
   exit 2
 fi
 output_dir="${cache_dir}/${desktop_output}"
@@ -139,7 +131,8 @@ required=(BR2_TOOLCHAIN_USES_GLIBC BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAG
     BR2_PACKAGE_LCMS2 BR2_PACKAGE_XCB_UTIL_WM BR2_PACKAGE_LIBINPUT BR2_PACKAGE_SEATD
     BR2_PACKAGE_VULKAN_TOOLS
     BR2_PACKAGE_WESTON_DRM BR2_PACKAGE_WESTON_VULKAN BR2_PACKAGE_MESA3D_VULKAN_DRIVER_AMD
-    BR2_PACKAGE_PLANUX_SESSION BR2_PACKAGE_DASH BR2_PACKAGE_QT6BASE_VULKAN
+    BR2_PACKAGE_PLANUX_SESSION BR2_PACKAGE_BASH BR2_PACKAGE_DASH BR2_PACKAGE_QT6BASE_VULKAN
+    BR2_PACKAGE_OPENSSH_SERVER BR2_PACKAGE_OPENSSH_KEY_UTILS
     BR2_PACKAGE_SHADOW BR2_PACKAGE_LINUX_PAM BR2_PACKAGE_SEATD_DAEMON BR2_PACKAGE_DBUS
     BR2_PACKAGE_UDISKS BR2_PACKAGE_POLKIT BR2_PACKAGE_LIBBLOCKDEV_FS
     BR2_PACKAGE_QT6BASE_OPENGL_ES2
@@ -155,14 +148,6 @@ required=(BR2_TOOLCHAIN_USES_GLIBC BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAG
     BR2_PACKAGE_PLANUX_NVIDIA BR2_PACKAGE_PLANUX_CUDA BR2_PACKAGE_PYTHON_NVITOP
     BR2_PACKAGE_LIBGLVND_DISPATCH_EGL BR2_PACKAGE_LIBGLVND_DISPATCH_GL
     BR2_PACKAGE_LIBGLVND_DISPATCH_GLES BR2_PACKAGE_MESA3D_GBM)
-if [[ $desktop_sway == 1 ]]; then
-  required+=(BR2_PACKAGE_PLANUX_SWAY BR2_PACKAGE_WLROOTS)
-else
-  if grep -Eq '^BR2_PACKAGE_(PLANUX_SWAY|WLROOTS)=y$' "${output_dir}/.config"; then
-    echo 'Sway or wlroots unexpectedly enabled in the standalone desktop.' >&2
-    exit 1
-  fi
-fi
 if [[ ${iris} == 1 ]]; then
   required+=(BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_CROCUS BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_IRIS)
   required+=(BR2_PACKAGE_MESA3D_VULKAN_DRIVER_INTEL BR2_PACKAGE_INTEL_MEDIADRIVER)
@@ -193,14 +178,10 @@ if [[ ! -f ${graphics_stamp} || $(cat "${graphics_stamp}") != "${graphics_config
 fi
 
 "${br[@]}" -j"${PLANUX_DESKTOP_JOBS:-$(nproc)}"
-if [[ $desktop_sway == 1 ]] && ! grep -qx '#define WLR_HAS_VULKAN_RENDERER 1' "${output_dir}"/staging/usr/include/wlroots-*/wlr/config.h; then
-  echo 'Missing wlroots Vulkan renderer' >&2
-  exit 1
-fi
 if [[ $iris == 1 ]]; then
   test -s "${output_dir}/target/usr/share/vulkan/icd.d/intel_icd.json"
 fi
-python3 "${source_dir}/tools/check-builtin-apps.py" "${desktop_app_checks[@]}" "${output_dir}/images/rootfs.ext4"
+python3 "${source_dir}/tools/check-builtin-apps.py" "${output_dir}/images/rootfs.ext4"
 
 mkdir -p "${release_dir}"
 exec 9>"${release_dir}/.image.lock"

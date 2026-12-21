@@ -1,0 +1,46 @@
+#!/usr/bin/python3 -I
+"""Keep existing user settings and data available after the desktop rename."""
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+
+
+def import_settings(base):
+    old, new = base / "MacOSDesktopResearch", base / "Plaos"
+    if not old.is_dir() or old.is_symlink() or new.is_symlink():
+        return
+    new.mkdir(mode=0o700, exist_ok=True)
+    for source in old.glob("*.conf"):
+        target = new / source.name.replace("MacOS Desktop", "Plaos Desktop")
+        if source.is_symlink() or not source.is_file() or os.path.lexists(target):
+            continue
+        with tempfile.NamedTemporaryFile(dir=new) as out, source.open("rb") as src:
+            shutil.copyfileobj(src, out)
+            out.flush()
+            os.link(out.name, target)
+
+
+def reuse(source, target):
+    # Never duplicate large wallpaper libraries or overwrite new user data.
+    if source.is_symlink() or not source.is_dir() or os.path.lexists(target):
+        return
+    if target.parent.is_symlink():
+        return
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target.symlink_to(source)
+
+
+if __name__ == "__main__" and os.geteuid() != 0:
+    home = Path.home()
+    config = Path(os.getenv("XDG_CONFIG_HOME") or home / ".config")
+    data = Path(os.getenv("XDG_DATA_HOME") or home / ".local/share")
+    try:
+        import_settings(config)
+        reuse(data / "MacOSDesktopResearch/MacOS Desktop", data / "Plaos/Plaos Desktop")
+        reuse(data / "macos-desktop-research", data / "plaos-desktop-research")
+        for folder in (home / ".config", home / ".local/share"):
+            reuse(folder / "macos-linux", folder / "plaos-linux")
+    except OSError as error:
+        print(f"Plaos settings migration: {error}", file=sys.stderr)

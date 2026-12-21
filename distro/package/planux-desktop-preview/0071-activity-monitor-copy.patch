@@ -1,7 +1,7 @@
 Subject: [PATCH] Keep Activity Monitor focused on the measurements
 
---- a/linux-desktop/qml/MacosDesktop/ActivityMonitorWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/ActivityMonitorWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/ActivityMonitorWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/ActivityMonitorWindow.qml
 @@ -262,5 +262,5 @@
      property var tabOrders: ({})
      readonly property var allColumns: ({
@@ -67,8 +67,8 @@ Subject: [PATCH] Keep Activity Monitor focused on the measurements
 +            Text { x:20;y:91;width:parent.width-40;text:"强制退出可能会丢失未保存的更改。";font.pixelSize:WindowStyle.detailSize;color:ThemeTokens.mutedText;wrapMode:Text.Wrap }
              Row {
                  anchors.right:parent.right;anchors.rightMargin:16;anchors.bottom:parent.bottom;anchors.bottomMargin:16;spacing:8
---- a/linux-desktop/qml/MacosDesktop/ActivityMonitorInspectorWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/ActivityMonitorInspectorWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/ActivityMonitorInspectorWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/ActivityMonitorInspectorWindow.qml
 @@ -50,9 +50,9 @@
          var state = String((detail || {}).status || "unavailable")
          if (state === "loading") return "正在读取…"
@@ -98,8 +98,8 @@ Subject: [PATCH] Keep Activity Monitor focused on the measurements
 +                        text: "仅显示前 256 项"; color: ThemeTokens.mutedText; font.pixelSize: 11
                      }
                      ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
---- a/linux-desktop/qml/MacosDesktop/ActivityMonitorEnergySummary.qml
-+++ b/linux-desktop/qml/MacosDesktop/ActivityMonitorEnergySummary.qml
+--- a/linux-desktop/qml/PlaosDesktop/ActivityMonitorEnergySummary.qml
++++ b/linux-desktop/qml/PlaosDesktop/ActivityMonitorEnergySummary.qml
 @@ -34,5 +34,4 @@
          series: [{cpuOuter: true, color: "#38a8e8", fill: true}, {key: "cpuSystemPercent", color: "#f05a57", fill: true}]
      }

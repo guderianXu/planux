@@ -1,5 +1,5 @@
---- a/linux-desktop/qml/MacosDesktop/TerminalWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/TerminalWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/TerminalWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/TerminalWindow.qml
 @@ -22,6 +22,14 @@
      minimumWidth:compositorManagedGeometry ? Math.min(600, compositorGeometryWidth) : 600
      minimumHeight:compositorManagedGeometry ? Math.min(340, compositorGeometryHeight) : 340

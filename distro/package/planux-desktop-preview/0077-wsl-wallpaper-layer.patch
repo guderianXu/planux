@@ -5,22 +5,22 @@ Subject: [PATCH] Present WSL aerials directly underneath the shell in the compos
 @@ -165,6 +165,14 @@
  )
  
- add_dependencies(macos-desktop-compositor qmacoslinux-headless)
-+target_sources(macos-desktop-compositor PRIVATE
+ add_dependencies(plaos-desktop-compositor qplaos-headless)
++target_sources(plaos-desktop-compositor PRIVATE
 +    ../src/linux_adapters/wallpaper_video_item.cpp ../src/linux_adapters/wallpaper_video_item.h)
 +if(WALLPAPER_MOVIE_FOUND)
-+    target_sources(macos-desktop-compositor PRIVATE ../src/linux_adapters/wallpaper_movie_source.cpp)
++    target_sources(plaos-desktop-compositor PRIVATE ../src/linux_adapters/wallpaper_movie_source.cpp)
 +    set_source_files_properties(../src/linux_adapters/wallpaper_video_item.cpp PROPERTIES
-+        COMPILE_DEFINITIONS "MACOS_WALLPAPER_MOVIE_SOURCE=1;MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT=1")
-+    target_link_libraries(macos-desktop-compositor PRIVATE PkgConfig::WALLPAPER_MOVIE)
++        COMPILE_DEFINITIONS "PLAOS_WALLPAPER_MOVIE_SOURCE=1;PLAOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT=1")
++    target_link_libraries(plaos-desktop-compositor PRIVATE PkgConfig::WALLPAPER_MOVIE)
 +endif()
  
- target_link_libraries(macos-desktop-compositor PRIVATE
+ target_link_libraries(plaos-desktop-compositor PRIVATE
      Threads::Threads
 @@ -428,6 +436,12 @@
          ../native-session/vulkan_dmabuf_import.cpp "${DMABUF_DIR}/linux-dmabuf-protocol.c"
          ${CAPTURE_CONTROL_SOURCES})
-     add_dependencies(test_protected_scene qmacoslinux-headless macos-desktop-lock-client)
+     add_dependencies(test_protected_scene qplaos-headless plaos-desktop-lock-client)
 +    target_sources(test_protected_scene PRIVATE
 +        ../src/linux_adapters/wallpaper_video_item.cpp ../src/linux_adapters/wallpaper_video_item.h)
 +    if(WALLPAPER_MOVIE_FOUND)
@@ -28,7 +28,7 @@ Subject: [PATCH] Present WSL aerials directly underneath the shell in the compos
 +        target_link_libraries(test_protected_scene PRIVATE PkgConfig::WALLPAPER_MOVIE)
 +    endif()
      target_compile_definitions(test_protected_scene PRIVATE
-         PROTECTION_TEST_LOCK_CLIENT="$<TARGET_FILE:macos-desktop-lock-client>"
+         PROTECTION_TEST_LOCK_CLIENT="$<TARGET_FILE:plaos-desktop-lock-client>"
          PROTECTION_TEST_QPA_DIR="${CMAKE_BINARY_DIR}/plugins/platforms"
 --- a/linux-desktop/compositor/compositor_scene.h
 +++ b/linux-desktop/compositor/compositor_scene.h
@@ -96,12 +96,12 @@ Subject: [PATCH] Present WSL aerials directly underneath the shell in the compos
  #include "../src/input/native_pointer_cursor.h"
 @@ -622,6 +624,19 @@
      const bool standaloneSession = ownedShellExpected
-         && qEnvironmentVariable("MACOS_DESKTOP_SESSION_MODE") == QStringLiteral("standalone");
+         && qEnvironmentVariable("PLAOS_DESKTOP_SESSION_MODE") == QStringLiteral("standalone");
      auto *control = new CompositorControl(registry, m_epoch, m_token, &compositor);
 +    if (auto *video = scene->wslWallpaper()) {
 +        QObject::connect(control, &CompositorControl::wallpaperRequested, video, [video](const QString &id) {
 +            const QDir data(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
-+            const QString path = data.filePath(QStringLiteral("MacOSDesktopResearch/MacOS Desktop/apple-wallpaper-gallery/media/%1.mov").arg(id));
++            const QString path = data.filePath(QStringLiteral("Plaos/Plaos Desktop/apple-wallpaper-gallery/media/%1.mov").arg(id));
 +            video->setSource(id.isEmpty() ? QUrl{} : QUrl::fromLocalFile(path));
 +        });
 +        QObject::connect(video, &WallpaperVideoItem::readyChanged, control, [video, control] {
@@ -117,7 +117,7 @@ Subject: [PATCH] Present WSL aerials directly underneath the shell in the compos
 @@ -828,6 +843,8 @@
          shell->setProgram(shellPath);
          QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-         environment.insert(QStringLiteral("MACOS_DESKTOP_COMPOSITOR_SOCKET"), control->socketPath());
+         environment.insert(QStringLiteral("PLAOS_DESKTOP_COMPOSITOR_SOCKET"), control->socketPath());
 +        if (scene->wslWallpaper())
 +            environment.insert(QStringLiteral("PLANUX_WSL_VIDEO_LAYER"), QStringLiteral("1"));
          const auto displays = qApp->property("planuxDisplays").toList();
@@ -270,7 +270,7 @@ Subject: [PATCH] Present WSL aerials directly underneath the shell in the compos
 --- a/linux-desktop/src/main.cpp
 +++ b/linux-desktop/src/main.cpp
 @@ -366,6 +366,8 @@
- #ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
+ #ifdef PLAOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
      if (qtCompositorSession)
          engine.rootContext()->setContextProperty(QStringLiteral("plaosInput"), windowModel.qtCompositorBackend());
 +    if (qtCompositorSession && wslOpenGL && qEnvironmentVariableIntValue("PLANUX_WSL_VIDEO_LAYER") == 1)
@@ -278,19 +278,19 @@ Subject: [PATCH] Present WSL aerials directly underneath the shell in the compos
  #endif
      QVariantMap runningComponents;
      if (standaloneShell) {
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -10,7 +10,7 @@
      id: root
      objectName: "desktopSessionRoot"
      visible: true
 -    color: "#111725"
 +    color: typeof wslWallpaperHost !== "undefined" ? "transparent" : "#111725"
-     title: "MacOS Desktop"
+     title: "Plaos Desktop"
      width: desktopSession ? Screen.width : previewWidth
      height: desktopSession ? Screen.height : previewHeight
---- a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
-+++ b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+--- a/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
++++ b/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
 @@ -94,6 +94,9 @@
          const revision = appleGallery.cacheRevision
          return appleGallery.cachedVideo(preferredWallpaperMedia)

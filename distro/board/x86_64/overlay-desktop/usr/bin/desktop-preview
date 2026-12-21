@@ -5,7 +5,7 @@ if [ -r /etc/profile.d/cuda.sh ]; then
     . /etc/profile.d/cuda.sh
 fi
 # The desktop terminal invokes its shell with -l -i.
-export HOME=/data SHELL=/bin/dash
+export HOME=/data SHELL=/bin/bash
 export LANG=C.UTF-8
 export XDG_RUNTIME_DIR=/run/planux-preview
 export GSETTINGS_BACKEND=keyfile
@@ -18,7 +18,7 @@ umask 077
 mkdir -p "${XDG_RUNTIME_DIR}" /dev/pts
 asset_dir=/data/.planux-ui-assets
 if [ -r "${asset_dir}/manifest.json" ]; then
-    export MACOS_UI_ASSETS_ROOT="${asset_dir}"
+    export PLAOS_UI_ASSETS_ROOT="${asset_dir}"
 fi
 if [ ! -c /dev/pts/ptmx ]; then
     mount -t devpts -o mode=0620,ptmxmode=0666 devpts /dev/pts
@@ -35,7 +35,7 @@ if [ ! -S /run/udev/control ]; then
         fi
     }
     case ${1:-plaos} in
-        plaos|sway)
+        plaos)
             if [ -x /usr/libexec/planux-boot-splash ]; then
                 /usr/libexec/planux-boot-splash &
                 splash=$!
@@ -48,6 +48,9 @@ if [ ! -S /run/udev/control ]; then
     udevadm trigger --type=devices --action=add
     udevadm settle --timeout=10
     # Use the final interface names. Never wait for a cable or a DHCP lease.
+    if [ -d /etc/planux-wifi ]; then
+        /sbin/wifi auto </dev/null >/run/planux-wifi-boot.log 2>&1 &
+    fi
     /bin/dash /usr/libexec/planux-wired || echo 'Planux: wired network setup failed.' >&2
     stop_splash
     trap - EXIT
@@ -56,17 +59,17 @@ fi
 # PID 1 makes the same session choice for login, power management and launch.
 session=${1:-plaos}
 case "$session" in
-    sway|plaos) export PLANUX_DESKTOP="$session"; exec /usr/bin/planux-session ;;
+    plaos) export PLANUX_DESKTOP="$session"; exec /usr/bin/planux-session ;;
     weston) ;;
     *) exit 2 ;;
 esac
 
 IFS= read -r cmdline < /proc/cmdline
-# Weston preview and Sway share the selection policy and Qt startup checks.
+# Weston preview uses the shared renderer policy and Qt startup checks.
 . /usr/libexec/planux-renderers
 select_renderers gl
 trap 'exit 0' HUP INT TERM
-export QT_QPA_PLATFORM=wayland MACOS_PREVIEW_WIDTH=1152 MACOS_PREVIEW_HEIGHT=704
+export QT_QPA_PLATFORM=wayland PLAOS_PREVIEW_WIDTH=1152 PLAOS_PREVIEW_HEIGHT=704
 for renderer in $renderers; do
     rm -f "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" "$XDG_RUNTIME_DIR/shell-ready"
     set --

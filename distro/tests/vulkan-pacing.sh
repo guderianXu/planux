@@ -11,6 +11,7 @@ c++ -std=c++17 -O2 -fPIC -I"$pkg" "$root/distro/tests/plaos-queues.cpp" \
     $(pkg-config --cflags --libs Qt6Core) -o queues
 ./queues
 git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
+python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
 renderer=linux-desktop/compositor/compositor_vulkan_renderer.cpp
 for patch in "$pkg"/[0-9]*.patch; do
     if [[ $patch == */0034-vulkan-idle-scheduling.patch ]]; then cp "$renderer" before.cpp; fi

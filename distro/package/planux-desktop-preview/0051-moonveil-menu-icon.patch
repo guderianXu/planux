@@ -3,16 +3,16 @@ Use the bundled ice-blue Moonveil mark for the Planux system menu.
 --- a/linux-desktop/CMakeLists.txt
 +++ b/linux-desktop/CMakeLists.txt
 @@ -296,6 +296,8 @@
-     URI MacosDesktop
+     URI PlaosDesktop
      IMPORT_PATH "${CMAKE_CURRENT_BINARY_DIR}"
      VERSION 1.0
 +    RESOURCES
-+        qml/MacosDesktop/moonveil.svg
++        qml/PlaosDesktop/moonveil.svg
      QML_FILES
-         qml/MacosDesktop/NotificationCenter.qml
-         qml/MacosDesktop/AppRoot.qml
---- a/linux-desktop/qml/MacosDesktop/TopBar.qml
-+++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+         qml/PlaosDesktop/NotificationCenter.qml
+         qml/PlaosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/TopBar.qml
++++ b/linux-desktop/qml/PlaosDesktop/TopBar.qml
 @@ -638,18 +638,6 @@
          return state === "charging" || state === "pending-charge" || state === "正在充电"
      }

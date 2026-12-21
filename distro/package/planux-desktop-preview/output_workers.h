@@ -17,7 +17,7 @@ struct Target {
     std::unique_ptr<QRhiRenderBuffer> depth;
     std::unique_ptr<QRhiRenderPassDescriptor> pass;
     std::unique_ptr<QRhiTextureRenderTarget> target;
-    bool create(QRhi *rhi, QSize size, const MacosVulkanOutputFrame *output = nullptr, bool withDepth = false) {
+    bool create(QRhi *rhi, QSize size, const PlaosVulkanOutputFrame *output = nullptr, bool withDepth = false) {
         const bool bgra = output && output->format == VK_FORMAT_B8G8R8A8_UNORM;
         if (output && !bgra && output->format != VK_FORMAT_R8G8B8A8_UNORM) return false;
         texture.reset(rhi->newTexture(bgra ? QRhiTexture::BGRA8 : QRhiTexture::RGBA8, size, 1,
@@ -42,7 +42,7 @@ struct Target {
 
 // Only POD handles and immutable copies cross the QRhi thread boundary.
 struct Job {
-    MacosVulkanOutputFrame frame{};
+    PlaosVulkanOutputFrame frame{};
     QRhiTexture::NativeTexture scene{};
     VkSemaphore ready{};
     QSize upright;

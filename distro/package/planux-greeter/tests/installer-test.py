@@ -462,9 +462,10 @@ class Copy(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             source, target = Path(folder) / "source", Path(folder) / "target"
             keep = ["sbin/init", "usr/libexec/planux-greeter", "etc/shadow", "etc/localtime",
-                    "data/.planux-ui-assets/manifest.json"]
+                    "data/.planux-ui-assets/manifest.json", "etc/ssh/planux_authorized_keys"]
             skip = ["dev/test", "sys/test", "proc/test", "run/test", "tmp/test", "home/planux/.trial",
                     "etc/machine-id", "var/lib/dbus/machine-id", "data/.planux-proxy/settings",
+                    "etc/ssh/ssh_host_ed25519_key", "etc/ssh/ssh_host_ed25519_key.pub",
                     str(app.MEDIA.relative_to("/"))]
             for path in keep + skip:
                 file = source / path

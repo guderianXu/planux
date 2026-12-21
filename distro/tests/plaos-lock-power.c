@@ -8,7 +8,7 @@
 
 static struct passwd account = {.pw_name = "alice", .pw_gid = 123, .pw_dir = "/home/planux"};
 static struct group desktop_group = {.gr_gid = 123};
-static struct stat native, sway;
+static struct stat native;
 static char process[64];
 
 struct group *__wrap_getgrnam(const char *name)
@@ -34,10 +34,8 @@ int __wrap_stat(const char *path, struct stat *info)
 {
     if (!strcmp(path, process))
         *info = (struct stat){.st_dev = 5, .st_ino = 7};
-    else if (!strcmp(path, "/usr/bin/macos-desktop-compositor"))
+    else if (!strcmp(path, "/usr/bin/plaos-desktop-compositor"))
         *info = native;
-    else if (!strcmp(path, "/usr/bin/sway"))
-        *info = sway;
     else
         return -1;
     return 0;
@@ -63,9 +61,7 @@ int main(void)
     native.st_uid = 0;
     native.st_dev++;
     assert(!trusted_compositor(pair[0]));
-    sway = native;
-    sway.st_dev--;
-    assert(trusted_compositor(pair[0]));
+    native.st_dev--;
     account.pw_uid++;
     assert(!trusted_compositor(pair[0]));
     close(pair[0]);

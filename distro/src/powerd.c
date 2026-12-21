@@ -50,14 +50,9 @@ static int trusted_compositor(int fd)
     snprintf(path, sizeof(path), "/proc/%ld/exe", (long)peer.pid);
     struct stat running, installed;
     if (stat(path, &running) < 0) return 0;
-    const char *const compositors[] = {"/usr/bin/sway", "/usr/bin/macos-desktop-compositor"};
-    for (size_t i = 0; i < sizeof(compositors) / sizeof(compositors[0]); ++i) {
-        if (stat(compositors[i], &installed) == 0 && S_ISREG(installed.st_mode) &&
-            installed.st_uid == 0 && !(installed.st_mode & 022) &&
-            running.st_dev == installed.st_dev && running.st_ino == installed.st_ino)
-            return 1;
-    }
-    return 0;
+    return stat("/usr/bin/plaos-desktop-compositor", &installed) == 0 &&
+        S_ISREG(installed.st_mode) && installed.st_uid == 0 && !(installed.st_mode & 022) &&
+        running.st_dev == installed.st_dev && running.st_ino == installed.st_ino;
 }
 
 static int request_lock(void)

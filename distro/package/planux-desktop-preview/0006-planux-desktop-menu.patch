@@ -508,13 +508,13 @@ Connect the existing desktop menu to Planux system services.
                                                  QString fallbackSource,
                                                  quint64 revision);
 +    /** Launch the Planux lock in the caller's graphical session. True means
-+     * the launcher started. Presentation and authentication belong to Sway. */
++     * the launcher started. Presentation and authentication belong to the compositor. */
 +    Q_INVOKABLE bool lockDesktop();
      Q_INVOKABLE QVariantMap requestSystemAction(QString action, bool confirmed);
      void setStandaloneSession(bool enabled);
      /** Owner-thread admission for scalar foreground/input metadata. One worker
---- a/linux-desktop/qml/MacosDesktop/TopBar.qml
-+++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+--- a/linux-desktop/qml/PlaosDesktop/TopBar.qml
++++ b/linux-desktop/qml/PlaosDesktop/TopBar.qml
 @@ -426,6 +426,7 @@
          if (action === "suspend") return state.available === true && state.canSuspend === true
          if (action === "reboot") return state.available === true && state.canReboot === true
@@ -582,8 +582,8 @@ Connect the existing desktop menu to Planux system services.
              active: bar.activeRightPopup === "battery"
              accessibleName: "电池 " + bar.batteryPercent()
              onTriggered: bar.rightPopupRequested("battery", batteryStatusTrigger)
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -91,6 +91,7 @@
      function requestSystemAction(action) {
          if (action === "about") { aboutDialog.open(); return }
@@ -592,8 +592,8 @@ Connect the existing desktop menu to Planux system services.
          root.pendingSystemAction = action
          root.pendingSystemActionRequestId = ""
          root.systemActionError = ""
---- a/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
-+++ b/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
+--- a/linux-desktop/qml/PlaosDesktop/WifiStatusPopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/WifiStatusPopup.qml
 @@ -4,6 +4,7 @@
      id: popup
      objectName: "wifiStatusPopup"
@@ -703,8 +703,8 @@ Connect the existing desktop menu to Planux system services.
          Item {
              id: settingsLink
              width: parent.width; height: 30
---- a/linux-desktop/qml/MacosDesktop/BatteryStatusPopup.qml
-+++ b/linux-desktop/qml/MacosDesktop/BatteryStatusPopup.qml
+--- a/linux-desktop/qml/PlaosDesktop/BatteryStatusPopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/BatteryStatusPopup.qml
 @@ -17,7 +17,7 @@
      signal settingsRequested()
      accessibleName: "电池详情"

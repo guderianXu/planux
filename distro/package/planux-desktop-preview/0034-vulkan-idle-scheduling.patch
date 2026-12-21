@@ -107,11 +107,11 @@ Keep the periodic sampler for timing runs and the raster session.
      m_initializing = true;
      m_failed = false;
 -    m_telemetryTimer.start();
-+    m_telemetryTimer.configure(!qEnvironmentVariableIsEmpty("MACOS_LOGIN_PLATFORM_STATE_JSON"),
++    m_telemetryTimer.configure(!qEnvironmentVariableIsEmpty("PLAOS_LOGIN_PLATFORM_STATE_JSON"),
 +                               !vulkanEnabled() || m_presentWindowTiming.enabled());
      m_logind.reset(new LogindBridge);
      QString error;
-     const bool controlled = m_logind->acquire(QStringLiteral("macos-linux-wayland"), &error);
+     const bool controlled = m_logind->acquire(QStringLiteral("plaos-linux-wayland"), &error);
 @@ -103,6 +103,13 @@
          return;
      }
@@ -127,7 +127,7 @@ Keep the periodic sampler for timing runs and the raster session.
      if (!context) return;
      if (!inputReady) { failSession(error); return; }
 @@ -177,7 +184,11 @@
-             if (auto *vulkan = dynamic_cast<MacosLinuxVulkanNativeInterface *>(m_nativeInterface.data()))
+             if (auto *vulkan = dynamic_cast<PlaosLinuxVulkanNativeInterface *>(m_nativeInterface.data()))
                  vulkan->notifyFramePresented(count);
              if (!context || !owner || owner->deviceEpoch() != epoch || !owner->allDevicesAvailable()) return;
 -            writeState(QStringLiteral("frame-presented"));
@@ -138,7 +138,7 @@ Keep the periodic sampler for timing runs and the raster session.
 +                m_telemetryTimer.countersChanged();
          });
      QObject::connect(m_output.data(), &DrmOutput::externalFramePresented, context.data(),
-         [this](quint64 token, const MacosVulkanPresentationTiming &timing) {
+         [this](quint64 token, const PlaosVulkanPresentationTiming &timing) {
 @@ -418,13 +429,11 @@
      }
      if (m_input) m_finalMotionEvents = m_input->motionEvents();
@@ -150,13 +150,13 @@ Keep the periodic sampler for timing runs and the raster session.
          while (m_stateHistory.size() > 64) m_stateHistory.removeFirst();
      }
 -    if (frameState && m_stateWriteTimer.isValid() && m_stateWriteTimer.elapsed() < 250 && m_presentedFrames > 1) return;
-     const QString path = qEnvironmentVariable("MACOS_LOGIN_PLATFORM_STATE_JSON");
+     const QString path = qEnvironmentVariable("PLAOS_LOGIN_PLATFORM_STATE_JSON");
      if (path.isEmpty()) return;
      QJsonArray states;
 @@ -463,9 +472,10 @@
      QString writeError;
      if (!TransientJsonWriter::replace(path, QJsonDocument(root).toJson(QJsonDocument::Compact), &writeError)) {
-         if (m_initializing) qFatal("macoslinux-drm: cannot write platform state: %s", qPrintable(writeError));
+         if (m_initializing) qFatal("plaos-drm: cannot write platform state: %s", qPrintable(writeError));
 -        return;
 -    }
 -    m_stateWriteTimer.restart();
@@ -166,14 +166,14 @@ Keep the periodic sampler for timing runs and the raster session.
 +    m_telemetryTimer.published();
  }
  
- void MacosLinuxIntegration::failSession(const QString &reason)
+ void PlaosLinuxIntegration::failSession(const QString &reason)
 @@ -495,7 +505,7 @@
          if (!lifetime) return;
      }
      m_deferredBlackoutPause = {};
 -    m_telemetryTimer.stop();
 +    m_telemetryTimer.configure(false, false);
-     if (qApp) qApp->setProperty("macosNativeSessionActive", false);
+     if (qApp) qApp->setProperty("plaosNativeSessionActive", false);
      if (!lifetime) return;
      if (m_input) {
 --- a/linux-desktop/native-session/input_backend.h
@@ -205,7 +205,7 @@ Keep the periodic sampler for timing runs and the raster session.
  signals:
      void framePresented(quint64 count);
 +    void cursorCountersChanged();
-     void externalFramePresented(quint64 token, const MacosVulkanPresentationTiming &timing);
+     void externalFramePresented(quint64 token, const PlaosVulkanPresentationTiming &timing);
      void outputFailed(const QString &reason);
  
 --- a/linux-desktop/native-session/drm_output.cpp

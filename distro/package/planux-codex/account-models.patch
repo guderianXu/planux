@@ -1,0 +1,92 @@
+--- a/main.cpp
++++ b/main.cpp
+@@ -7,4 +7,5 @@
+ #endif
+ #include "inputs.h"
++#include "account-models.h"
+ #include "queue.h"
+ #include "threads.h"
+@@ -92,4 +93,5 @@
+     Chat chat;
+     Chat defaults;
++    AccountModels accountModels;
+     Chat sample;
+     QJsonValue sampleId;
+@@ -99,9 +101,19 @@
+         auto provider = p["modelProvider"].toString(saved["modelProvider"].toString(Providers::selected()));
+         if (provider.isEmpty()) provider="openai";
+-        const auto model = p["model"].toString(saved["model"].toString(defaults.model));
++        auto model = p["model"].toString(saved["model"].toString(defaults.model));
++        bool migrate = false;
+         if (!saved.isEmpty() && saved["modelProvider"].toString("openai") != provider) return false;
+         Chat selected;
+         if (provider == "openai" || provider.isEmpty()) {
+-            if (model != defaults.model) return false;
++            const auto preferred = accountModels.defaultFor(defaults);
++            if (preferred != defaults.model) {
++                migrate = AccountModels::legacyFailure(saved, defaults);
++                if ((saved.isEmpty() || migrate) && model == defaults.model) model = preferred;
++            }
++            // Only an exact saved route can resume before the catalog arrives.
++            if (!accountModels.allows(defaults, model)
++                && !(preferred != defaults.model && saved["model"] == model
++                     && model != defaults.model && saved.contains("route"))) return false;
++            selected.model = model;
+         } else if (Cloud::provider(provider)) {
+             const auto settings=Providers::read().value("gateways")[provider]["settings"].toObject();
+@@ -115,5 +127,5 @@
+             return false;
+         }
+-        if (saved.contains("route") && saved["route"] != selected.routeId()) return false;
++        if (!migrate && saved.contains("route") && saved["route"] != selected.routeId()) return false;
+         selectedProvider=provider;
+         chat.copyRoute(selected);
+@@ -329,4 +341,8 @@
+         auto turns = t["turns"].toArray();
+         if (status=="completed" && queuedId.isEmpty() && !items.isEmpty() && items.first().toObject()["content"][0]["text"]=="Implement the plan.") t.remove("approvedPlan");
++        if (chat.model != defaults.model && AccountModels::legacyFailure(t,defaults)) {
++            t["model"] = chat.model;
++            t["route"] = chat.routeId();
++        }
+         turns.append(turn);
+         t["turns"] = turns;
+@@ -863,4 +879,7 @@
+         }
+         if (method == "model/list") {
++            if (accountModels.load(defaults, [this,rid=id,p](const Array &rows) {
++                send({{"id",rid},{"result",page(p,rows)}});
++            })) return;
+             const Object model{{"id", defaults.model}, {"model", defaults.model}, {"displayName", defaults.model},
+                                {"description",defaults.model},{"hidden",false},{"defaultReasoningEffort","medium"},
+@@ -900,5 +919,5 @@
+         if (method == "config/read") {
+             const auto flags=Configuration::flags();
+-            const Object config{{"model",defaults.model},{"features",flags},{"cli_auth_credentials_store","file"}};
++            const Object config{{"model",accountModels.defaultFor(defaults)},{"features",flags},{"cli_auth_credentials_store","file"}};
+             return result({{"config",config},{"origins",Object{}},{"layers",Array{}}});
+         }
+@@ -1542,5 +1561,8 @@
+         qputenv("PLAAGENT_CPP_API","responses");
+         qputenv("PLAAGENT_CPP_URL","https://chatgpt.com/backend-api/codex/responses");
+-        if (qgetenv("PLAAGENT_CPP_MODEL").isEmpty()) qputenv("PLAAGENT_CPP_MODEL","gpt-5");
++        if (qgetenv("PLAAGENT_CPP_MODEL").isEmpty()) {
++            AccountModels::useAccountDefault();
++            qputenv("PLAAGENT_CPP_MODEL","gpt-5"); // Stable history namespace and API key default.
++        }
+     }
+     const bool hostProcesses = args==QStringList{"app-server","--listen","stdio://","--allow-host-process"};
+--- a/chat.h
++++ b/chat.h
+@@ -134,4 +134,12 @@
+             return;
+         }
++        if (status == 400) {
++            // Wait for fragmented errors, never put raw response content into history.
++            constexpr int limit = 16 * 1024;
++            if (!reply->isFinished() && reply->bytesAvailable() < limit) return;
++            const auto body = QJsonDocument::fromJson(reply->read(limit)).object();
++            if (body["error"]["code"] == "model_not_found" || body["code"] == "model_not_found")
++                return fail("模型服务 HTTP 400：当前账号不支持该模型，请刷新模型列表后选择可用模型。");
++        }
+         if (status != 200) {
+             if (status) fail(QString("模型服务 HTTP %1").arg(status));

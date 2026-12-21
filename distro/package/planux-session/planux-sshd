@@ -1,0 +1,24 @@
+#!/bin/dash
+# Run as root outside the desktop user's session. No SSH on installation media.
+set -eu
+umask 077
+[ ! -e /usr/share/planux/install-kernel.efi ] || exit 0
+[ -f /etc/planux-lock-enabled ] || exit 0
+[ -s /etc/ssh/planux_authorized_keys ] || exit 0
+if [ -r /run/planux-sshd.pid ] && IFS= read -r pid < /run/planux-sshd.pid; then
+    case "$pid" in
+        ''|*[!0-9]*) ;;
+        *) if [ "/proc/$pid/exe" -ef /usr/sbin/sshd ]; then exit 0; fi ;;
+    esac
+fi
+account=$(/usr/libexec/planux-start-session --account)
+case "$account" in ''|root|*[!a-z0-9_-]*) exit 1 ;; esac
+(umask 022 && mkdir -p /var/empty)
+key=/etc/ssh/ssh_host_ed25519_key
+if [ ! -f "$key" ]; then
+    /usr/bin/ssh-keygen -q -t ed25519 -N '' -f "$key"
+fi
+# Follow DHCP changes without depending on a lease during boot. Limit access
+# to the configured desktop login from private IPv4 networks.
+allow="AllowUsers $account@10.0.0.0/8 $account@172.16.0.0/12 $account@192.168.0.0/16"
+exec /usr/sbin/sshd -f /etc/ssh/sshd_config.desktop -o "$allow" -E /run/planux-sshd.log

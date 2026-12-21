@@ -1,7 +1,7 @@
 diff --git a/linux-desktop/CMakeLists.txt b/linux-desktop/CMakeLists.txt
 --- a/linux-desktop/CMakeLists.txt
 +++ b/linux-desktop/CMakeLists.txt
-@@ -179,6 +179,7 @@ qt_add_executable(macos-desktop-shell
+@@ -179,6 +179,7 @@ qt_add_executable(plaos-desktop-shell
      src/applications/kwin_wayland_backend.cpp
      src/applications/kwin_wayland_backend.h
      src/finder/finder_tabs.cpp src/finder/finder_tabs.h
@@ -9,37 +9,37 @@ diff --git a/linux-desktop/CMakeLists.txt b/linux-desktop/CMakeLists.txt
      src/finder/desktop_workspace.cpp
      src/finder/finder_model.cpp
      src/finder/finder_model.h
-@@ -277,7 +278,9 @@ set_source_files_properties(qml/MacosDesktop/SettingsLayout.qml
+@@ -277,7 +278,9 @@ set_source_files_properties(qml/PlaosDesktop/SettingsLayout.qml
      PROPERTIES QT_QML_SINGLETON_TYPE TRUE
  )
  
--target_link_libraries(macos-desktop-shell PRIVATE macos-window-controlsplugin)
+-target_link_libraries(plaos-desktop-shell PRIVATE plaos-window-controlsplugin)
 +find_package(PlaCV CONFIG REQUIRED)
-+target_compile_features(macos-desktop-shell PRIVATE cxx_std_20)
-+target_link_libraries(macos-desktop-shell PRIVATE macos-window-controlsplugin archive z png exif webpdemux webp placv::placv)
- add_dependencies(macos-desktop-shell macos-desktop-diagnostics)
++target_compile_features(plaos-desktop-shell PRIVATE cxx_std_20)
++target_link_libraries(plaos-desktop-shell PRIVATE plaos-window-controlsplugin archive z png exif webpdemux webp placv::placv)
+ add_dependencies(plaos-desktop-shell plaos-desktop-diagnostics)
  
- set_source_files_properties(qml/MacosDesktop/BatteryHistory.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
-@@ -329,7 +330,6 @@ qt_add_qml_module(macos-desktop-shell
-         qml/MacosDesktop/WifiModule.qml
-         qml/MacosDesktop/BluetoothModule.qml
-         qml/MacosDesktop/MirroringModule.qml
--        qml/MacosDesktop/AirDropModule.qml
-         qml/MacosDesktop/MediaModule.qml
-         qml/MacosDesktop/FocusModule.qml
-         qml/MacosDesktop/ToggleModule.qml
-@@ -351,6 +351,10 @@ qt_add_qml_module(macos-desktop-shell
-         qml/MacosDesktop/BatterySymbol.qml
-         qml/MacosDesktop/BluetoothSymbol.qml
-         qml/MacosDesktop/ControlCenterSymbol.qml
-+        qml/MacosDesktop/EditorHost.qml
-+        qml/MacosDesktop/PlanuxFileDialog.qml
-+        qml/MacosDesktop/ImageViewerWindow.qml
-+        qml/MacosDesktop/FinderTools.qml
-         qml/MacosDesktop/TextEditorWindow.qml
-         qml/MacosDesktop/FinderWindow.qml
-         qml/MacosDesktop/FinderSidebar.qml
-@@ -426,13 +430,14 @@ qt_add_qml_module(macos-desktop-shell
+ set_source_files_properties(qml/PlaosDesktop/BatteryHistory.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+@@ -329,7 +330,6 @@ qt_add_qml_module(plaos-desktop-shell
+         qml/PlaosDesktop/WifiModule.qml
+         qml/PlaosDesktop/BluetoothModule.qml
+         qml/PlaosDesktop/MirroringModule.qml
+-        qml/PlaosDesktop/AirDropModule.qml
+         qml/PlaosDesktop/MediaModule.qml
+         qml/PlaosDesktop/FocusModule.qml
+         qml/PlaosDesktop/ToggleModule.qml
+@@ -351,6 +351,10 @@ qt_add_qml_module(plaos-desktop-shell
+         qml/PlaosDesktop/BatterySymbol.qml
+         qml/PlaosDesktop/BluetoothSymbol.qml
+         qml/PlaosDesktop/ControlCenterSymbol.qml
++        qml/PlaosDesktop/EditorHost.qml
++        qml/PlaosDesktop/PlanuxFileDialog.qml
++        qml/PlaosDesktop/ImageViewerWindow.qml
++        qml/PlaosDesktop/FinderTools.qml
+         qml/PlaosDesktop/TextEditorWindow.qml
+         qml/PlaosDesktop/FinderWindow.qml
+         qml/PlaosDesktop/FinderSidebar.qml
+@@ -426,13 +430,14 @@ qt_add_qml_module(plaos-desktop-shell
  set_source_files_properties(data/assets/fallback.svg PROPERTIES
      QT_RESOURCE_ALIAS "fallback.svg"
  )
@@ -47,14 +47,14 @@ diff --git a/linux-desktop/CMakeLists.txt b/linux-desktop/CMakeLists.txt
 +foreach(dock_asset dock-trash dock-trash-full dock-file dock-folder dock-text-editor dock-image-viewer)
      set_source_files_properties(data/assets/${dock_asset}.svg PROPERTIES QT_RESOURCE_ALIAS "${dock_asset}.svg")
  endforeach()
- qt_add_resources(macos-desktop-shell fallback_assets
+ qt_add_resources(plaos-desktop-shell fallback_assets
      PREFIX "/assets/fallback"
      FILES data/assets/fallback.svg data/assets/dock-trash.svg data/assets/dock-trash-full.svg
            data/assets/dock-folder.svg data/assets/dock-file.svg data/assets/dock-text-editor.svg
 +          data/assets/dock-image-viewer.svg
  )
  
- qt_add_resources(macos-desktop-shell fixture_assets
+ qt_add_resources(plaos-desktop-shell fixture_assets
 diff --git a/linux-desktop/compositor/screenshot_selection_overlay.cpp b/linux-desktop/compositor/screenshot_selection_overlay.cpp
 index 401afc1..2e171b9 100644
 --- a/linux-desktop/compositor/screenshot_selection_overlay.cpp
@@ -427,10 +427,10 @@ index 80e8cae..a5c1a19 100644
 +    ]
 +  ]
  }
-diff --git a/linux-desktop/qml/MacosDesktop/AppRoot.qml b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/AppRoot.qml b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 index 396b820..4c13946 100644
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -36,7 +36,7 @@ Window {
          {"id": "wifi", "kind": "wide", "title": "Wi‑Fi", "value": "DaMiMi", "asset": "settings/modules/wifi.png"},
          {"id": "bluetooth", "kind": "wide", "title": "蓝牙", "value": "打开"},
@@ -477,9 +477,9 @@ index 396b820..4c13946 100644
              if (dockWindowPicker.entries.length) dockWindowPicker.open()
          }
          onDockBuiltinHideRequested: function(bundle) {
--            if (bundle === "org.macoslinux.TextEdit") { primaryFinder.hideEditors(); return }
+-            if (bundle === "org.plaos.TextEdit") { primaryFinder.hideEditors(); return }
 +            if (bundle === "org.planux.ImageViewer") { viewer.minimizeFixture(); return }
-+            if (bundle === "org.macoslinux.TextEdit") { documents.hideEditors(); return }
++            if (bundle === "org.plaos.TextEdit") { documents.hideEditors(); return }
              if (bundle === "com.apple.Terminal") {
                  root.terminalWindows.forEach(function(window) {
                      if (window.fixtureVisible && window.visibility !== Window.Minimized
@@ -519,9 +519,9 @@ index 396b820..4c13946 100644
          if (finderWindows.length >= 32) { applicationModel.reportWindowActionFailure("访达窗口数量已达到上限"); return null }
 -        const window = finderWindowComponent.createObject(root, {parentWindow: root, transitionDock: desktopSurface, editorHost: primaryFinder,
 +        const window = finderWindowComponent.createObject(root, {parentWindow: root, transitionDock: desktopSurface, editorHost: documents,
-             dockWindowNumber: nextFinderWindowNumber++,
              x: root.contentGlobalOrigin.x + 24 + (finderWindows.length % 6) * 24,
              y: root.contentGlobalOrigin.y + 48 + (finderWindows.length % 6) * 24})
+         if (!window) return null
 @@ -1405,6 +1431,7 @@ Window {
          onMinimizingFixture:desktopSurface.dismissWindowMenu()
          onClosingFixture:desktopSurface.dismissWindowMenu()
@@ -543,9 +543,9 @@ index 396b820..4c13946 100644
          switch (bundle) {
          case "com.apple.finder": return finder
          case "com.apple.systempreferences": return settings
--        case "org.macoslinux.TextEdit": return primaryFinder.activeEditorWindow || primaryFinder.editorWindows[0] || null
+-        case "org.plaos.TextEdit": return primaryFinder.activeEditorWindow || primaryFinder.editorWindows[0] || null
 +        case "org.planux.ImageViewer": return viewer
-+        case "org.macoslinux.TextEdit": return documents.activeEditorWindow || documents.editorWindows[0] || null
++        case "org.plaos.TextEdit": return documents.activeEditorWindow || documents.editorWindows[0] || null
          case "com.apple.Terminal": return root.terminalWindow
          case "com.apple.ActivityMonitor": return activityMonitor
          }
@@ -553,9 +553,9 @@ index 396b820..4c13946 100644
          switch (bundle) {
          case "com.apple.finder": desktopSurface.finderRequested(); break
          case "com.apple.systempreferences": desktopSurface.settingsRequested(); break
--        case "org.macoslinux.TextEdit": primaryFinder.showEditor(""); break
+-        case "org.plaos.TextEdit": primaryFinder.showEditor(""); break
 +        case "org.planux.ImageViewer": viewer.openImage(""); break
-+        case "org.macoslinux.TextEdit": documents.showEditor(""); break
++        case "org.plaos.TextEdit": documents.showEditor(""); break
          case "com.apple.Terminal": root.showTerminal(); break
          case "com.apple.ActivityMonitor": root.showActivityMonitor(); break
          }
@@ -563,8 +563,8 @@ index 396b820..4c13946 100644
                  return applicationModel.nativeWindowsForDesktopId(desktopId)
              }
              if (bundle === "com.apple.finder") return root.finderWindowRecords
--            if (bundle === "org.macoslinux.TextEdit") return primaryFinder.editorWindowRecords
-+            if (bundle === "org.macoslinux.TextEdit") return documents.editorWindowRecords
+-            if (bundle === "org.plaos.TextEdit") return primaryFinder.editorWindowRecords
++            if (bundle === "org.plaos.TextEdit") return documents.editorWindowRecords
              if (bundle === "com.apple.Terminal") return root.terminalWindowRecords
              const owner = root.dockBuiltinWindow(bundle)
              return owner && owner.fixtureVisible ? [{title: applicationTitle}] : []
@@ -572,15 +572,15 @@ index 396b820..4c13946 100644
              const record = entries[index]
              if (!record) return
              close()
--            if (!desktopId && bundle === "org.macoslinux.TextEdit") primaryFinder.showEditor(record.path)
-+            if (!desktopId && bundle === "org.macoslinux.TextEdit") documents.showEditor(record.path)
+-            if (!desktopId && bundle === "org.plaos.TextEdit") primaryFinder.showEditor(record.path)
++            if (!desktopId && bundle === "org.plaos.TextEdit") documents.showEditor(record.path)
              else if (!desktopId && bundle === "com.apple.finder") { root.finder = record.window; record.window.showFixture("finder") }
              else if (!desktopId && bundle === "com.apple.Terminal") root.activateTerminalWindow(record.window)
              else if (!desktopId) root.openDockBuiltin(bundle)
-diff --git a/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml b/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/ApplicationsPopup.qml b/linux-desktop/qml/PlaosDesktop/ApplicationsPopup.qml
 index 06de6f6..c01309f 100644
---- a/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
-+++ b/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
+--- a/linux-desktop/qml/PlaosDesktop/ApplicationsPopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/ApplicationsPopup.qml
 @@ -45,6 +45,8 @@ Popup {
          { name: "访达", aliases: ["finder"], desktopId: "", iconSource: assetProvider["finder/Finder.png"], builtin: "finder" },
          { name: "系统设置", aliases: ["settings", "system settings"], desktopId: "", iconSource: assetProvider["settings/Settings.png"], builtin: "settings" },
@@ -599,10 +599,10 @@ index 06de6f6..c01309f 100644
                  else if (item.builtin === "terminal") shellRoot.showTerminal()
              })
              return
-diff --git a/linux-desktop/qml/MacosDesktop/BentoGrid.qml b/linux-desktop/qml/MacosDesktop/BentoGrid.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/BentoGrid.qml b/linux-desktop/qml/PlaosDesktop/BentoGrid.qml
 index 45f0dbb..c436400 100644
---- a/linux-desktop/qml/MacosDesktop/BentoGrid.qml
-+++ b/linux-desktop/qml/MacosDesktop/BentoGrid.qml
+--- a/linux-desktop/qml/PlaosDesktop/BentoGrid.qml
++++ b/linux-desktop/qml/PlaosDesktop/BentoGrid.qml
 @@ -28,7 +28,7 @@ Item {
              "wifi": Qt.rect(0, 0, 140, 64),
              "bluetooth": Qt.rect(0, u, 140, 64),
@@ -648,10 +648,10 @@ index 45f0dbb..c436400 100644
      }
      Component {
          id: mediaComponent
-diff --git a/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml b/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/BuiltinMenuCommands.qml b/linux-desktop/qml/PlaosDesktop/BuiltinMenuCommands.qml
 index 537efbe..3c4e2d9 100644
---- a/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml
-+++ b/linux-desktop/qml/MacosDesktop/BuiltinMenuCommands.qml
+--- a/linux-desktop/qml/PlaosDesktop/BuiltinMenuCommands.qml
++++ b/linux-desktop/qml/PlaosDesktop/BuiltinMenuCommands.qml
 @@ -35,20 +35,37 @@ QtObject {
  
      function actions(title, finder, owner, editor) {
@@ -733,9 +733,9 @@ index 537efbe..3c4e2d9 100644
          case "saveDocument": owner.saveDocument(); break
          case "editorSettings": owner.showEditorSettings(); break
          case "toggleLineNumbers": owner.toggleViewOption("showLineNumbers"); break
-diff --git a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
---- a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
-+++ b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml b/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
+--- a/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
++++ b/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
 @@ -41,6 +41,7 @@ Item {
      property var finderWindow:null
      property var settingsWindow:null
@@ -760,10 +760,10 @@ diff --git a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml b/linux-desktop/q
          builtInTextEditorRunning: desktop.builtInTextEditorRunning
          textEditorWindows: desktop.textEditorWindows
          onTextEditorWindowRequested: function(path) { desktop.textEditorWindowRequested(path) }
-diff --git a/linux-desktop/qml/MacosDesktop/DisplaySettingsPane.qml b/linux-desktop/qml/MacosDesktop/DisplaySettingsPane.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/DisplaySettingsPane.qml b/linux-desktop/qml/PlaosDesktop/DisplaySettingsPane.qml
 index 6cc8af6..5587bb8 100644
---- a/linux-desktop/qml/MacosDesktop/DisplaySettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/DisplaySettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/DisplaySettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/DisplaySettingsPane.qml
 @@ -68,7 +68,7 @@ Item {
                  }
                  Text { id: settingsBrightnessValue; objectName: "settingsBrightnessValue"; text: brightnessController && brightnessController.available ? brightnessController.pendingPercent + "%" : "不可用"; color: brightnessController && brightnessController.errorText ? ThemeTokens.errorText : (brightnessController && brightnessController.available ? ThemeTokens.mutedText : ThemeTokens.errorText); font.pixelSize: 11; anchors.verticalCenter: parent.verticalCenter }
@@ -773,10 +773,10 @@ index 6cc8af6..5587bb8 100644
              Text { visible: !!(brightnessController && brightnessController.errorText) || !!serviceState.errorText || !(brightnessController && brightnessController.available); text: (brightnessController && brightnessController.errorText) || (serviceState.errorText ? serviceState.errorText : (!(brightnessController && brightnessController.available) ? "没有可用的内建背光设备。" : "")); color: (brightnessController && brightnessController.errorText) || serviceState.errorText ? ThemeTokens.errorText : ThemeTokens.tertiaryText; font.pixelSize: 11; wrapMode: Text.WordWrap; width: parent.width }
          }
      }
-diff --git a/linux-desktop/qml/MacosDesktop/Dock.qml b/linux-desktop/qml/MacosDesktop/Dock.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/Dock.qml b/linux-desktop/qml/PlaosDesktop/Dock.qml
 index a1d87d8..77b1e6f 100644
---- a/linux-desktop/qml/MacosDesktop/Dock.qml
-+++ b/linux-desktop/qml/MacosDesktop/Dock.qml
+--- a/linux-desktop/qml/PlaosDesktop/Dock.qml
++++ b/linux-desktop/qml/PlaosDesktop/Dock.qml
 @@ -57,6 +57,7 @@ Item {
      readonly property Item subMenuItem: dockSubMenu
      property bool builtInTerminalVisible:false
@@ -793,7 +793,7 @@ index a1d87d8..77b1e6f 100644
 +            recents.push({key: "runtime:image-viewer", name: "图片查看器", bundle: "org.planux.ImageViewer",
 +                transientApp: true, transientBuiltin: true, localIcon: "qrc:/assets/fallback/dock-image-viewer.svg"})
          if (builtInTextEditorRunning)
-             recents.push({key: "runtime:text-editor", name: "文本编辑", bundle: "org.macoslinux.TextEdit",
+             recents.push({key: "runtime:text-editor", name: "文本编辑", bundle: "org.plaos.TextEdit",
                  transientApp: true, transientBuiltin: true, localIcon: "qrc:/assets/fallback/dock-text-editor.svg"})
 @@ -1349,6 +1353,7 @@ Item {
          var revision = dock.applicationStateRevision
@@ -808,7 +808,7 @@ index a1d87d8..77b1e6f 100644
      }
      function bundleForTitle(title) {
 +        if (title === "图片查看器") return "org.planux.ImageViewer"
-         if (title === "文本编辑") return "org.macoslinux.TextEdit"
+         if (title === "文本编辑") return "org.plaos.TextEdit"
          var records = dockCatalog.persistent.concat(dockCatalog.recent)
          for (var i = 0; i < records.length; ++i) if (catalogLabel(records[i]) === title) return records[i].bundleIdentifier
 @@ -1498,6 +1504,7 @@ Item {
@@ -816,7 +816,7 @@ index a1d87d8..77b1e6f 100644
          if (bundle === "com.apple.apps.launcher") { dock.applicationsRequested(); return }
          if (bundle === "com.apple.Terminal") { dock.terminalRequested(); return }
 +        if (bundle === "org.planux.ImageViewer") { imageWindow.openImage(""); return }
-         if (bundle === "org.macoslinux.TextEdit") { dock.textEditorWindowRequested(""); return }
+         if (bundle === "org.plaos.TextEdit") { dock.textEditorWindowRequested(""); return }
          if (bundle === "com.apple.ActivityMonitor") { dock.activityMonitorRequested(); return }
          if (typeof applicationModel === "undefined") return
 @@ -1539,6 +1546,7 @@ Item {
@@ -824,13 +824,13 @@ index a1d87d8..77b1e6f 100644
      function builtinRunning(title, bundle) {
          if (title === "访达") return true
 +        if (bundle === "org.planux.ImageViewer") return !!imageWindow && imageWindow.fixtureVisible
-         if (bundle === "org.macoslinux.TextEdit") return builtInTextEditorRunning
+         if (bundle === "org.plaos.TextEdit") return builtInTextEditorRunning
          if (bundle === "com.apple.Terminal") return builtInTerminalVisible
          if (bundle === "com.apple.ActivityMonitor") return builtInActivityMonitorVisible
-diff --git a/linux-desktop/qml/MacosDesktop/FinderWindow.qml b/linux-desktop/qml/MacosDesktop/FinderWindow.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/FinderWindow.qml b/linux-desktop/qml/PlaosDesktop/FinderWindow.qml
 index 0862595..f8327bb 100644
---- a/linux-desktop/qml/MacosDesktop/FinderWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/FinderWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/FinderWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/FinderWindow.qml
 @@ -66,69 +66,17 @@ AppWindow {
              onCanceled: action.down=false
          }
@@ -906,10 +906,10 @@ index 0862595..f8327bb 100644
          function onTextEditRequested(path) { finder.editText(path) }
      }
  
-diff --git a/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml b/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/GeneralSettingsPane.qml b/linux-desktop/qml/PlaosDesktop/GeneralSettingsPane.qml
 index 96d066b..1f4a9ab 100644
---- a/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/GeneralSettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/GeneralSettingsPane.qml
 @@ -25,13 +25,10 @@ Item {
          {id: "about", title: "关于本机", description: "查看这台电脑的系统与硬件信息。"},
          {id: "software-update", title: "软件更新", description: "管理系统更新和自动更新。"},
@@ -988,10 +988,10 @@ index 96d066b..1f4a9ab 100644
                  width: parent.width
                  height: generalPane.isHome ? 146 : (generalPane.subpage === "about" ? 192 : 154)
                  radius: 12
-diff --git a/linux-desktop/qml/MacosDesktop/MenuBarSettingsPane.qml b/linux-desktop/qml/MacosDesktop/MenuBarSettingsPane.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/MenuBarSettingsPane.qml b/linux-desktop/qml/PlaosDesktop/MenuBarSettingsPane.qml
 index aadace6..89daa67 100644
---- a/linux-desktop/qml/MacosDesktop/MenuBarSettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/MenuBarSettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/MenuBarSettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/MenuBarSettingsPane.qml
 @@ -186,12 +186,10 @@ Item {
                      Repeater {
                          model: [
@@ -1013,10 +1013,10 @@ index aadace6..89daa67 100644
                              {label:"键盘亮度", key:"keyboardBrightness", icon:"keyboard-brightness"},
                              {label:"计时器", key:"timer", icon:"timer", modeRow:true},
                              {label:"天气", key:"weather", icon:"weather"}
-diff --git a/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml b/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/SettingsCatalogPane.qml b/linux-desktop/qml/PlaosDesktop/SettingsCatalogPane.qml
 index b109964..ebba973 100644
---- a/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsCatalogPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsCatalogPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsCatalogPane.qml
 @@ -61,8 +61,7 @@ Item {
      readonly property color groupColor: ThemeTokens.isDark ? "#303031" : "#f7f7f7"
      readonly property color dividerColor: ThemeTokens.isDark ? "#454546" : "#e7e7e7"
@@ -1138,10 +1138,10 @@ index b109964..ebba973 100644
  
      Rectangle { anchors.fill: parent; color: ThemeTokens.windowBackground }
      Flickable {
-diff --git a/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml b/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/SettingsNativeIcon.qml b/linux-desktop/qml/PlaosDesktop/SettingsNativeIcon.qml
 index d192b69..d73b82a 100644
---- a/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsNativeIcon.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsNativeIcon.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsNativeIcon.qml
 @@ -13,8 +13,8 @@ Item {
      readonly property real tileSize: Math.min(width, height) * (formTile ? 1 : 26 / 32)
      readonly property color tileColor: formTile ? (formColors[key] || enclosureColor) : enclosureColor
@@ -1192,10 +1192,10 @@ index d192b69..d73b82a 100644
                  c.strokeRect(9, 14, 14, 11); c.beginPath(); c.arc(16, 13, 5, Math.PI, 0); c.stroke(); c.fillRect(15, 18, 2, 4)
              } else {
                  c.beginPath(); c.arc(16, 16, 8, 0, Math.PI * 2); c.stroke()
-diff --git a/linux-desktop/qml/MacosDesktop/SettingsPane.qml b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/SettingsPane.qml b/linux-desktop/qml/PlaosDesktop/SettingsPane.qml
 index 3d4ddb4..2dce9ae 100644
---- a/linux-desktop/qml/MacosDesktop/SettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsPane.qml
 @@ -52,9 +52,7 @@ Item {
      property bool desktopDockRoute: pane.title === "桌面与程序坞"
      property bool catalogRoute: pane.title === "聚焦" || pane.title === "VPN" || pane.title === "无障碍"
@@ -1211,7 +1211,7 @@ index 3d4ddb4..2dce9ae 100644
      function pageSections() {
          if (pane.title === "通用") return [
              {title: "系统信息", rows: [
--                row("关于本机", "ⓘ", "settings/icons/general.png", "#8d8f98", undefined, "macOS Desktop", "版本与硬件信息"),
+-                row("关于本机", "ⓘ", "settings/icons/general.png", "#8d8f98", undefined, "Plaos Desktop", "版本与硬件信息"),
 +                row("关于本机", "ⓘ", "settings/icons/general.png", "#8d8f98", undefined, "Planux", "版本与硬件信息"),
                  row("软件更新", "↻", "settings/icons/general.png", "#8d8f98", undefined, "已是最新", "检查更新和自动安装"),
 -                row("AirDrop 与接力", "⌁", "settings/icons/network.png", "#398fe5", undefined, "所有人", "在附近设备之间共享内容")
@@ -1250,7 +1250,7 @@ index 3d4ddb4..2dce9ae 100644
          ]
          if (pane.title === "墙纸") return [
              {title: "墙纸", rows: [
--                row("当前墙纸", "▧", "settings/icons/wallpaper.png", "#4eb9e3", undefined, "macOS Forest", "选择桌面背景和动态墙纸"),
+-                row("当前墙纸", "▧", "settings/icons/wallpaper.png", "#4eb9e3", undefined, "Plaos Forest", "选择桌面背景和动态墙纸"),
 +                row("当前墙纸", "▧", "settings/icons/wallpaper.png", "#4eb9e3", undefined, "森林", "选择桌面背景和动态墙纸"),
                  row("颜色", "●", "settings/icons/wallpaper.png", "#4eb9e3", undefined, "蓝色", "选择纯色背景")
              ]},
@@ -1296,10 +1296,10 @@ index 3d4ddb4..2dce9ae 100644
                  color: ThemeTokens.tertiaryText
                  font.pixelSize: 11
                  wrapMode: Text.WordWrap
-diff --git a/linux-desktop/qml/MacosDesktop/SettingsSection.qml b/linux-desktop/qml/MacosDesktop/SettingsSection.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/SettingsSection.qml b/linux-desktop/qml/PlaosDesktop/SettingsSection.qml
 index 1f76e89..e2aa2ae 100644
---- a/linux-desktop/qml/MacosDesktop/SettingsSection.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsSection.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsSection.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsSection.qml
 @@ -32,7 +32,7 @@ Column {
  
      function primary(button) { return typeof inputRouter !== "undefined" ? inputRouter.isPrimaryButton(button) : button === Qt.LeftButton }
@@ -1309,10 +1309,10 @@ index 1f76e89..e2aa2ae 100644
          var key = String(asset || "").split("/").pop().replace(/\.(png|svg)$/, "")
          return names.indexOf("|" + key + "|") !== -1
      }
-diff --git a/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml b/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/SettingsSidebar.qml b/linux-desktop/qml/PlaosDesktop/SettingsSidebar.qml
 index b068025..2a7571e 100644
---- a/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsSidebar.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsSidebar.qml
 @@ -40,16 +40,7 @@ Item {
      // owns the top bar, but it is not a second "menu" column in this view.
      // The visible routes below are the actual Settings pages presented by the
@@ -1385,10 +1385,10 @@ index b068025..2a7571e 100644
              }
              Column {
                  width: parent.width
-diff --git a/linux-desktop/qml/MacosDesktop/SettingsWindow.qml b/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/SettingsWindow.qml b/linux-desktop/qml/PlaosDesktop/SettingsWindow.qml
 index 3a31b05..5865821 100644
---- a/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsWindow.qml
 @@ -14,10 +14,10 @@ AppWindow {
      property string searchText: settingsFixture.searchText || ""
      property var suggestions: settingsFixture.suggestions || ["通用", "显示器", "声音", "网络", "电池"]
@@ -1433,18 +1433,18 @@ index 3a31b05..5865821 100644
                  onSelectedChangedByUser: function(value) {
                      settings.navigateRoute(value)
                  }
-diff --git a/linux-desktop/qml/MacosDesktop/TerminalWindow.qml b/linux-desktop/qml/MacosDesktop/TerminalWindow.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/TerminalWindow.qml b/linux-desktop/qml/PlaosDesktop/TerminalWindow.qml
 index 20e34d7..ec1b658 100644
---- a/linux-desktop/qml/MacosDesktop/TerminalWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/TerminalWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/TerminalWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/TerminalWindow.qml
 @@ -2,6 +2,7 @@
  import QtQuick
  import QtQuick.Window
  import QtQuick.Controls
 +import QtQuick.Layouts
- import MacosDesktop 1.0
- import MacosDesktop.WindowControls
- import MacosTerminal 1.0
+ import PlaosDesktop 1.0
+ import PlaosDesktop.WindowControls
+ import PlaosTerminal 1.0
 @@ -22,6 +23,21 @@ AppWindow {
      minimumHeight:compositorManagedGeometry ? Math.min(340, compositorGeometryHeight) : 340
      readonly property var darkAnsi:[Qt.rgba(0.208221729,0.2588729473,0.2961375701,1),Qt.rgba(0.7050900829,0.3357157301,0.2811490643,1),Qt.rgba(0.4241566305,0.6672818346,0.4415227165,1),Qt.rgba(0.768627451,0.6745098039,0.3843137255,1),Qt.rgba(0.4274509804,0.5882352941,0.7058823529,1),Qt.rgba(0.7411764706,0.4823529412,0.8039215686,1),Qt.rgba(0.4847151205,0.7950070909,0.805706814,1),Qt.rgba(0.8687835755,0.8995435314,0.9221739477,1),Qt.rgba(0.2763328949,0.3625957779,0.4260602691,1),Qt.rgba(0.8761320153,0.424238529,0.352688727,1),Qt.rgba(0.4742048482,0.7433320203,0.4923891166,1),Qt.rgba(0.8980392157,0.7843137255,0.4470588235,1),Qt.rgba(0.4039215686,0.7098039216,0.9294117647,1),Qt.rgba(0.8274509804,0.537254902,0.8980392157,1),Qt.rgba(0.5177743662,0.8677316158,0.8797991071,1),Qt.rgba(0.8995791401,0.9354739751,0.9618821747,1)]
@@ -1575,10 +1575,10 @@ index 20e34d7..ec1b658 100644
                              backgroundColor:ThemeTokens.isDark?Qt.rgba(.09838771145,.1138777476,.152602838,.95):Qt.rgba(1,1,1,.93)
                              inputRouter:terminal.desktopInputRouter
                              ansiColors:ThemeTokens.isDark?terminal.darkAnsi:terminal.lightAnsi
-diff --git a/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml b/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/TextEditorWindow.qml b/linux-desktop/qml/PlaosDesktop/TextEditorWindow.qml
 index da0604c..f1fb1b3 100644
---- a/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/TextEditorWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/TextEditorWindow.qml
 @@ -15,7 +15,7 @@ AppWindow {
      transientParent: null
      property string documentPath: ""
@@ -1710,10 +1710,10 @@ index da0604c..f1fb1b3 100644
 +    Shortcut { sequences: ["Ctrl+S", "Meta+S"]; enabled: editor.acceptsCommands && document.modified && document.writable && !document.busy; onActivated: editor.saveDocument() }
 +    Shortcut { sequences: ["Ctrl+W", "Meta+W"]; enabled: editor.acceptsCommands; onActivated: editor.requestClose() }
  }
-diff --git a/linux-desktop/qml/MacosDesktop/TopBar.qml b/linux-desktop/qml/MacosDesktop/TopBar.qml
+diff --git a/linux-desktop/qml/PlaosDesktop/TopBar.qml b/linux-desktop/qml/PlaosDesktop/TopBar.qml
 index 7801bd6..501c8cf 100644
---- a/linux-desktop/qml/MacosDesktop/TopBar.qml
-+++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+--- a/linux-desktop/qml/PlaosDesktop/TopBar.qml
++++ b/linux-desktop/qml/PlaosDesktop/TopBar.qml
 @@ -25,7 +25,8 @@ Item {
      property var panelWindow:null
      property var finderParentWindow:null
@@ -1746,7 +1746,7 @@ index 7801bd6..501c8cf 100644
              ordinaryInfo.owner = owner
              ordinaryInfo.title = row.label
              ordinaryInfo.details = action === "about"
--                ? (ordinaryMenuOwnerName === "访达" ? "访达 · MacOS Linux 的文件管理器" : ordinaryMenuOwnerName === "文本编辑" ? "文本编辑 · MacOS Linux 的纯文本编辑器" : "系统设置 · MacOS Linux")
+-                ? (ordinaryMenuOwnerName === "访达" ? "访达 · Plaos Linux 的文件管理器" : ordinaryMenuOwnerName === "文本编辑" ? "文本编辑 · Plaos Linux 的纯文本编辑器" : "系统设置 · Plaos Linux")
 +                ? ordinaryMenuOwnerName + " · Planux"
                  : "Ctrl+F2 打开应用菜单。方向键切换和选择命令，回车执行，Esc 关闭。"
              ordinaryInfo.open()
@@ -2041,7 +2041,7 @@ diff --git a/linux-desktop/src/main.cpp b/linux-desktop/src/main.cpp
 +    engine.rootContext()->setContextProperty(QStringLiteral("planuxApps"), &planuxApps);
      engine.rootContext()->setContextProperty(QStringLiteral("desktopFiles"), &desktopFiles);
      engine.rootContext()->setContextProperty(QStringLiteral("glassFallback"),
-                                                qEnvironmentVariableIntValue("MACOS_GLASS_FALLBACK") == 1);
+                                                qEnvironmentVariableIntValue("PLAOS_GLASS_FALLBACK") == 1);
 diff --git a/linux-desktop/src/terminal/terminal_surface.cpp b/linux-desktop/src/terminal/terminal_surface.cpp
 index 07f66f1..ff38715 100644
 --- a/linux-desktop/src/terminal/terminal_surface.cpp

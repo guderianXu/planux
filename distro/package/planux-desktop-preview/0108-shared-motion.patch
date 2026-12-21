@@ -3,13 +3,13 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
 --- a/linux-desktop/CMakeLists.txt
 +++ b/linux-desktop/CMakeLists.txt
 @@ -440,6 +440,7 @@
-         qml/MacosDesktop/TypographyTokens.qml
-         qml/MacosDesktop/MaterialTokens.qml
-         qml/MacosDesktop/MotionTokens.qml
-+        qml/MacosDesktop/MotionPopup.qml
-         qml/MacosDesktop/ThemeTokens.qml
-         qml/MacosDesktop/SettingsLayout.qml
-         qml/MacosDesktop/DockPreviewState.qml
+         qml/PlaosDesktop/TypographyTokens.qml
+         qml/PlaosDesktop/MaterialTokens.qml
+         qml/PlaosDesktop/MotionTokens.qml
++        qml/PlaosDesktop/MotionPopup.qml
+         qml/PlaosDesktop/ThemeTokens.qml
+         qml/PlaosDesktop/SettingsLayout.qml
+         qml/PlaosDesktop/DockPreviewState.qml
 --- a/linux-desktop/compositor/compositor_control.cpp
 +++ b/linux-desktop/compositor/compositor_control.cpp
 @@ -607,6 +607,8 @@
@@ -498,8 +498,8 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
          font.pixelSize: WindowStyle.titleSize
          font.weight: WindowStyle.titleWeight
          text: bar.windowObject.title
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -57,7 +57,21 @@
      onRuntimeServiceSnapshotChanged: {
          const preferences = runtimeServiceSnapshot.accessibility || ({})
@@ -559,10 +559,10 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
          id: dockQuitFallback
          objectName: "dockQuitFallback"
          parent: root.waylandMode ? waylandPanel.contentItem : Overlay.overlay
---- a/linux-desktop/qml/MacosDesktop/AppWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppWindow.qml
 @@ -10,6 +10,38 @@
-     readonly property bool swayManaged: typeof windowModel !== "undefined" && windowModel.swaySession === true
+     property string fixtureKind: "window"
      property Window parentWindow: null
      property bool fixtureVisible: false
 +    property bool dismissingFixture: false
@@ -618,9 +618,9 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
  
      function showFixture(kind) {
 +        if (dismissingFixture) fadeFixture(true)
-         // showNormal/requestActivate alone cannot take a hidden Wayland
-         // surface out of Sway's scratchpad. Keep Qt's local restore below.
-         if (fixtureVisible && swayManaged)
+         fixtureKind = kind
+         var compositorState = compositorControlled && compositorShell
+             ? compositorShell.stateFor(window) : ({})
 @@ -255,10 +294,16 @@
      }
  
@@ -639,16 +639,16 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
          fixtureVisible = false
          visible = false
      }
---- a/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
-+++ b/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
+--- a/linux-desktop/qml/PlaosDesktop/ApplicationsPopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/ApplicationsPopup.qml
 @@ -1,11 +1,12 @@
  // Linux adaptation: geometry and compact interaction metrics are product choices;
  // native Apps geometry/animation was not recovered in this evidence round.
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  import QtQuick.Controls
  import QtQuick.Layouts
- import MacosDesktop 1.0
+ import PlaosDesktop 1.0
  
 -Popup {
 +MotionPopup {
@@ -666,13 +666,13 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
      property var shellRoot: null
      property var finderWindow: null
      property var settingsWindow: null
---- a/linux-desktop/qml/MacosDesktop/BrightnessOsd.qml
-+++ b/linux-desktop/qml/MacosDesktop/BrightnessOsd.qml
+--- a/linux-desktop/qml/PlaosDesktop/BrightnessOsd.qml
++++ b/linux-desktop/qml/PlaosDesktop/BrightnessOsd.qml
 @@ -2,6 +2,7 @@
  // sun.min/sun.max getters. Geometry, anchor, material and timing below are
  // independent Linux adaptations; the native default variant remains unobserved.
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  
  Item {
      id: osd
@@ -694,19 +694,19 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
      }
  
      Rectangle {
---- a/linux-desktop/qml/MacosDesktop/BuiltinAppMenu.qml
-+++ b/linux-desktop/qml/MacosDesktop/BuiltinAppMenu.qml
+--- a/linux-desktop/qml/PlaosDesktop/BuiltinAppMenu.qml
++++ b/linux-desktop/qml/PlaosDesktop/BuiltinAppMenu.qml
 @@ -3,7 +3,7 @@
  import QtQuick.Controls
- import MacosDesktop 1.0
+ import PlaosDesktop 1.0
  
 -Popup {
 +MotionPopup {
      id: menu
      objectName: "builtinAppMenu"
      property var actions: []
---- a/linux-desktop/qml/MacosDesktop/ControlCenterScene.qml
-+++ b/linux-desktop/qml/MacosDesktop/ControlCenterScene.qml
+--- a/linux-desktop/qml/PlaosDesktop/ControlCenterScene.qml
++++ b/linux-desktop/qml/PlaosDesktop/ControlCenterScene.qml
 @@ -63,7 +63,7 @@
      }
  
@@ -716,14 +716,14 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
      }
  
      // The 656x967 CGWindow is a host with transparent padding. The visible
---- a/linux-desktop/qml/MacosDesktop/ControlCenterWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/ControlCenterWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/ControlCenterWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/ControlCenterWindow.qml
 @@ -1,5 +1,6 @@
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  import QtQuick.Window
- import MacosDesktop 1.0
+ import PlaosDesktop 1.0
  
 @@ -7,7 +8,6 @@
      id: panel
@@ -742,14 +742,14 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
      }
      ControlCenterScene {
          id: controlScene
---- a/linux-desktop/qml/MacosDesktop/DesktopContextMenu.qml
-+++ b/linux-desktop/qml/MacosDesktop/DesktopContextMenu.qml
+--- a/linux-desktop/qml/PlaosDesktop/DesktopContextMenu.qml
++++ b/linux-desktop/qml/PlaosDesktop/DesktopContextMenu.qml
 @@ -1,5 +1,6 @@
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  import QtQuick.Window
- import MacosDesktop 1.0
+ import PlaosDesktop 1.0
  
 @@ -43,7 +44,15 @@
      signal selectionRequested(var entry)
@@ -768,14 +768,14 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
      FontMetrics { id: metrics; font.pixelSize: 14 }
      width: {
          if (!dockStyle) return 236
---- a/linux-desktop/qml/MacosDesktop/DesktopDockSettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/DesktopDockSettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/DesktopDockSettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/DesktopDockSettingsPane.qml
 @@ -12,6 +12,7 @@
  // though the current macOS frame places it outside the first viewport.
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
- import MacosDesktop 1.0
++import PlaosDesktop.WindowControls
+ import PlaosDesktop 1.0
  
  Item {
 @@ -542,7 +543,7 @@
@@ -805,12 +805,12 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
                                  }
                                  Text { anchors.right: parent.right; text: "大"; color: ThemeTokens.mutedText; font.pixelSize: 10 }
                              }
---- a/linux-desktop/qml/MacosDesktop/Dock.qml
-+++ b/linux-desktop/qml/MacosDesktop/Dock.qml
+--- a/linux-desktop/qml/PlaosDesktop/Dock.qml
++++ b/linux-desktop/qml/PlaosDesktop/Dock.qml
 @@ -1,5 +1,6 @@
  // qmllint disable unqualified Quick.layout-positioning
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  import QtQuick.Window
  import "DockApplicationActions.js" as ApplicationActions
  import "DockDropPolicy.js" as DockDropPolicy
@@ -950,12 +950,12 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
          // The reveal changes the visible hit bounds under a stationary cursor.
          onFinished: if (dock.hideTarget === 0) dock.requestPointerFrame()
      }
---- a/linux-desktop/qml/MacosDesktop/DockStackPreview.qml
-+++ b/linux-desktop/qml/MacosDesktop/DockStackPreview.qml
+--- a/linux-desktop/qml/PlaosDesktop/DockStackPreview.qml
++++ b/linux-desktop/qml/PlaosDesktop/DockStackPreview.qml
 @@ -1,5 +1,6 @@
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  
  // Evidence-backed DockStack boundary from 26A434:
  // DOCKStackGridAnimator starts expanded layers at opacity 0 and scale
@@ -971,12 +971,12 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
 +        NumberAnimation { duration: preview.reduceMotion ? 0 : WindowStyle.dockStackDuration; easing.type: WindowStyle.symmetricCurve }
      }
  }
---- a/linux-desktop/qml/MacosDesktop/DockTile.qml
-+++ b/linux-desktop/qml/MacosDesktop/DockTile.qml
+--- a/linux-desktop/qml/PlaosDesktop/DockTile.qml
++++ b/linux-desktop/qml/PlaosDesktop/DockTile.qml
 @@ -1,5 +1,6 @@
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  
  Item {
      id: tile
@@ -1021,12 +1021,12 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
              readonly property bool hasOpticalBounds: Number(tile.opticalMetrics.width || 0) > 0
              width: hasOpticalBounds ? Number(tile.opticalMetrics.sourceWidth) * tile.artworkScale : tile.artworkSpan
              height: hasOpticalBounds ? Number(tile.opticalMetrics.sourceHeight) * tile.artworkScale : tile.artworkSpan
---- a/linux-desktop/qml/MacosDesktop/FinderContent.qml
-+++ b/linux-desktop/qml/MacosDesktop/FinderContent.qml
+--- a/linux-desktop/qml/PlaosDesktop/FinderContent.qml
++++ b/linux-desktop/qml/PlaosDesktop/FinderContent.qml
 @@ -1,5 +1,6 @@
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  import QtQuick.Window
  import QtQuick.Controls
  import QtCore as Core
@@ -1050,13 +1050,13 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
          onClosed: {
              details = ({})
              expanded = false
---- a/linux-desktop/qml/MacosDesktop/FinderFileChooser.qml
-+++ b/linux-desktop/qml/MacosDesktop/FinderFileChooser.qml
+--- a/linux-desktop/qml/PlaosDesktop/FinderFileChooser.qml
++++ b/linux-desktop/qml/PlaosDesktop/FinderFileChooser.qml
 @@ -1,6 +1,7 @@
  // qmllint disable unqualified
  pragma ComponentBehavior: Bound
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  import QtQuick.Window
  import QtQuick.Layouts
  import QtQuick.Controls as Controls
@@ -1093,13 +1093,13 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
      readonly property bool locked: dismissing || request.busy || request.overwrite
      property string columnRoot: ""
      property int filterRevision: 0
---- a/linux-desktop/qml/MacosDesktop/FocusSettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/FocusSettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/FocusSettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/FocusSettingsPane.qml
 @@ -1,5 +1,6 @@
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
- import MacosDesktop 1.0
++import PlaosDesktop.WindowControls
+ import PlaosDesktop 1.0
  
  Item {
 @@ -72,7 +73,7 @@
@@ -1112,11 +1112,11 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
                          onClicked: function(mouse) {
                              if (focusPane.inputHandler ? focusPane.inputHandler.isPrimaryButton(mouse.button) : mouse.button === Qt.LeftButton)
 --- /dev/null
-+++ b/linux-desktop/qml/MacosDesktop/MotionPopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/MotionPopup.qml
 @@ -0,0 +1,26 @@
 +import QtQuick
 +import QtQuick.Controls
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
 +
 +Popup {
 +    id: popup
@@ -1140,12 +1140,12 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
 +        }
 +    }
 +}
---- a/linux-desktop/qml/MacosDesktop/MotionTokens.qml
-+++ b/linux-desktop/qml/MacosDesktop/MotionTokens.qml
+--- a/linux-desktop/qml/PlaosDesktop/MotionTokens.qml
++++ b/linux-desktop/qml/PlaosDesktop/MotionTokens.qml
 @@ -1,11 +1,12 @@
  // qmllint disable unqualified
  import QtQml
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  
  QtObject {
      readonly property string evidenceId: "cc-motion-26A434"
@@ -1159,13 +1159,13 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
 +    readonly property real auxiliaryDamping: WindowStyle.auxiliaryDamping
      readonly property int sampleRate: 60
  }
---- a/linux-desktop/qml/MacosDesktop/SearchField.qml
-+++ b/linux-desktop/qml/MacosDesktop/SearchField.qml
+--- a/linux-desktop/qml/PlaosDesktop/SearchField.qml
++++ b/linux-desktop/qml/PlaosDesktop/SearchField.qml
 @@ -1,5 +1,6 @@
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
- import MacosDesktop 1.0
++import PlaosDesktop.WindowControls
+ import PlaosDesktop 1.0
  
  Item {
 @@ -14,8 +15,8 @@
@@ -1179,13 +1179,13 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
      }
      SettingsSymbol {
          name: "search"
---- a/linux-desktop/qml/MacosDesktop/SettingsControl.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsControl.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsControl.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsControl.qml
 @@ -1,5 +1,6 @@
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
- import MacosDesktop 1.0
++import PlaosDesktop.WindowControls
+ import PlaosDesktop 1.0
  
  Item {
 @@ -46,7 +47,7 @@
@@ -1197,15 +1197,15 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
          }
      }
      MouseArea {
---- a/linux-desktop/qml/MacosDesktop/SettingsSection.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsSection.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsSection.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsSection.qml
 @@ -1,5 +1,6 @@
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  import QtQuick.Window
  import QtQuick.Controls as QQC
- import MacosDesktop 1.0
+ import PlaosDesktop 1.0
 @@ -124,7 +125,7 @@
                          width: 36; height: 20; radius: 10
                          color: row.enabledState ? ThemeTokens.accent : ThemeTokens.switchOff
@@ -1215,13 +1215,13 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
                          MouseArea {
                              anchors.fill: parent; acceptedButtons: Qt.LeftButton | Qt.RightButton; enabled: row.writable
                              onClicked: function(mouse) { if (!section.primary(mouse.button)) return; var next = !row.enabledState; if (section.applyToggle(modelData, next)) row.enabledState = next }
---- a/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsSidebar.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsSidebar.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsSidebar.qml
 @@ -1,5 +1,6 @@
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
- import MacosDesktop 1.0
++import PlaosDesktop.WindowControls
+ import PlaosDesktop 1.0
  
  Item {
 @@ -147,7 +148,7 @@
@@ -1233,8 +1233,8 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
      }
      SearchField {
          id: sidebarSearch
---- a/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsWindow.qml
 @@ -253,7 +253,7 @@
                  anchors.top: parent.top
                  anchors.bottom: parent.bottom
@@ -1244,11 +1244,11 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
              }
              SettingsSidebar {
                  id: sidebar
---- a/linux-desktop/qml/MacosDesktop/StatusNotifierTray.qml
-+++ b/linux-desktop/qml/MacosDesktop/StatusNotifierTray.qml
+--- a/linux-desktop/qml/PlaosDesktop/StatusNotifierTray.qml
++++ b/linux-desktop/qml/PlaosDesktop/StatusNotifierTray.qml
 @@ -1,4 +1,5 @@
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  import QtQuick.Controls
  
  Item {
@@ -1267,13 +1267,13 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
                      }
                  }
                  HoverHandler { id: pointer }
---- a/linux-desktop/qml/MacosDesktop/ThemeTokens.qml
-+++ b/linux-desktop/qml/MacosDesktop/ThemeTokens.qml
+--- a/linux-desktop/qml/PlaosDesktop/ThemeTokens.qml
++++ b/linux-desktop/qml/PlaosDesktop/ThemeTokens.qml
 @@ -2,6 +2,7 @@
  // qmllint disable unqualified
  import QtQml
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  
  QtObject {
      id: theme
@@ -1286,8 +1286,8 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
  
      function setMode(value) {
          if (value === "auto") value = "system"
---- a/linux-desktop/qml/MacosDesktop/TopBar.qml
-+++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+--- a/linux-desktop/qml/PlaosDesktop/TopBar.qml
++++ b/linux-desktop/qml/PlaosDesktop/TopBar.qml
 @@ -549,7 +549,7 @@
      readonly property bool materialFallback: bar.reduceTransparency || GraphicsInfo.api === GraphicsInfo.Software
      property bool menuBarVisible: !bar.autoHide || bar.revealHold || bar.inputMenuOpen || bar.controlCenterOpen || bar.activeRightPopup !== ""
@@ -1324,14 +1324,14 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
          id: sessionMenu
          objectName: "appleSessionMenu"
          parent: bar.panelWindow ? bar.panelWindow.contentItem : bar
---- a/linux-desktop/qml/MacosDesktop/WifiSettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/WifiSettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/WifiSettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/WifiSettingsPane.qml
 @@ -1,5 +1,6 @@
  // qmllint disable unqualified
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  import QtQuick.Window
- import MacosDesktop 1.0
+ import PlaosDesktop 1.0
  
 @@ -431,7 +432,7 @@
                          Accessible.onToggleAction: toggle()
@@ -1355,11 +1355,11 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
                      }
                  }
                  Rectangle {
---- a/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
-+++ b/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
+--- a/linux-desktop/qml/PlaosDesktop/WifiStatusPopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/WifiStatusPopup.qml
 @@ -1,4 +1,5 @@
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  
  StatusPopupFrame {
      id: popup
@@ -1372,8 +1372,8 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
                  TapHandler {
                      enabled: wifiService && wifiService.available && !wifiService.busy
                      acceptedButtons: Qt.LeftButton
---- a/linux-desktop/qml/MacosDesktop/WindowFrame.qml
-+++ b/linux-desktop/qml/MacosDesktop/WindowFrame.qml
+--- a/linux-desktop/qml/PlaosDesktop/WindowFrame.qml
++++ b/linux-desktop/qml/PlaosDesktop/WindowFrame.qml
 @@ -26,7 +26,7 @@
      property real emphasis: frameActive ? 1 : 0
      Behavior on emphasis {
@@ -1401,8 +1401,8 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
      }
      Row {
          id: trafficRow
---- a/linux-desktop/qml/MacosDesktop/qmldir
-+++ b/linux-desktop/qml/MacosDesktop/qmldir
+--- a/linux-desktop/qml/PlaosDesktop/qmldir
++++ b/linux-desktop/qml/PlaosDesktop/qmldir
 @@ -3,6 +3,7 @@
  TypographyTokens 1.0 TypographyTokens.qml
  MaterialTokens 1.0 MaterialTokens.qml
@@ -1507,7 +1507,7 @@ Subject: [PATCH] Share motion tokens and retarget desktop transitions
 +++ b/linux-desktop/src/wayland_shell.h
 @@ -71,7 +71,7 @@
      Q_INVOKABLE bool requestDesktopRefresh();
- #ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
+ #ifdef PLAOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
      Q_INVOKABLE bool setWorkAreaGeometry(int x, int y, int width, int height,
 -                                         int fullscreenMenuTopInset = 0);
 +                                         int fullscreenMenuTopInset = 0, bool reduceMotion = false);

@@ -180,7 +180,7 @@ void ImageSession::dismissChooser() {
 bool ImageSession::choose(const QString &mode, const QString &path, const QString &format) {
     auto bus = QDBusConnection::sessionBus();
     if (!bus.isConnected() || (!qgetenv("PLANUX_DESKTOP").startsWith("plaos")
-        && !qgetenv("XDG_CURRENT_DESKTOP").toLower().contains("macoslinux"))) return false;
+        && !qgetenv("XDG_CURRENT_DESKTOP").toLower().contains("plaos"))) return false;
     if (choosing()) return true;
     const bool save = mode == "save", folder = mode == "folder";
     mode_ = mode;

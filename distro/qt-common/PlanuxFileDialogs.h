@@ -12,8 +12,7 @@ inline void configure()
         return;
     const auto session = qgetenv("PLANUX_DESKTOP");
     const auto desktops = qgetenv("XDG_CURRENT_DESKTOP").toLower().split(':');
-    if (session == "plaos" || session == "plaos-wsl" || desktops.contains("macoslinux")
-        || desktops.contains("plaos"))
+    if (session == "plaos" || session == "plaos-wsl" || desktops.contains("plaos"))
         qputenv("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
 }
 }

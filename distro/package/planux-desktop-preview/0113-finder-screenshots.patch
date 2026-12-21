@@ -214,8 +214,8 @@
                          {"path", path},
                          {"busy", model->operationBusy()},
                          {"index", i}});
---- a/linux-desktop/qml/MacosDesktop/FinderPlaces.qml
-+++ b/linux-desktop/qml/MacosDesktop/FinderPlaces.qml
+--- a/linux-desktop/qml/PlaosDesktop/FinderPlaces.qml
++++ b/linux-desktop/qml/PlaosDesktop/FinderPlaces.qml
 @@ -9,6 +9,7 @@
          category: "finderPlaces"
          // An absent value requests the platform defaults. [] is an intentional empty list.
@@ -224,8 +224,8 @@
          property string recent: "[]"
          property string tags: "{}"
      }
---- a/linux-desktop/qml/MacosDesktop/FinderSidebar.qml
-+++ b/linux-desktop/qml/MacosDesktop/FinderSidebar.qml
+--- a/linux-desktop/qml/PlaosDesktop/FinderSidebar.qml
++++ b/linux-desktop/qml/PlaosDesktop/FinderSidebar.qml
 @@ -22,11 +22,13 @@
              mounted: volume.mounted, canEject: volume.canEject,
              icon: "M 4 3 H 12 L 14 10 V 13 H 2 V 10 Z M 2 10 H 14 M 5 11.5 H 6 M 9 11.5 H 11"}
@@ -274,8 +274,8 @@
                                      else sidebar.reveal(favoritePath)
                                  }
                                  Keys.onDeletePressed: sidebar.removeFavorite(favoritePath)
---- a/linux-desktop/qml/MacosDesktop/FinderToolbar.qml
-+++ b/linux-desktop/qml/MacosDesktop/FinderToolbar.qml
+--- a/linux-desktop/qml/PlaosDesktop/FinderToolbar.qml
++++ b/linux-desktop/qml/PlaosDesktop/FinderToolbar.qml
 @@ -78,7 +78,8 @@
          anchors.right: controls.left; anchors.rightMargin: 8
          anchors.verticalCenter: parent.verticalCenter

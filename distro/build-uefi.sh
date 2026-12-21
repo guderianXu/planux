@@ -16,13 +16,13 @@ swap_mib=${PLANUX_UEFI_SWAP_MIB:-}
 for option in "$@"; do
   case "$option" in
     --private-assets) private_assets=1 ;;
-    --sway|--plaos|--weston)
+    --plaos|--weston)
       if [[ -n $session && $session != "${option#--}" ]]; then
         echo 'Select one desktop session.' >&2
         exit 2
       fi
       session=${option#--} ;;
-    *) echo 'Usage: build-uefi.sh [--private-assets] [--plaos | --sway | --weston]' >&2; exit 2 ;;
+    *) echo 'Usage: build-uefi.sh [--private-assets] [--plaos | --weston]' >&2; exit 2 ;;
   esac
 done
 if (( private_assets )); then
@@ -35,13 +35,9 @@ if [[ -n $session ]]; then
   image="${image%-x86_64.img}-$session-x86_64.img"
 fi
 session=${session:-plaos}
-if [[ $session == sway && $desktop_sway == 0 ]]; then
-  echo 'The standalone desktop does not include Sway. Select Plaos or Weston.' >&2
-  exit 2
-fi
 boot_options=" planux.desktop=$session"
-release_dir="${release_dir%-0.2}${iris_suffix}${session_suffix}-0.2"
-image="${image%-x86_64.img}${iris_suffix}${session_suffix}-x86_64.img"
+release_dir="${release_dir%-0.2}${iris_suffix}-0.2"
+image="${image%-x86_64.img}${iris_suffix}-x86_64.img"
 case "${renderer}" in
   auto) ;;
   software)
@@ -56,8 +52,8 @@ case "${renderer}" in
 esac
 swap_partuuid=741bdfc0-bb8a-4b12-a3dd-2153c3ede29c
 if [[ -n ${swap_mib} ]]; then
-  if [[ $session != sway && $session != plaos ]] || [[ ! ${swap_mib} =~ ^[1-9][0-9]{0,5}$ ]]; then
-    echo 'PLANUX_UEFI_SWAP_MIB requires Plaos or Sway and a size from 1 to 999999 MiB.' >&2
+  if [[ $session != plaos ]] || [[ ! ${swap_mib} =~ ^[1-9][0-9]{0,5}$ ]]; then
+    echo 'PLANUX_UEFI_SWAP_MIB requires Plaos and a size from 1 to 999999 MiB.' >&2
     exit 2
   fi
   release_dir="${release_dir%-0.2}-hibernate-0.2"
@@ -81,7 +77,7 @@ if [[ ! -x ${cross}gcc || ! -f ${desktop_dir}/rootfs.ext4 || ! -f ${kernel_archi
   echo 'Build the Planux desktop image first with distro/build-desktop.sh.' >&2
   exit 1
 fi
-python3 "${source_dir}/tools/check-builtin-apps.py" "${desktop_app_checks[@]}" "${desktop_dir}/rootfs.ext4"
+python3 "${source_dir}/tools/check-builtin-apps.py" "${desktop_dir}/rootfs.ext4"
 mkdir -p "${work_dir}" "${kernel_out}" "${release_dir}"
 exec 8>"${work_dir}/.build.lock"
 flock -n 8 || { echo 'A Planux UEFI build is already running.' >&2; exit 1; }
@@ -101,13 +97,23 @@ console_options=console=tty0
 if [[ $session != weston ]]; then console_options+=' quiet'; fi
 "${kernel_src}/scripts/config" --file "${kernel_out}/.config" --set-str CMDLINE \
   "root=PARTUUID=${root_partuuid} rootfstype=ext4 rootwait=25 rw ${console_options}${boot_options}"
+# Resolve host tools before Buildroot's target pkg-config enters PATH.
+# certs/extract-cert links against the build machine's libcrypto.
+host_pkg_config=$(command -v pkg-config)
 km=(make -C "${kernel_src}" O="${kernel_out}" ARCH=x86_64 CROSS_COMPILE="${cross}"
+    HOSTPKG_CONFIG="${host_pkg_config}"
     HOSTCFLAGS="-I${host_dir}/include" "HOSTLDFLAGS=-L${host_dir}/lib -Wl,-rpath,${host_dir}/lib")
 PATH="${host_dir}/bin:${host_dir}/sbin:${PATH}" "${km[@]}" olddefconfig
 for requested in CONFIG_EFI_STUB=y CONFIG_BLK_DEV_NVME=y CONFIG_SATA_AHCI=y \
     CONFIG_R8169=m CONFIG_REALTEK_PHY=m CONFIG_IWLWIFI=m CONFIG_IWLMVM=m \
+    CONFIG_TUN=y CONFIG_IP_MULTIPLE_TABLES=y CONFIG_IPV6_MULTIPLE_TABLES=y CONFIG_EXT4_FS_SECURITY=y \
     CONFIG_EFIVAR_FS=y CONFIG_VFAT_FS=y CONFIG_NLS_CODEPAGE_437=y CONFIG_NLS_ISO8859_1=y \
     CONFIG_NTFS3_FS=y CONFIG_EXFAT_FS=y CONFIG_EXT4_USE_FOR_EXT2=y CONFIG_XFS_FS=y CONFIG_BTRFS_FS=y \
+    CONFIG_X86_INTEL_LPSS=y CONFIG_COMMON_CLK=y CONFIG_MFD_INTEL_LPSS_PCI=y \
+    CONFIG_PINCTRL_TIGERLAKE=y CONFIG_GPIOLIB=y CONFIG_GPIO_ACPI=y \
+    CONFIG_I2C_DESIGNWARE_CORE=y CONFIG_I2C_DESIGNWARE_PLATFORM=y \
+    CONFIG_I2C_HID_ACPI=y CONFIG_HID_MULTITOUCH=y CONFIG_INPUT_EVDEV=y \
+    CONFIG_NVIDIA_WMI_EC_BACKLIGHT=m CONFIG_ASUS_WMI=m CONFIG_ASUS_NB_WMI=m \
     '# CONFIG_CMDLINE_OVERRIDE is not set' \
     CONFIG_DRM_SIMPLEDRM=y CONFIG_FB_DEVICE=y CONFIG_DRM_I915=m CONFIG_DRM_XE=m CONFIG_DRM_AMDGPU=m; do
   grep -Fxq "${requested}" "${kernel_out}/.config" || {

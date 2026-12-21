@@ -43,7 +43,7 @@ Use the presented desktop still for the lock UI and full-screen menu preview.
                                                  QString fallbackSource,
                                                  quint64 revision);
 -    /** Launch the Planux lock in the caller's graphical session. True means
--     * the launcher started. Presentation and authentication belong to Sway. */
+-     * the launcher started. Presentation and authentication belong to the compositor. */
 -    Q_INVOKABLE bool lockDesktop();
 +    /** Only the launcher is started here. The compositor owns the lock. */
 +    Q_INVOKABLE bool lockDesktop(const QUrl &wallpaper = {});
@@ -53,8 +53,8 @@ Use the presented desktop still for the lock UI and full-screen menu preview.
      Q_INVOKABLE QVariantMap requestSystemAction(QString action, bool confirmed);
      void setStandaloneSession(bool enabled);
      /** Owner-thread admission for scalar foreground/input metadata. One worker
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -97,7 +97,10 @@
          if (action === "settings") { settings.showFixture("settings"); root.enterBuiltin("系统设置"); return }
          if (action === "lock" || action === "lockPreview") {
@@ -72,7 +72,7 @@ Use the presented desktop still for the lock UI and full-screen menu preview.
      }
  
 +    // The lock preview has its own exit control and fills the whole desktop.
-+    readonly property bool previewCoversMenu: foregroundNativeWindow.appId === "macos-desktop-lock-preview"
++    readonly property bool previewCoversMenu: foregroundNativeWindow.appId === "plaos-desktop-lock-preview"
 +        && foregroundNativeWindow.fullscreen === true
 +    onPreviewCoversMenuChanged: stableWorkAreaTimer.restart()
 +
@@ -458,11 +458,11 @@ Use the presented desktop still for the lock UI and full-screen menu preview.
 --- a/linux-desktop/lock-preview/CMakeLists.txt
 +++ b/linux-desktop/lock-preview/CMakeLists.txt
 @@ -1,7 +1,7 @@
- add_executable(macos-desktop-lock-preview main.cpp)
- target_link_libraries(macos-desktop-lock-preview PRIVATE Qt6::Quick Qt6::QuickControls2)
- qt_add_resources(macos-desktop-lock-preview lock_preview_qml
+ add_executable(plaos-desktop-lock-preview main.cpp)
+ target_link_libraries(plaos-desktop-lock-preview PRIVATE Qt6::Quick Qt6::QuickControls2)
+ qt_add_resources(plaos-desktop-lock-preview lock_preview_qml
 -    PREFIX "/lock-preview" FILES LockPreview.qml)
 +    PREFIX "/lock-preview" FILES LockPreview.qml Moonveil-Loop.png)
- install(TARGETS macos-desktop-lock-preview RUNTIME DESTINATION bin)
+ install(TARGETS plaos-desktop-lock-preview RUNTIME DESTINATION bin)
  
  

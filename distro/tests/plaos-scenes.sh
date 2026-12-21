@@ -12,6 +12,7 @@ trap 'rm -rf -- "$t"' EXIT
 cd "$t"
 python3 "$root/distro/tests/plaos-qt-vulkan.py" "$build" "$t/qtgui"
 git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
+python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
 for patch in "$p"/[0-9]*.patch; do patch --batch --fuzz=0 -s -p1 < "$patch"; done
 cd linux-desktop/compositor
 cp "$p"/{output_workers.h,output_device.h,output_queue.h,output_scene.h,output_view.h,output_bindings.h} .

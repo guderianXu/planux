@@ -13,17 +13,11 @@ export SEATD_SOCK=/run/seatd.sock
 export QT_QPA_PLATFORM=wayland
 export QT_WAYLAND_DECORATION=${QT_WAYLAND_DECORATION:-planux}
 export PLANUX_WINDOW_DECORATIONS=1
-export MACOS_PREVIEW_WIDTH=1152 MACOS_PREVIEW_HEIGHT=704
+export PLAOS_PREVIEW_WIDTH=1152 PLAOS_PREVIEW_HEIGHT=704
 export PLANUX_DESKTOP_MENU=1
 export GSETTINGS_BACKEND=keyfile
 export PLANUX_NO_STATUS_NOTIFIER=1
 unset WAYLAND_DISPLAY
-
-# A legacy kernel command line may still select a missing recovery session.
-if [ "${PLANUX_DESKTOP:-plaos}" = sway ] && [ ! -x /usr/libexec/planux-run-sway ]; then
-    echo 'Planux: Sway is not installed, starting Plaos.' >&2
-    export PLANUX_DESKTOP=plaos
-fi
 
 mkdir -p /dev/shm
 shm_mounted=false
@@ -34,7 +28,10 @@ while read -r device directory rest; do
     fi
 done < /proc/mounts
 "$shm_mounted" || mount -t tmpfs -o mode=1777,nosuid,nodev,noexec tmpfs /dev/shm
+# Start at the login screen on subsequent boots and immediately after initial setup.
+/usr/libexec/planux-sshd || echo 'Planux: SSH startup failed.' >&2
 /usr/libexec/planux-greeter
+/usr/libexec/planux-sshd || echo 'Planux: SSH startup failed.' >&2
 
 if [ -f "$media" ]; then
     # Only an explicit trial request returns success on installation media.
@@ -44,6 +41,9 @@ if [ -f "$media" ]; then
 fi
 
 account=$(/usr/libexec/planux-start-session --prepare)
+if [ -x /usr/libexec/plaverge-tun ]; then
+    /usr/libexec/plaverge-tun --prepare || echo 'Planux: plaverge TUN unavailable, keeping HTTP/SOCKS available.' >&2
+fi
 seatd -u "$account" -l error &
 seat_pid=$!
 menu_pid=

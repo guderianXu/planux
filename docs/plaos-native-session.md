@@ -3,17 +3,11 @@
 ## 启动选择
 
 Planux 桌面版默认通过图形登录界面进入 Plaos 原生会话。合成器和 Shell 默认使用
-Vulkan。登录和原生桌面可以在完全不安装 Sway 和 wlroots 的情况下运行。
-标准配置继续附带 Sway 用于启动恢复。纯命令行版仍进入控制台。
+Vulkan。首次显示失败时，用 Plaos 软件渲染重试一次。纯命令行版仍进入控制台。
 
-桌面和 UEFI 的构建环境都设置 `PLANUX_DESKTOP_SWAY=0` 时，使用独立的
-`-no-sway` 缓存和发布目录。独立配置拒绝 `--sway`，旧引导参数若仍指定 Sway，
-会话管理器会提示并改用 Plaos。未设置此变量或设为 `1` 时保留备用会话。
+UEFI 默认写入 `planux.desktop=plaos`，也可显式指定 `--plaos` 或 `--weston`。
+内核命令行中最后一个有效的 `planux.desktop` 选项优先。
 
-UEFI 默认写入 `planux.desktop=plaos`，也可显式指定 `--plaos`、`--sway` 或
-`--weston`。没有会话参数时，已安装桌面的系统默认启动 Plaos。内核命令行中
-最后一个有效的 `planux.desktop` 选项优先，旧的 `planux.sway=1` 只在没有有效
-会话选项时生效。
 
 | 选项 | 行为 |
 | --- | --- |
@@ -22,7 +16,6 @@ UEFI 默认写入 `planux.desktop=plaos`，也可显式指定 `--plaos`、`--swa
 | `planux.desktop=plaos planux.outputs=mirror` | 在各屏共同支持的分辨率下镜像显示 |
 | `planux.desktop=plaos planux.gpu=card1` | 指定 Vulkan 渲染卡，其他显卡仍可负责显示。卡号以本机为准 |
 | `planux.desktop=plaos planux.render=software` | 使用原生 DRM 输出和软件渲染，仍由 Plaos 管理窗口 |
-| `planux.desktop=sway` | 安装了 Sway 时直接启动备用会话，保留现有锁屏和电源策略 |
 | `planux.desktop=weston` | 显式进入以 root 身份运行的 Weston 开发预览 |
 
 ## 会话与设备
@@ -32,15 +25,35 @@ PID 1 选择会话，传给 `desktop-preview`。独立的 `planux-session` 包�
 通过验证后准备用户运行目录、启动 seatd 和桌面服务。`planux-start-session`
 切换到普通用户并通过 D-Bus 启动选定会话。锁屏、电源管理和诊断共用
 `/run/planux-session`，与桌面服务控制目录 `/run/planux-desktop` 分开。
-选中 Plaos 后由 `planux-run-plaos` 直接启动 `macos-desktop-compositor`。
+选中 Plaos 后由 `planux-run-plaos` 直接启动 `plaos-desktop-compositor`。
 合成器创建 Wayland 显示，启动 `planux-plaos-shell` 并传入
 `--qt-compositor-session`。Weston 仍承载登录界面，登录后退出。原生桌面由
 Plaos 直接接管显示和输入。
+
+## 桌面名称与升级
+
+Planux 在固定版本的源码副本上运行 [prepare-plaos.py](../distro/package/planux-desktop-preview/prepare-plaos.py)，
+然后按桌面包的顺序应用补丁。开发工具与测试使用同一转换步骤。子模块保持上游目录结构，
+补丁中的 QML 路径使用 `linux-desktop/qml/PlaosDesktop`。
+会话使用 `XDG_CURRENT_DESKTOP=Plaos`，Qt 平台和输入法插件分别使用
+`plaos-drm` 和 `plaos-wayland`，访达导出 `org.plaos.Finder`。
+升级时要一起更新 Shell、合成器、锁屏客户端、插件、会话脚本和依赖这些接口的应用。
+
+首次启动新版会话时，[迁移程序](../distro/package/planux-desktop-preview/migrate-plaos)
+导入缺失的桌面配置，并为已有的输入法词库、桌面数据和废纸篓记录建立链接。
+已有的新配置优先。旧数据目录仍在使用，请保留。
+
+## 设备与内屏亮度
 
 Planux 打包时将 Plaos 原生 Qt 平台插件的设备获取方式切换到 libseat。
 上游的 GDM/logind 入口继续保留在固定版本的子模块中。适配层沿用 Plaos 的设备
 借用和代际校验，按设备号通过 udev 定位节点，由 seatd 打开。失去席位时先暂停
 输入和显示，再确认停用。重新激活后重开设备并更新代际，全部就绪后恢复。
+
+内屏亮度由控制中心、设置和亮度键共用。原生会话通过 `planux-desktopctl` 请求
+当前登录用户的桌面服务写入背光设备。服务校验设备名并按该设备的最大值换算
+10% 至 100% 的亮度。其他发行版保留 logind 接口。可通过
+`bash distro/tests/desktop-brightness.sh` 在临时目录测试，测试不会调节真实屏幕。
 席位连接丢失时结束会话。窗口、焦点、手势和应用菜单继续由 Plaos 管理。
 
 ## 多显卡与显示器
@@ -179,8 +192,8 @@ Qt Quick 的 QML 绑定和布局仍在同一个 GUI 线程上执行，场景图�
 实际状态，输入服务暂不可用时显示「…」。
 
 Plaos 通过 Wayland `text-input-v3` 接收应用的输入请求，由项目自带的
-`macos-desktop-ime-engine` 调用 librime 处理拼音。个人词典保存在
-`~/.local/share/macos-linux/ime/rime`。Sway 和 Weston 备用会话不运行
+`plaos-desktop-ime-engine` 调用 librime 处理拼音。个人词典保存在
+`~/.local/share/plaos-linux/ime/rime`。Weston 预览会话不运行
 Plaos 合成器，因此没有这项拼音服务。
 
 ## 首帧和回退
@@ -208,7 +221,7 @@ GUI 处理耗时，单位为纳秒，包含布局和等待渲染线程同步的�
 完成首帧。分配失败、镜像无共同模式或跨卡导入失败均走启动回退流程。
 
 每次启动若在首次显示确认前退出，或约 30 秒后仍未就绪，启动器先回收合成器。
-标准配置交给 Sway 恢复。独立配置在 Vulkan 启动失败时仅重试一次 Plaos
+在 Vulkan 启动失败时仅重试一次 Plaos
 原生软件渲染，显式选择软件模式时只尝试一次。所有尝试都失败时，
 `renderer.status` 记录 `reason=native-startup-failed` 并返回登录界面。
 已确认的会话退出后始终交回登录管理，不在原登录中切换合成器。
@@ -246,7 +259,7 @@ Vulkan 图像池。同一拓扑下 5 秒内最多触发一次这类重建。真�
 锁屏。睡眠连接存续期间禁止解锁。唤醒、取消睡眠或重新获得席位后，先重新显示并
 确认锁屏，之前输入的密码和在途认证结果全部失效。只有通过 `planux-lock` 的
 PAM 密码和账户检查，才会恢复桌面渲染、窗口焦点和输入。磁盘休眠另需已启用的
-恢复交换分区。默认会话和显式选择的 `--plaos`、`--sway` 均支持
+恢复交换分区。默认会话和显式选择的 `--plaos` 均支持
 `PLANUX_UEFI_SWAP_MIB`。
 
 唤醒时合并同一批设备恢复通知，重新探测显示路由，即使显示器标识没有改变。
@@ -260,7 +273,7 @@ seatd 比设备节点先恢复时，按 100、200、400、800 毫秒间隔重试
 - `bash distro/tests/vulkan-fence.sh` 用 Vulkan 队列测试栅栏，模拟逐屏队列绑定、提交中移除副屏、设备丢失和超时，检查旧令牌不会产生新的呈现确认。
 
 - `bash distro/tests/plaos-native.sh` 对固定源码应用发行版补丁，测试模拟席位的设备
-  交接、失效描述符和断连，再用模拟渲染报告检查 Vulkan、软件模式和 Sway 回退。
+  交接、失效描述符和断连，再用模拟渲染报告检查 Vulkan、软件模式和原生回退。
   需要普通用户、Qt 6 开发工具、C++ 编译器、libseat 和 libudev 头文件及 jq。
   缺少头文件或 jq 时，脚本可从已有的桌面工具链读取。
 - `bash distro/tests/plaos-lock.sh` 使用隔离的套接字、模拟 PAM 服务和模拟 DRM
@@ -290,7 +303,7 @@ seatd 比设备节点先恢复时，按 100、200、400、800 毫秒间隔重试
   也可用 Xvfb 和 Mesa lavapipe 运行。
 - `bash distro/tests/desktop-login.sh` 使用隔离的模拟登录和服务套接字，检查认证失败、会话退出、服务清理和重新登录。
 - `bash distro/tests/desktop-policy.sh` 检查会话选择、独立配置路径和缓存失效。
-- `bash distro/tests/nvidia.sh` 解析带和不带 Sway 的 Buildroot 配置，检查各显卡配置及 Sway、Weston 的渲染器选择。
+- `bash distro/tests/nvidia.sh` 解析桌面和命令行的 Buildroot 配置，检查各显卡配置及 Weston 的渲染器选择。
 - 迁移前曾使用隔离的 Qt 6.12 工具链交叉编译合成器、原生插件和 Shell。
   离屏软件会话中观察到桌面和顶栏均已映射并提交帧。
   实际 seatd 授权、DRM 扫描输出、硬件 Vulkan、触控板及多屏仍需实机验证。

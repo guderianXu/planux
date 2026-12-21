@@ -3,6 +3,7 @@ set -eu
 
 . /usr/libexec/planux-renderers
 umask 077
+if [ -x /usr/libexec/planux-migrate-plaos ]; then /usr/libexec/planux-migrate-plaos; fi
 runtime=${XDG_RUNTIME_DIR:?}
 run="$runtime/plaos"
 mkdir -p "$run"
@@ -14,7 +15,6 @@ case "$requested" in
     auto|gpu|vulkan) modes=vulkan ;;
     *) modes=software-raster ;;
 esac
-recovery=/usr/libexec/planux-run-sway
 # Only a new authenticated login can retry after a live renderer failure.
 # The next startup publication consumes this hint, even on an explicit override.
 previous_gpu_failure() {
@@ -26,7 +26,7 @@ previous_gpu_failure() {
 if [ "$requested" = auto ] && [ -f "$status" ] && previous_gpu_failure; then
     echo "Planux: recovering from a Vulkan failure with native software rendering." >&2
     modes=software-raster
-elif [ "$modes" = vulkan ] && [ ! -x "$recovery" ]; then
+elif [ "$modes" = vulkan ]; then
     modes="vulkan software-raster"
 fi
 
@@ -38,12 +38,12 @@ publish() {
 # Keep the native QPA, Wayland environment and Vulkan settings in the child.
 # Each startup attempt inherits the original login environment.
 launch() {
-    unset DISPLAY WAYLAND_DISPLAY SWAYSOCK QT_IM_MODULE QT_IM_MODULES GTK_IM_MODULE
-    unset PLANUX_SHELL_READY PLANUX_RENDER_NODE MACOS_LOGIN_DRM_DEVICE
+    unset DISPLAY WAYLAND_DISPLAY QT_IM_MODULE QT_IM_MODULES GTK_IM_MODULE
+    unset PLANUX_SHELL_READY PLANUX_RENDER_NODE PLAOS_LOGIN_DRM_DEVICE
     # A preferred GPU selects the renderer without excluding other KMS cards.
     display=
     if display_ready && [ -n "$display" ]; then
-        export MACOS_LOGIN_DRM_DEVICE="/dev/dri/$display"
+        export PLAOS_LOGIN_DRM_DEVICE="/dev/dri/$display"
     fi
     export PLANUX_OUTPUT_MODE=extend PLANUX_GPU_EXPLICIT=0
     set -f
@@ -58,25 +58,25 @@ launch() {
                 case "$number" in *[!0-9]*) continue ;; esac
                 unset PLANUX_RENDER_NODE
                 export PLANUX_GPU_EXPLICIT=1
-                export MACOS_LOGIN_DRM_DEVICE="/dev/dri/card$number" ;;
+                export PLAOS_LOGIN_DRM_DEVICE="/dev/dri/card$number" ;;
         esac
     done
     set +f
-    export PLANUX_DESKTOP=plaos QT_QPA_PLATFORM=macoslinux-drm
-    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=MacOSLinux
-    export MACOS_DESKTOP_SESSION_MODE=standalone MACOS_DESKTOP_RENDER_MODE="$mode"
-    export MACOS_LOGIN_PLATFORM_STATE_JSON="$run/platform.json"
+    export PLANUX_DESKTOP=plaos QT_QPA_PLATFORM=plaos-drm
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Plaos
+    export PLAOS_DESKTOP_SESSION_MODE=standalone PLAOS_DESKTOP_RENDER_MODE="$mode"
+    export PLAOS_LOGIN_PLATFORM_STATE_JSON="$run/platform.json"
     if [ "$mode" = vulkan ]; then
         unset QT_QUICK_BACKEND
-        export QSG_RHI_BACKEND=vulkan MACOS_DESKTOP_GPU_CLIENTS=1
-        export MACOS_DESKTOP_VULKAN_TELEMETRY_JSON="$run/vulkan.json"
+        export QSG_RHI_BACKEND=vulkan PLAOS_DESKTOP_GPU_CLIENTS=1
+        export PLAOS_DESKTOP_VULKAN_TELEMETRY_JSON="$run/vulkan.json"
     else
-        unset QSG_RHI_BACKEND MACOS_DESKTOP_GPU_CLIENTS MACOS_DESKTOP_VULKAN_TELEMETRY_JSON
+        unset QSG_RHI_BACKEND PLAOS_DESKTOP_GPU_CLIENTS PLAOS_DESKTOP_VULKAN_TELEMETRY_JSON
         export QT_QUICK_BACKEND=software WEBKIT_DISABLE_DMABUF_RENDERER=1
     fi
-    exec /usr/bin/macos-desktop-compositor --shell /usr/libexec/planux-plaos-shell \
+    exec /usr/bin/plaos-desktop-compositor --shell /usr/libexec/planux-plaos-shell \
         --state-json "$run/state.json" --ime-rime \
-        --ime-helper /usr/bin/macos-desktop-ime-engine --ime-state-json "$run/ime-state.json"
+        --ime-helper /usr/bin/plaos-desktop-ime-engine --ime-state-json "$run/ime-state.json"
 }
 
 ready() {
@@ -133,9 +133,5 @@ for mode in $modes; do
     trap - HUP INT TERM
     echo "Planux: Plaos $mode failed before first presentation." >&2
 done
-if [ ! -x "$recovery" ]; then
-    publish failed stopped native-startup-failed
-    exit 1
-fi
-export PLANUX_DESKTOP=sway PLANUX_PLAOS_FALLBACK="$mode"
-exec "$recovery"
+publish failed stopped native-startup-failed
+exit 1

@@ -1,8 +1,8 @@
 Use the existing top-bar popup component for the Planux terminal menu.
 Read the Qt visibility state when the standalone compositor API is absent.
 
---- a/linux-desktop/qml/MacosDesktop/TopBar.qml
-+++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+--- a/linux-desktop/qml/PlaosDesktop/TopBar.qml
++++ b/linux-desktop/qml/PlaosDesktop/TopBar.qml
 @@ -356,12 +356,21 @@
      property int terminalSessionCount:0
      readonly property bool terminalMenus:showBuiltinMenus&&activeApplicationName==="终端"

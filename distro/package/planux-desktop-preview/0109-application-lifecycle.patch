@@ -3,13 +3,13 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
 --- a/linux-desktop/CMakeLists.txt
 +++ b/linux-desktop/CMakeLists.txt
 @@ -441,6 +441,7 @@
-         qml/MacosDesktop/MaterialTokens.qml
-         qml/MacosDesktop/MotionTokens.qml
-         qml/MacosDesktop/MotionPopup.qml
-+        qml/MacosDesktop/ApplicationHealth.qml
-         qml/MacosDesktop/ThemeTokens.qml
-         qml/MacosDesktop/SettingsLayout.qml
-         qml/MacosDesktop/DockPreviewState.qml
+         qml/PlaosDesktop/MaterialTokens.qml
+         qml/PlaosDesktop/MotionTokens.qml
+         qml/PlaosDesktop/MotionPopup.qml
++        qml/PlaosDesktop/ApplicationHealth.qml
+         qml/PlaosDesktop/ThemeTokens.qml
+         qml/PlaosDesktop/SettingsLayout.qml
+         qml/PlaosDesktop/DockPreviewState.qml
 --- a/linux-desktop/compositor/compositor_registry.cpp
 +++ b/linux-desktop/compositor/compositor_registry.cpp
 @@ -16,6 +16,7 @@
@@ -129,8 +129,8 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
      QList<CompositorWindow *> m_liveWindows;
      QVariantList m_windows;
      QTimer m_translationTimer;
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -652,7 +652,7 @@
          }
      }
@@ -164,12 +164,12 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
          Text {
              id: launchFeedback
 --- /dev/null
-+++ b/linux-desktop/qml/MacosDesktop/ApplicationHealth.qml
++++ b/linux-desktop/qml/PlaosDesktop/ApplicationHealth.qml
 @@ -0,0 +1,157 @@
 +import QtQuick
 +import QtQuick.Controls
 +import QtQuick.Layouts
-+import MacosDesktop 1.0
++import PlaosDesktop 1.0
 +
 +MotionPopup {
 +    id: dialog
@@ -323,8 +323,8 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
 +        }
 +    }
 +}
---- a/linux-desktop/qml/MacosDesktop/Dock.qml
-+++ b/linux-desktop/qml/MacosDesktop/Dock.qml
+--- a/linux-desktop/qml/PlaosDesktop/Dock.qml
++++ b/linux-desktop/qml/PlaosDesktop/Dock.qml
 @@ -743,6 +743,8 @@
              if (path) options.push({id: "reveal-dock-path", path: path, label: "在访达中显示"})
              entries.push({label: "选项", children: options}, {separator: true})

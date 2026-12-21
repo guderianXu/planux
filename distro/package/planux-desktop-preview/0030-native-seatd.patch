@@ -9,8 +9,8 @@ Use the Planux seatd transport with Plaos native device leases.
 -pkg_check_modules(SYSTEMD REQUIRED IMPORTED_TARGET libsystemd)
 +pkg_check_modules(SEAT REQUIRED IMPORTED_TARGET libseat)
  
- qt_add_plugin(qmacoslinux-drm CLASS_NAME MacosLinuxDrmPlugin)
- target_sources(qmacoslinux-drm PRIVATE
+ qt_add_plugin(qplaos-drm CLASS_NAME PlaosLinuxDrmPlugin)
+ target_sources(qplaos-drm PRIVATE
 @@ -25,7 +25,7 @@
      platform_window.cpp platform_window.h
      platform_backing_store.cpp platform_backing_store.h
@@ -21,16 +21,16 @@ Use the Planux seatd transport with Plaos native device leases.
      drm_scanout_blackout.cpp drm_scanout_blackout.h
      queued_frame_state.h timing_telemetry.h
 @@ -40,8 +40,9 @@
- target_link_libraries(qmacoslinux-drm PRIVATE
+ target_link_libraries(qplaos-drm PRIVATE
      Qt6::Core Qt6::Gui Qt6::DBus Qt6::GuiPrivate Vulkan::Vulkan
      PkgConfig::GBM PkgConfig::DRM PkgConfig::LIBINPUT PkgConfig::UDEV
 -    PkgConfig::XKBCOMMON PkgConfig::SYSTEMD
 -)
 +    PkgConfig::XKBCOMMON PkgConfig::SEAT
 +)
-+target_compile_definitions(qmacoslinux-drm PRIVATE PLANUX_SEATD)
- target_include_directories(qmacoslinux-drm PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
- set_target_properties(qmacoslinux-drm PROPERTIES
++target_compile_definitions(qplaos-drm PRIVATE PLANUX_SEATD)
+ target_include_directories(qplaos-drm PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+ set_target_properties(qplaos-drm PROPERTIES
      LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/plugins/platforms"
 --- a/linux-desktop/native-session/logind_bridge.h
 +++ b/linux-desktop/native-session/logind_bridge.h
@@ -109,7 +109,7 @@ Use the Planux seatd transport with Plaos native device leases.
 +#ifndef PLANUX_SEATD
  bool LogindBridge::verifyIdentity(const QString &role, QString *error)
  {
-     if (role != QStringLiteral("macos-linux-wayland"))
+     if (role != QStringLiteral("plaos-linux-wayland"))
 @@ -339,6 +346,8 @@
      return QDBusConnection::systemBus().call(message, QDBus::Block);
  }

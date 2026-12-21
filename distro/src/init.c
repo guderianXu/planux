@@ -102,17 +102,13 @@ static void load_network_drivers(void)
 static const char *desktop_session(char *cmdline, int desktop_installed)
 {
     const char *session = NULL;
-    int legacy_sway = 0;
     char *save;
     for (char *arg = strtok_r(cmdline, " \t", &save); arg;
          arg = strtok_r(NULL, " \t", &save)) {
-        if (!strcmp(arg, "planux.sway=1")) legacy_sway = 1;
-        if (!strcmp(arg, "planux.desktop=sway")) session = "sway";
         if (!strcmp(arg, "planux.desktop=plaos")) session = "plaos";
         if (!strcmp(arg, "planux.desktop=weston")) session = "weston";
     }
     if (session) return session;
-    if (legacy_sway) return "sway";
     // The command-line profile shares this init and has no desktop launcher.
     return desktop_installed ? "plaos" : NULL;
 }
@@ -213,6 +209,12 @@ int main(void)
     pid_t proxy_pid = start_default_proxy();
     if (sethostname("planux", 6) < 0) perror("init: hostname");
     if (!desktop_boot) puts("Planux 0.2");
+    /* Graphical sessions restore Wi-Fi after udev has assigned interface names. */
+    if (!session && access("/etc/planux-wifi", F_OK) == 0 && fork() == 0) {
+        setenv("PATH", "/bin:/sbin:/usr/bin:/usr/sbin", 1);
+        execl("/sbin/wifi", "wifi", "auto", (char *)NULL);
+        _exit(127);
+    }
 
     pid_t power_pid = fork();
     if (power_pid == 0) {

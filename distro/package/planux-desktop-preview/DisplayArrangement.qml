@@ -1,5 +1,5 @@
 import QtQuick
-import MacosDesktop 1.0
+import PlaosDesktop 1.0
 
 Rectangle {
     id: panel

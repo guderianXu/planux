@@ -15,9 +15,9 @@ diff -ruN orig/linux-desktop/CMakeLists.txt updated/linux-desktop/CMakeLists.txt
  find_package(Qt6 6.4 REQUIRED COMPONENTS CorePrivate)
  if(BUILD_TESTING)
      include(cmake/DesktopTesting.cmake)
-diff -ruN orig/linux-desktop/qml/MacosDesktop/BentoGrid.qml updated/linux-desktop/qml/MacosDesktop/BentoGrid.qml
---- orig/linux-desktop/qml/MacosDesktop/BentoGrid.qml	2026-12-13 16:35:00.000000000 +0800
-+++ updated/linux-desktop/qml/MacosDesktop/BentoGrid.qml	2026-12-13 16:35:59.856304664 +0800
+diff -ruN orig/linux-desktop/qml/PlaosDesktop/BentoGrid.qml updated/linux-desktop/qml/PlaosDesktop/BentoGrid.qml
+--- orig/linux-desktop/qml/PlaosDesktop/BentoGrid.qml	2026-12-13 16:35:00.000000000 +0800
++++ updated/linux-desktop/qml/PlaosDesktop/BentoGrid.qml	2026-12-13 16:35:59.856304664 +0800
 @@ -107,6 +107,15 @@
                      color: ThemeTokens.mutedText; font.pixelSize: 12
                  }
@@ -34,9 +34,9 @@ diff -ruN orig/linux-desktop/qml/MacosDesktop/BentoGrid.qml updated/linux-deskto
              Component.onCompleted: if (visible && typeof planuxApps !== "undefined") planuxApps.refreshVolumes()
              onVisibleChanged: if (visible && typeof planuxApps !== "undefined") planuxApps.refreshVolumes()
          }
-diff -ruN orig/linux-desktop/qml/MacosDesktop/FinderContent.qml updated/linux-desktop/qml/MacosDesktop/FinderContent.qml
---- orig/linux-desktop/qml/MacosDesktop/FinderContent.qml	2026-12-13 16:34:59.000000000 +0800
-+++ updated/linux-desktop/qml/MacosDesktop/FinderContent.qml	2026-12-13 16:35:59.858304661 +0800
+diff -ruN orig/linux-desktop/qml/PlaosDesktop/FinderContent.qml updated/linux-desktop/qml/PlaosDesktop/FinderContent.qml
+--- orig/linux-desktop/qml/PlaosDesktop/FinderContent.qml	2026-12-13 16:34:59.000000000 +0800
++++ updated/linux-desktop/qml/PlaosDesktop/FinderContent.qml	2026-12-13 16:35:59.858304661 +0800
 @@ -302,6 +302,7 @@
                  {id: "open-with-other", label: "用其他应用打开…", enabled: content.fileApplicationCatalog !== null && content.selectionCount === 1 && !info.directory && info.readable},
                  {id: "default-app-menu", label: "设为此类文件默认应用…", enabled: queryHandlers, children: defaults},
@@ -53,9 +53,9 @@ diff -ruN orig/linux-desktop/qml/MacosDesktop/FinderContent.qml updated/linux-de
          else if (action === "move-to-trash") content.modelObject.trashSelection()
          else if (action === "quick-look") quickLook.openFor(target)
      }
-diff -ruN orig/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml updated/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml
---- orig/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml	2026-12-13 16:35:00.000000000 +0800
-+++ updated/linux-desktop/qml/MacosDesktop/GeneralSettingsPane.qml	2026-12-13 16:35:59.856304664 +0800
+diff -ruN orig/linux-desktop/qml/PlaosDesktop/GeneralSettingsPane.qml updated/linux-desktop/qml/PlaosDesktop/GeneralSettingsPane.qml
+--- orig/linux-desktop/qml/PlaosDesktop/GeneralSettingsPane.qml	2026-12-13 16:35:00.000000000 +0800
++++ updated/linux-desktop/qml/PlaosDesktop/GeneralSettingsPane.qml	2026-12-13 16:35:59.856304664 +0800
 @@ -122,12 +122,7 @@
              {title: "", rows: [
                  {label: "总容量", value: identityValue("storageTotal"), kind: "value"},

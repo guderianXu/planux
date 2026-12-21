@@ -27,12 +27,6 @@ static int prepare_runtime(uid_t uid, gid_t gid)
     return result;
 }
 
-static const char *desktop_runner(const char *desktop)
-{
-    return desktop && strcmp(desktop, "sway") == 0
-        ? "/usr/libexec/planux-run-sway" : "/usr/libexec/planux-run-plaos";
-}
-
 int main(int argc, char **argv)
 {
     const struct passwd *account = desktop_account();
@@ -54,7 +48,7 @@ int main(int argc, char **argv)
         return puts(account->pw_name) < 0;
     if (argc != 1)
         return 1;
-    if (setenv("HOME", account->pw_dir, 1) < 0 ||
+    if (setenv("HOME", account->pw_dir, 1) < 0 || setenv("SHELL", account->pw_shell, 1) < 0 ||
         setenv("USER", account->pw_name, 1) < 0 || setenv("LOGNAME", account->pw_name, 1) < 0) {
         perror("Planux: set desktop environment");
         return 1;
@@ -68,7 +62,7 @@ int main(int argc, char **argv)
         perror("Planux: enter desktop home");
         return 1;
     }
-    const char *runner = desktop_runner(getenv("PLANUX_DESKTOP"));
+    const char *runner = "/usr/libexec/planux-run-plaos";
     execl("/usr/bin/dbus-run-session", "dbus-run-session", "--", runner, (char *)NULL);
     perror("Planux: start desktop");
     return 1;

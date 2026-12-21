@@ -464,7 +464,7 @@ Subject: [PATCH] Share frame policy and snap interactive moves to monitor work a
 +++ b/linux-desktop/compositor/qml/SystemResizeHandles.qml
 @@ -1,14 +1,14 @@
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  
  Item {
      id: handles

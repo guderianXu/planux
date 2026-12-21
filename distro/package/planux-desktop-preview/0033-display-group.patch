@@ -19,7 +19,7 @@
 +#include <QJsonArray>
  #include "../rendering/vulkan_output_contract.h"
  #include <QMetaType>
- Q_DECLARE_METATYPE(MacosVulkanPresentationTiming)
+ Q_DECLARE_METATYPE(PlaosVulkanPresentationTiming)
 @@ -30,10 +32,30 @@
      bool updateHardwareCursor(const QImage &image, const QPoint &position, const QPoint &hotspot,
                                bool shapeChanged, QString *error = nullptr);
@@ -372,9 +372,9 @@
 +        // A follower can finish last on a different clock and sequence.
 +        sequence = sec = usec = 0;
 +    }
-     const MacosVulkanPresentationTiming timing{sequence, sec, usec,
--        output->m_timestampMonotonic ? MACOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC : 0u,
-+        output->m_timestampMonotonic && (sec || usec) ? MACOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC : 0u,
+     const PlaosVulkanPresentationTiming timing{sequence, sec, usec,
+-        output->m_timestampMonotonic ? PLAOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC : 0u,
++        output->m_timestampMonotonic && (sec || usec) ? PLAOS_VULKAN_PRESENTATION_TIMESTAMP_MONOTONIC : 0u,
          dispatchNs};
      if (output->m_timestampMonotonic && haveDispatch) {
          const uint64_t eventNs = uint64_t(sec) * 1000000000ull + uint64_t(usec) * 1000ull;
@@ -485,7 +485,7 @@
 @@ -107,6 +107,10 @@
      if (!context) return;
      if (!inputReady) { failSession(error); return; }
-     m_input->setCursor(static_cast<MacosLinuxCursor *>(m_screen->cursor()));
+     m_input->setCursor(static_cast<PlaosLinuxCursor *>(m_screen->cursor()));
 +    m_input->setViewports(m_output->viewports());
 +    QVariantList displays;
 +    for (const auto &rect : m_output->viewports()) displays.append(rect);
@@ -494,7 +494,7 @@
          m_lock.reset(new PlanuxNativeLock({
              [this](bool locked) {
 @@ -209,8 +213,7 @@
-     if (qApp) qApp->setProperty("macosNativeSessionActive", false);
+     if (qApp) qApp->setProperty("plaosNativeSessionActive", false);
      if (!context || !m_logind->isCurrentPause(request)) return;
      const bool sealed = m_output && m_output->scanoutSealed();
 -    const bool isOutput = m_output && m_output->deviceMajor() == request.major
@@ -512,16 +512,16 @@
      root.insert(QStringLiteral("presentedFrames"), qint64(m_presentedFrames));
      root.insert(QStringLiteral("refreshRateHz"), m_screen ? m_screen->refreshRate() : 0.0);
 @@ -575,7 +579,9 @@
- uint MacosLinuxIntegration::vulkanScanoutMinor() const { return m_output ? m_output->deviceMinor() : 0; }
- bool MacosLinuxIntegration::vulkanEnabled() const { return qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE") == QStringLiteral("vulkan"); }
- bool MacosLinuxIntegration::vulkanOffscreenEnabled() const { return qEnvironmentVariable("MACOS_DESKTOP_RENDER_MODE") == QStringLiteral("vulkan-offscreen"); }
--QString MacosLinuxIntegration::vulkanRenderNodePath() const { if (!m_output || m_output->deviceFd() < 0) return {}; char *path = drmGetRenderDeviceNameFromFd(m_output->deviceFd()); const QString result = path ? QString::fromLocal8Bit(path) : QString(); if (path) std::free(path); return result; }
-+QString MacosLinuxIntegration::vulkanRenderNodePath() const { if (!m_output || m_output->deviceFd() < 0) return {};
+ uint PlaosLinuxIntegration::vulkanScanoutMinor() const { return m_output ? m_output->deviceMinor() : 0; }
+ bool PlaosLinuxIntegration::vulkanEnabled() const { return qEnvironmentVariable("PLAOS_DESKTOP_RENDER_MODE") == QStringLiteral("vulkan"); }
+ bool PlaosLinuxIntegration::vulkanOffscreenEnabled() const { return qEnvironmentVariable("PLAOS_DESKTOP_RENDER_MODE") == QStringLiteral("vulkan-offscreen"); }
+-QString PlaosLinuxIntegration::vulkanRenderNodePath() const { if (!m_output || m_output->deviceFd() < 0) return {}; char *path = drmGetRenderDeviceNameFromFd(m_output->deviceFd()); const QString result = path ? QString::fromLocal8Bit(path) : QString(); if (path) std::free(path); return result; }
++QString PlaosLinuxIntegration::vulkanRenderNodePath() const { if (!m_output || m_output->deviceFd() < 0) return {};
 +    if (!m_output->renderNode().isEmpty()) return m_output->renderNode();
 +    char *path = drmGetRenderDeviceNameFromFd(m_output->deviceFd()); const QString result = path ? QString::fromLocal8Bit(path) : QString(); if (path) std::free(path); return result; }
- int MacosLinuxIntegration::vulkanRenderFd() const { if (m_vulkanRenderFd < 0) { const QString path = vulkanRenderNodePath(); if (path.isEmpty()) return -1; m_vulkanRenderFd = ::open(path.toLocal8Bit().constData(), O_RDWR | O_CLOEXEC); } return m_vulkanRenderFd; }
- void MacosLinuxIntegration::closeVulkanRenderFd() const { if (m_vulkanRenderFd >= 0) { ::close(m_vulkanRenderFd); m_vulkanRenderFd = -1; } }
- int MacosLinuxIntegration::vulkanScanoutFd() const { return m_output ? m_output->deviceFd() : -1; }
+ int PlaosLinuxIntegration::vulkanRenderFd() const { if (m_vulkanRenderFd < 0) { const QString path = vulkanRenderNodePath(); if (path.isEmpty()) return -1; m_vulkanRenderFd = ::open(path.toLocal8Bit().constData(), O_RDWR | O_CLOEXEC); } return m_vulkanRenderFd; }
+ void PlaosLinuxIntegration::closeVulkanRenderFd() const { if (m_vulkanRenderFd >= 0) { ::close(m_vulkanRenderFd); m_vulkanRenderFd = -1; } }
+ int PlaosLinuxIntegration::vulkanScanoutFd() const { return m_output ? m_output->deviceFd() : -1; }
 --- a/linux-desktop/native-session/input_backend.h
 +++ b/linux-desktop/native-session/input_backend.h
 @@ -10,6 +10,7 @@
@@ -539,7 +539,7 @@
 +    void setViewports(const QVector<QRect> &views) { m_views = views; }
      void setNativeLock(PlanuxNativeLock *lock) { m_lock = lock; }
      void resetLockInput() { resetInputState(false); }
-     void setCursor(MacosLinuxCursor *cursor);
+     void setCursor(PlaosLinuxCursor *cursor);
 @@ -84,6 +86,7 @@
      void dispatch();
  
@@ -758,21 +758,21 @@
 @@ -806,6 +806,12 @@
          shell->setProgram(shellPath);
          QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-         environment.insert(QStringLiteral("MACOS_DESKTOP_COMPOSITOR_SOCKET"), control->socketPath());
+         environment.insert(QStringLiteral("PLAOS_DESKTOP_COMPOSITOR_SOCKET"), control->socketPath());
 +        const auto displays = qApp->property("planuxDisplays").toList();
 +        if (displays.size() > 1) {
 +            const auto primary = displays.first().toRect();
 +            environment.insert(QStringLiteral("PLANUX_PRIMARY_WIDTH"), QString::number(primary.width()));
 +            environment.insert(QStringLiteral("PLANUX_PRIMARY_HEIGHT"), QString::number(primary.height()));
 +        }
-         environment.insert(QStringLiteral("MACOS_DESKTOP_COMPOSITOR_EPOCH"), m_epoch);
-         environment.insert(QStringLiteral("MACOS_DESKTOP_COMPOSITOR_TOKEN"), m_token);
+         environment.insert(QStringLiteral("PLAOS_DESKTOP_COMPOSITOR_EPOCH"), m_epoch);
+         environment.insert(QStringLiteral("PLAOS_DESKTOP_COMPOSITOR_TOKEN"), m_token);
          if (standaloneSession)
 --- a/linux-desktop/src/main.cpp
 +++ b/linux-desktop/src/main.cpp
 @@ -469,6 +469,9 @@
-     const int previewHeightValue = qEnvironmentVariableIntValue("MACOS_PREVIEW_HEIGHT") > 0
-         ? qEnvironmentVariableIntValue("MACOS_PREVIEW_HEIGHT") : 720;
+     const int previewHeightValue = qEnvironmentVariableIntValue("PLAOS_PREVIEW_HEIGHT") > 0
+         ? qEnvironmentVariableIntValue("PLAOS_PREVIEW_HEIGHT") : 720;
      engine.rootContext()->setContextProperty(QStringLiteral("previewWidth"), previewWidthValue);
 +    engine.rootContext()->setContextProperty(QStringLiteral("planuxPrimarySize"),
 +        QSize(qEnvironmentVariableIntValue("PLANUX_PRIMARY_WIDTH"),
@@ -780,8 +780,8 @@
      engine.rootContext()->setContextProperty(QStringLiteral("previewHeight"), previewHeightValue);
      engine.rootContext()->setContextProperty(QStringLiteral("runtimeModeName"),
                                                 isQtCompositorSession(mode) ? QStringLiteral("qt-compositor-session")
---- a/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
-+++ b/linux-desktop/qml/MacosDesktop/DesktopSurface.qml
+--- a/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
++++ b/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
 @@ -236,6 +236,17 @@
      // is not inferred from the reference evidence.
      property var panelHost: null
@@ -818,8 +818,8 @@
          // The side Dock overlaps the desktop item column. Its actual tiles
          // must receive input above those items in this Linux scene.
          z: 20
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -1321,12 +1321,12 @@
          notificationController: root.standaloneSession ? linuxServices : null
          bluetoothController: root.bluetoothController

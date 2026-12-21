@@ -53,7 +53,6 @@ check_launch() {
     fi
 }
 check_launch plaos yes 0 0
-check_launch sway yes 7 7
 check_launch weston no 0 0
 python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("control")'
 check_launch plaos no 7 0

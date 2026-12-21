@@ -34,13 +34,14 @@
 enum operation {
     OP_CAPABILITIES = 1, OP_WIFI_RADIO, OP_WIFI_ON, OP_WIFI_OFF, OP_WIFI_DEVICES,
     OP_WIFI_SCAN, OP_WIFI_STATUS, OP_WIFI_CONNECT, OP_WIFI_DISCONNECT,
-    OP_PROFILE_LIST, OP_PROFILE_GET, OP_PROFILE_SET, OP_SUSPEND, OP_REBOOT, OP_POWEROFF
+    OP_PROFILE_LIST, OP_PROFILE_GET, OP_PROFILE_SET, OP_SUSPEND, OP_REBOOT, OP_POWEROFF,
+    OP_BRIGHTNESS_CHECK, OP_BRIGHTNESS_SET
 };
 
 struct request {
     uint8_t operation;
     char device[IFNAMSIZ];
-    char ssid[33];
+    union { char ssid[33]; char backlight[33]; };
     char mode[16];
     char secret[64];
 };
@@ -127,6 +128,34 @@ static int valid_device(const char *device)
     return 1;
 }
 
+static int valid_percent(const char *s)
+{
+    return (strlen(s) == 2 && s[0] >= '1' && s[0] <= '9' && isdigit((unsigned char)s[1])) ||
+           strcmp(s, "100") == 0;
+}
+
+/* The caller supplies a class name and percentage, never a sysfs path or raw value. */
+static int brightness(const struct request *request)
+{
+    char path[128], value[32];
+    snprintf(path, sizeof(path), "/sys/class/backlight/%s/max_brightness", request->backlight);
+    if (read_value(path, value, sizeof(value)) < 0) return -1;
+    char *end;
+    long maximum = strtol(value, &end, 10);
+    if (*end || maximum <= 0 || maximum > INT32_MAX) return -1;
+    snprintf(path, sizeof(path), "/sys/class/backlight/%s/brightness", request->backlight);
+    int fd = open(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int result = 0;
+    if (request->operation == OP_BRIGHTNESS_SET) {
+        int raw = (int)(((int64_t)maximum * atoi(request->mode) + 50) / 100);
+        int n = snprintf(value, sizeof(value), "%d\n", raw > 0 ? raw : 1);
+        if (write(fd, value, n) != n) result = -1;
+    }
+    close(fd);
+    return result;
+}
+
 static int valid_request(const struct request *request)
 {
     if (!memchr(request->device, '\0', sizeof(request->device)) ||
@@ -134,6 +163,9 @@ static int valid_request(const struct request *request)
         !memchr(request->ssid, '\0', sizeof(request->ssid)) ||
         !memchr(request->secret, '\0', sizeof(request->secret)))
         return 0;
+    if (request->operation == OP_BRIGHTNESS_CHECK || request->operation == OP_BRIGHTNESS_SET)
+        return isalnum((unsigned char)request->backlight[0]) && valid_device(request->backlight) &&
+               (request->operation == OP_BRIGHTNESS_CHECK ? !request->mode[0] : valid_percent(request->mode));
     if (request->operation < OP_CAPABILITIES || request->operation > OP_POWEROFF)
         return 0;
     if (request->operation >= OP_WIFI_SCAN && request->operation <= OP_WIFI_DISCONNECT &&
@@ -145,8 +177,9 @@ static int valid_request(const struct request *request)
     const size_t secret_length = strlen(request->secret);
     if (strcmp(request->mode, "open") == 0) return secret_length == 0;
     if (strchr(request->secret, '\n') || strchr(request->secret, '\r')) return 0;
-    if (strcmp(request->mode, "wpa2") == 0) return secret_length >= 8;
-    if (strcmp(request->mode, "wpa3") == 0) return secret_length >= 1;
+    /* An empty secret requests an existing profile of the same security type. */
+    if (strcmp(request->mode, "wpa2") == 0) return !secret_length || secret_length >= 8;
+    if (strcmp(request->mode, "wpa3") == 0) return 1;
     return 0;
 }
 
@@ -192,6 +225,9 @@ out:
 static int dispatch(const struct request *request, char *output)
 {
     switch (request->operation) {
+    case OP_BRIGHTNESS_CHECK:
+    case OP_BRIGHTNESS_SET:
+        return brightness(request);
     case OP_CAPABILITIES:
         snprintf(output, OUTPUT_LIMIT, "reboot poweroff%s\n",
                  access("/sbin/planux-powerd", X_OK) == 0 ? " suspend" : "");
@@ -207,7 +243,7 @@ static int dispatch(const struct request *request, char *output)
     case OP_WIFI_SCAN:
     case OP_WIFI_STATUS:
     case OP_WIFI_DISCONNECT: {
-        char *action = request->operation == OP_WIFI_SCAN ? "scan" :
+        char *action = request->operation == OP_WIFI_SCAN ? "scan-saved" :
                        request->operation == OP_WIFI_STATUS ? "status" : "disconnect";
         return run_tool((char *const[]){WIFI_COMMAND, "-i", (char *)request->device, action, NULL},
                         NULL, output);
@@ -324,6 +360,7 @@ static int parse_command(int argc, char **argv, struct request *request)
 {
     static const struct { const char *name; uint8_t operation; int arguments; } commands[] = {
         {"capabilities", OP_CAPABILITIES, 0}, {"wifi-radio", OP_WIFI_RADIO, 0},
+        {"brightness-check", OP_BRIGHTNESS_CHECK, 1}, {"brightness-set", OP_BRIGHTNESS_SET, 2},
         {"wifi-on", OP_WIFI_ON, 0}, {"wifi-off", OP_WIFI_OFF, 0}, {"wifi-devices", OP_WIFI_DEVICES, 0},
         {"wifi-scan", OP_WIFI_SCAN, 1}, {"wifi-status", OP_WIFI_STATUS, 1},
         {"wifi-connect", OP_WIFI_CONNECT, 3}, {"wifi-disconnect", OP_WIFI_DISCONNECT, 1},
@@ -334,7 +371,14 @@ static int parse_command(int argc, char **argv, struct request *request)
         if (strcmp(argv[1], commands[i].name) != 0) continue;
         if (argc != commands[i].arguments + 2) return 0;
         request->operation = commands[i].operation;
-        if (request->operation == OP_PROFILE_SET) {
+        if (request->operation == OP_BRIGHTNESS_CHECK || request->operation == OP_BRIGHTNESS_SET) {
+            if (strlen(argv[2]) >= sizeof(request->backlight)) return 0;
+            strcpy(request->backlight, argv[2]);
+            if (request->operation == OP_BRIGHTNESS_SET) {
+                if (strlen(argv[3]) >= sizeof(request->mode)) return 0;
+                strcpy(request->mode, argv[3]);
+            }
+        } else if (request->operation == OP_PROFILE_SET) {
             if (strlen(argv[2]) >= sizeof(request->mode)) return 0;
             strcpy(request->mode, argv[2]);
         } else if (commands[i].arguments > 0) {

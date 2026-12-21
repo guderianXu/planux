@@ -66,7 +66,7 @@ public slots:
     }
 };
 
-Q_IMPORT_QML_PLUGIN(MacosDesktop_WindowControlsPlugin)
+Q_IMPORT_QML_PLUGIN(PlaosDesktop_WindowControlsPlugin)
 
 int main(int argc, char **argv)
 {

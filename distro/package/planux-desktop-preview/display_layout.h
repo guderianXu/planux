@@ -234,7 +234,7 @@ inline bool layout(QVector<Head> &heads, const QString &preferred, bool vulkan, 
     QVector<int> order;
     for (int i = 0; i < heads.size(); ++i) {
         order.append(i);
-        if (!MacosLinuxDrm::selectNativeProgressiveMode(heads[i].modes, &heads[i].mode))
+        if (!PlaosLinuxDrm::selectNativeProgressiveMode(heads[i].modes, &heads[i].mode))
             return reject("no progressive mode on a connected output");
     }
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
@@ -257,7 +257,7 @@ inline bool layout(QVector<Head> &heads, const QString &preferred, bool vulkan, 
                 for (auto mode : std::as_const(head.modes))
                     if (mode.hdisplay == candidate.hdisplay && mode.vdisplay == candidate.vdisplay)
                         matching.append(mode);
-                if (!MacosLinuxDrm::selectNativeProgressiveMode(matching, &head.mode)) {
+                if (!PlaosLinuxDrm::selectNativeProgressiveMode(matching, &head.mode)) {
                     common = false;
                     break;
                 }

@@ -15,6 +15,9 @@ expect_output() {
 
 expect_output 'plaagent-core' codex --version
 expect_output 'plaagent-core' plaagent-cli --version
+test -x /bin/bash
+# Readline's default complete binding must include Ctrl-I (Tab).
+INPUTRC=/dev/null /bin/bash --norc --noprofile -ic 'bind -q complete' 2>/dev/null | grep -Fq '\C-i'
 test -x /usr/libexec/plaagent-core
 test -x /usr/bin/plaagent
 test -x /usr/libexec/plaagent
@@ -22,14 +25,19 @@ test -x /usr/libexec/planux-qt-run
 test -x /usr/libexec/planux-app-run
 test -x /usr/libexec/planux-app-watch
 test -x /usr/bin/planux-runtime
+test -x /usr/sbin/sshd
+test -x /usr/libexec/sshd-auth
+test -x /usr/libexec/sshd-session
+test -x /usr/libexec/planux-sshd
+test -r /etc/ssh/sshd_config.desktop
 test -r /usr/share/planux/runtime/applications/clash-verge.conf
 test -r /usr/lib/qt6/plugins/platformthemes/libqxdgdesktopportal.so
 test -r /usr/share/dbus-1/services/org.freedesktop.portal.Desktop.service
-test -r /usr/share/xdg-desktop-portal/portals/macoslinux-filechooser.portal
+test -r /usr/share/xdg-desktop-portal/portals/plaos-filechooser.portal
 test -r /usr/lib/plafox/distribution/policies.json
 test -r /usr/lib/libbd_fs.so.3
 test -x /usr/libexec/udisks2/udisksd
-if [ "${XDG_CURRENT_DESKTOP:-}" = MacOSLinux ]; then
+if [ "${XDG_CURRENT_DESKTOP:-}" = Plaos ]; then
     test -S /run/dbus/system_bus_socket
     udisksctl status >/dev/null
     expect_output 'true' gdbus call --system --dest org.freedesktop.DBus \
@@ -38,10 +46,10 @@ fi
 python3 - <<'PY'
 import configparser
 config = configparser.ConfigParser()
-config.read("/usr/share/xdg-desktop-portal/macoslinux-portals.conf")
-assert config["preferred"]["org.freedesktop.impl.portal.FileChooser"] == "macoslinux-filechooser"
+config.read("/usr/share/xdg-desktop-portal/plaos-portals.conf")
+assert config["preferred"]["org.freedesktop.impl.portal.FileChooser"] == "plaos-filechooser"
 PY
-if [ "${XDG_CURRENT_DESKTOP:-}" = MacOSLinux ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+if [ "${XDG_CURRENT_DESKTOP:-}" = Plaos ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
     # Directory selection requires at least version 3 of the public FileChooser.
     version=$(gdbus call --session --dest org.freedesktop.portal.Desktop \
         --object-path /org/freedesktop/portal/desktop --method org.freedesktop.DBus.Properties.Get \
@@ -95,6 +103,7 @@ expect_output ': plafox.desktop' gio mime x-scheme-handler/https
 expect_output 'Mihomo' verge-mihomo -v
 test -x /usr/bin/clash-verge
 test -x /usr/bin/plaverge
+test -x /usr/libexec/plaverge-tun
 grep -qx 'Name=plaverge' /usr/share/applications/clash-verge.desktop
 grep -qx 'Exec=/usr/bin/plaverge' /usr/share/applications/clash-verge.desktop
 test -r /usr/lib/plaverge/resources/geosite.dat

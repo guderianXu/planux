@@ -3,8 +3,8 @@ import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs as Files
-import MacosDesktop 1.0
-import MacosDesktop.WindowControls
+import PlaosDesktop 1.0
+import PlaosDesktop.WindowControls
 
 AppWindow {
     id: viewer

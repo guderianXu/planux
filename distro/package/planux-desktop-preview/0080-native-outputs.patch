@@ -11,7 +11,7 @@
 +    COMMAND "${WAYLAND_SCANNER_EXECUTABLE}" private-code "${SCALE_XML}" "${SCALE_BASE}.c"
 +    DEPENDS "${SCALE_XML}" VERBATIM)
 +
- qt_add_executable(macos-desktop-compositor
+ qt_add_executable(plaos-desktop-compositor
 +    native_outputs.cpp native_outputs.h "${SCALE_BASE}.c" "${SCALE_BASE}-server-protocol.h"
      main.cpp
      window_transition_log.cpp window_transition_log.h
@@ -19,9 +19,9 @@
 @@ -165,6 +173,7 @@
  )
  
- add_dependencies(macos-desktop-compositor qmacoslinux-headless)
-+target_include_directories(macos-desktop-compositor PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
- target_sources(macos-desktop-compositor PRIVATE
+ add_dependencies(plaos-desktop-compositor qplaos-headless)
++target_include_directories(plaos-desktop-compositor PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+ target_sources(plaos-desktop-compositor PRIVATE
      ../src/linux_adapters/wallpaper_video_item.cpp ../src/linux_adapters/wallpaper_video_item.h)
  if(WALLPAPER_MOVIE_FOUND)
 --- a/linux-desktop/compositor/client_pointer.h
@@ -111,7 +111,7 @@
 +            compositor.setProperty("planuxShellPid", QVariant());
 +        });
          QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-         environment.insert(QStringLiteral("MACOS_DESKTOP_COMPOSITOR_SOCKET"), control->socketPath());
+         environment.insert(QStringLiteral("PLAOS_DESKTOP_COMPOSITOR_SOCKET"), control->socketPath());
          if (scene->wslWallpaper())
 @@ -968,6 +995,8 @@
      const int result = QCoreApplication::exec();
@@ -237,20 +237,20 @@
 +++ b/linux-desktop/CMakeLists.txt
 @@ -136,6 +136,7 @@
  
- qt_add_executable(macos-desktop-shell
+ qt_add_executable(plaos-desktop-shell
      src/main.cpp
 +    src/display_settings.cpp src/display_settings.h
      src/shell_heap_maintenance.cpp src/shell_heap_maintenance.h
      src/shell_render_runtime.cpp src/shell_render_runtime.h
      src/input/touchpad_gesture_settings.cpp src/input/touchpad_gesture_settings.h
 @@ -408,6 +409,7 @@
-         qml/MacosDesktop/SoundSettingsPane.qml
-     qml/MacosDesktop/AudioOutputSelector.qml
-     qml/MacosDesktop/AudioMuteControl.qml
-+        qml/MacosDesktop/DisplayArrangement.qml
-         qml/MacosDesktop/DisplaySettingsPane.qml
-         qml/MacosDesktop/PowerSettingsPane.qml
-         qml/MacosDesktop/SettingsControl.qml
+         qml/PlaosDesktop/SoundSettingsPane.qml
+     qml/PlaosDesktop/AudioOutputSelector.qml
+     qml/PlaosDesktop/AudioMuteControl.qml
++        qml/PlaosDesktop/DisplayArrangement.qml
+         qml/PlaosDesktop/DisplaySettingsPane.qml
+         qml/PlaosDesktop/PowerSettingsPane.qml
+         qml/PlaosDesktop/SettingsControl.qml
 --- a/linux-desktop/src/main.cpp
 +++ b/linux-desktop/src/main.cpp
 @@ -9,6 +9,7 @@
@@ -277,8 +277,8 @@
      engine.rootContext()->setContextProperty(QStringLiteral("linuxServices"), &linuxServices);
      if (qEnvironmentVariable("PLANUX_DESKTOP") == QStringLiteral("plaos-wsl")) {
          // Share one asynchronous reader across the panel and both settings routes.
---- a/linux-desktop/qml/MacosDesktop/DisplaySettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/DisplaySettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/DisplaySettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/DisplaySettingsPane.qml
 @@ -25,7 +25,14 @@
          Column {
              id: contentColumn; width: scroll.width; spacing: SettingsLayout.sectionSpacing

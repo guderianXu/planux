@@ -8,6 +8,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
+python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
 native=linux-desktop/native-session
 for patch in "$pkg"/[0-9]*.patch; do
     if [[ $patch == */0036-vulkan-fence-wakeup.patch ]]; then

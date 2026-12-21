@@ -1,6 +1,6 @@
 import QtQuick
 import QtTest
-import MacosDesktop 1.0
+import PlaosDesktop 1.0
 
 Item {
     id: host

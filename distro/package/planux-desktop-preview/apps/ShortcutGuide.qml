@@ -2,8 +2,8 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
-import MacosDesktop 1.0
-import MacosDesktop.WindowControls
+import PlaosDesktop 1.0
+import PlaosDesktop.WindowControls
 
 AppWindow {
     id: guide
@@ -29,10 +29,7 @@ AppWindow {
             ["打开窗口概览", "Super ↑", "Plaos 原生桌面"],
             ["切换到左侧工作区", "Super ←", "Plaos 原生桌面"],
             ["切换到右侧工作区", "Super →", "Plaos 原生桌面"],
-            ["切换全屏", "Ctrl Super F", "Plaos 原生桌面"],
-            ["切换全屏", "Super F", "Sway 会话"],
-            ["恢复最小化的窗口", "Super -", "Sway 会话"],
-            ["锁定屏幕", "Super L", "Sway 会话"]
+            ["切换全屏", "Ctrl Super F", "Plaos 原生桌面"]
         ]},
         { name: "桌面", entries: [
             ["新建文件夹", "Ctrl Shift N"],

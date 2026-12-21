@@ -5,10 +5,11 @@
 PLANUX_SESSION_VERSION = 0.2
 PLANUX_SESSION_SITE = $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-session
 PLANUX_SESSION_SITE_METHOD = local
-PLANUX_SESSION_DEPENDENCIES = linux-pam shadow sudo
+PLANUX_SESSION_DEPENDENCIES = linux-pam shadow sudo openssh bash
+PLANUX_SESSION_PKGDIR := $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-session
 
 define PLANUX_SESSION_USERS
-	planux -1 planux -1 * /home/planux /bin/dash $(if $(BR2_PACKAGE_PLANUX_NVIDIA),video,-) Planux desktop user
+	planux -1 planux -1 * /home/planux /bin/bash $(if $(BR2_PACKAGE_PLANUX_NVIDIA),video,-) Planux desktop user
 endef
 
 define PLANUX_SESSION_BUILD_CMDS
@@ -18,6 +19,8 @@ endef
 
 define PLANUX_SESSION_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/planux-session $(TARGET_DIR)/usr/bin/planux-session
+	$(INSTALL) -D -m 0755 $(@D)/planux-sshd $(TARGET_DIR)/usr/libexec/planux-sshd
+	$(INSTALL) -D -m 0644 $(@D)/sshd_config.desktop $(TARGET_DIR)/etc/ssh/sshd_config.desktop
 	$(INSTALL) -D -m 0755 $(@D)/planux-start-session $(TARGET_DIR)/usr/libexec/planux-start-session
 	$(INSTALL) -D -m 0755 $(@D)/planux-run-desktop-shell $(TARGET_DIR)/usr/libexec/planux-run-desktop-shell
 	$(INSTALL) -D -m 0755 $(@D)/lock-setup $(TARGET_DIR)/usr/sbin/lock-setup
@@ -26,5 +29,14 @@ define PLANUX_SESSION_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0440 $(@D)/sudoers-planux $(TARGET_DIR)/etc/sudoers.d/planux-session
 	$(INSTALL) -D -m 0755 $(@D)/planux-admin $(TARGET_DIR)/usr/bin/planux-admin
 endef
+
+# A cached build must also pick up key rotation and opt-out. Only copy the
+# public key, never a developer's .ssh directory or a generated host key.
+PLANUX_SSH_PUBLIC_KEY_FILE ?= $(BR2_EXTERNAL_PLANUX_PATH)/../.private/planux-ssh.pub
+define PLANUX_SESSION_INSTALL_SSH_KEY
+	python3 "$(PLANUX_SESSION_PKGDIR)/install-ssh-key.py" "$(PLANUX_SSH_PUBLIC_KEY_FILE)" \
+		"$(TARGET_DIR)/etc/ssh/planux_authorized_keys"
+endef
+PLANUX_SESSION_TARGET_FINALIZE_HOOKS += PLANUX_SESSION_INSTALL_SSH_KEY
 
 $(eval $(generic-package))

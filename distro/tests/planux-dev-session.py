@@ -32,7 +32,7 @@ def shell(root):
                             ("rev-c", "rev-b", "exit 43"), ("rev-d", "rev-a", "exec sleep 30")]:
         dest = releases / rev
         dest.mkdir(parents=True)
-        binary = dest / "macos-desktop-shell"
+        binary = dest / "plaos-desktop-shell"
         binary.write_text(f'#!/bin/sh\necho {rev} >> "{marker}"\n{code}\n')
         binary.chmod(0o755)
         (dest / "previous").write_text(prev)

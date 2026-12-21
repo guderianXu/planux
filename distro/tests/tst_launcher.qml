@@ -1,8 +1,8 @@
 import QtQuick
 import QtQuick.Controls
 import QtTest
-import MacosDesktop 1.0
-import MacosDesktop.WindowControls
+import PlaosDesktop 1.0
+import PlaosDesktop.WindowControls
 
 Item {
     id: host
@@ -68,6 +68,18 @@ Item {
             v.positionViewAtBeginning()
             tryVerify(function() { return v.itemAtIndex(0) !== null })
             return v
+        }
+        function test_panelResize() {
+            launcher.displayArea = Qt.rect(0, 0, 0, 0)
+            tryCompare(launcher, "x", (host.width - launcher.width) / 2)
+            tryCompare(launcher, "y", (host.height - launcher.height) / 2)
+            compare(findChild(launcher.contentItem, "applicationsList").count, 0)
+            const list = view(true)
+            compare(findChild(launcher.contentItem, "applicationsGrid").count, 0)
+            verify(list.count > 0)
+            launcher.displayArea = Qt.rect(320, 40, 960, 680)
+            tryCompare(launcher, "x", 400)
+            tryCompare(launcher, "y", 100)
         }
         function test_center() {
             compare(launcher.x + launcher.width / 2, 800)

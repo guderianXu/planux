@@ -9,24 +9,24 @@ Scan out linear NV12/P010 decoder DMA-BUFs with a two-texture Vulkan fallback.
 +// Optional ABI5 YUV submission. The existing buffer describes luma and
 +// carries one lease over both descriptors. Both modifiers must be LINEAR.
 +// SDR BT.709 limited range. Descriptors may refer to the same object.
-+struct MacosChromaPlane {
++struct PlaosChromaPlane {
 +    int fd = -1;
 +    uint32_t stride = 0, offset = 0;
 +    uint64_t modifier = 0;
 +};
 +
- struct MacosVulkanOutputV1 {
-     uint32_t abi_version = MACOS_VULKAN_OUTPUT_ABI_VERSION;
-     uint32_t struct_size = sizeof(MacosVulkanOutputV1);
+ struct PlaosVulkanOutputV1 {
+     uint32_t abi_version = PLAOS_VULKAN_OUTPUT_ABI_VERSION;
+     uint32_t struct_size = sizeof(PlaosVulkanOutputV1);
 @@ -124,6 +133,8 @@
      // Optional ABI5 extension. Same lease rule, but preserve the current
      // primary. Destination is local to this output, at the buffer's size.
-     bool (*present_overlay)(void *, uint64_t, uint64_t, const MacosDirectBuffer *, int32_t x, int32_t y) = nullptr;
-+    bool (*present_yuv)(void *, uint64_t, uint64_t, const MacosDirectBuffer *,
-+                        const MacosChromaPlane *, int32_t x, int32_t y) = nullptr;
+     bool (*present_overlay)(void *, uint64_t, uint64_t, const PlaosDirectBuffer *, int32_t x, int32_t y) = nullptr;
++    bool (*present_yuv)(void *, uint64_t, uint64_t, const PlaosDirectBuffer *,
++                        const PlaosChromaPlane *, int32_t x, int32_t y) = nullptr;
  };
  #else
- typedef struct MacosVulkanOutputV1 MacosVulkanOutputV1;
+ typedef struct PlaosVulkanOutputV1 PlaosVulkanOutputV1;
 --- /dev/null
 +++ b/linux-desktop/rendering/video_dmabuf.h
 @@ -0,0 +1,49 @@
@@ -38,7 +38,7 @@ Scan out linear NV12/P010 decoder DMA-BUFs with a two-texture Vulkan fallback.
 +namespace VideoDmaBuf {
 +inline bool yuv(uint32_t format) { return format == DRM_FORMAT_NV12 || format == DRM_FORMAT_P010; }
 +
-+inline bool valid(const MacosDirectBuffer &y, const MacosChromaPlane &uv)
++inline bool valid(const PlaosDirectBuffer &y, const PlaosChromaPlane &uv)
 +{
 +    const unsigned bytes = y.fourcc == DRM_FORMAT_P010 ? 2 : 1;
 +    if (!yuv(y.fourcc) || !y.width || !y.height || ((y.width | y.height) & 1)
@@ -58,7 +58,7 @@ Scan out linear NV12/P010 decoder DMA-BUFs with a two-texture Vulkan fallback.
 +// PRIME returns a per-file GEM handle. Duplicated plane fds may therefore
 +// yield just one handle. Never close a handle belonging to a scanout pool.
 +template<class Import, class Reserved, class Add, class Close>
-+uint32_t framebuffer(const MacosDirectBuffer &y, const MacosChromaPlane *uv,
++uint32_t framebuffer(const PlaosDirectBuffer &y, const PlaosChromaPlane *uv,
 +                     Import import, Reserved reserved, Add add, Close close)
 +{
 +    uint32_t handles[4]{}, strides[4]{y.stride}, offsets[4]{y.offset};
@@ -242,9 +242,9 @@ Scan out linear NV12/P010 decoder DMA-BUFs with a two-texture Vulkan fallback.
 @@ -287,7 +288,7 @@
  
      template<class Import, class Flip>
-     bool submitDirect(uint64_t token, uint64_t generation, const MacosDirectBuffer &buffer,
+     bool submitDirect(uint64_t token, uint64_t generation, const PlaosDirectBuffer &buffer,
 -                      Import import, Flip flip, QRect overlay = {})
-+                      Import import, Flip flip, QRect overlay = {}, const MacosChromaPlane *uv = nullptr)
++                      Import import, Flip flip, QRect overlay = {}, const PlaosChromaPlane *uv = nullptr)
      {
          if (!token || uint32_t(token >> 56) != m_slot || m_pendingToken || m_kmsQueuedToken || !m_configured
              || m_paused || m_detaching || m_deviceRevoked || m_scanoutFrozen
@@ -266,15 +266,15 @@ Scan out linear NV12/P010 decoder DMA-BUFs with a two-texture Vulkan fallback.
      }
  
      bool presentDirect(VulkanOutputAllocator &root, uint64_t token, uint64_t generation,
--                       const MacosDirectBuffer *buffer, QRect overlay = {})
-+                       const MacosDirectBuffer *buffer, QRect overlay = {}, const MacosChromaPlane *uv = nullptr)
+-                       const PlaosDirectBuffer *buffer, QRect overlay = {})
++                       const PlaosDirectBuffer *buffer, QRect overlay = {}, const PlaosChromaPlane *uv = nullptr)
      {
          auto *group = m_integration ? m_integration->scanoutGroup() : nullptr;
          auto *output = m_slot ? m_localHead : group;
 @@ -337,30 +341,30 @@
          }
          const int fd = m_scanoutFd;
-         return submitDirect(token, generation, *buffer, [&](const MacosDirectBuffer &b) -> uint32_t {
+         return submitDirect(token, generation, *buffer, [&](const PlaosDirectBuffer &b) -> uint32_t {
 -            uint32_t handles[4]{}, strides[4]{b.stride}, offsets[4]{b.offset}, fb = 0;
 -            uint64_t modifiers[4]{b.modifier};
 -            if (drmPrimeFDToHandle(fd, b.fd, handles) != 0) return 0;
@@ -324,16 +324,16 @@ Scan out linear NV12/P010 decoder DMA-BUFs with a two-texture Vulkan fallback.
 @@ -955,6 +959,14 @@
        }}
  {
-     m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, MacosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const MacosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { auto *a = f ? getAllocator(p)->owner(f->token) : nullptr; return a && a->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, MacosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
-+    m_contract.present_yuv = [](void *p, uint64_t token, uint64_t generation, const MacosDirectBuffer *b,
-+                                 const MacosChromaPlane *uv, int32_t x, int32_t y) {
+     m_contract.output_size = outputSize; m_contract.drm_identity = drmIdentity; m_contract.configure_instance = [](void *p, VkInstance i, VkPhysicalDevice ph, VkDevice d, VkQueue q, uint32_t f, char *e, size_t n) { return getAllocator(p)->configure(i, ph, d, q, f, e, n); }; m_contract.acquire_frame = [](void *p, PlaosVulkanOutputFrame *f, char *e, size_t n) { return getAllocator(p)->acquire(f, e, n); }; m_contract.present_frame = [](void *p, const PlaosVulkanOutputFrame *f, VkSemaphore s, char *e, size_t n) { auto *a = f ? getAllocator(p)->owner(f->token) : nullptr; return a && a->present(f, s, e, n); }; m_contract.cancel_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->cancel(t); }; m_contract.release_frame = [](void *p, uint64_t t) { if (auto *a = getAllocator(p)->owner(t)) a->release(t); }; m_contract.set_input_target = [](void *p, QWindow *w) { getAllocator(p)->setInput(w); }; m_contract.set_callbacks = [](void *p, PlaosVulkanOutputCallbacks c) { getAllocator(p)->callbacks(c); }; m_contract.detach_renderer = [](void *p) { getAllocator(p)->detach(); }; m_contract.platform = this;
++    m_contract.present_yuv = [](void *p, uint64_t token, uint64_t generation, const PlaosDirectBuffer *b,
++                                 const PlaosChromaPlane *uv, int32_t x, int32_t y) {
 +        auto *root = getAllocator(p);
 +        auto *a = root->owner(token);
 +        if (!a || !b || !uv || x < 0 || y < 0 || (x | y) & 1 || !b->width || !b->height
 +            || uint64_t(x) + b->width > INT32_MAX || uint64_t(y) + b->height > INT32_MAX) return false;
 +        return a->presentDirect(*root, token, generation, b, QRect(x,y,int(b->width),int(b->height)), uv);
 +    };
-     m_contract.present_overlay = [](void *p, uint64_t token, uint64_t generation, const MacosDirectBuffer *b,
+     m_contract.present_overlay = [](void *p, uint64_t token, uint64_t generation, const PlaosDirectBuffer *b,
                                      int32_t x, int32_t y) {
          auto *root = getAllocator(p);
 --- a/linux-desktop/compositor/gpu_dmabuf_server.h
@@ -341,8 +341,8 @@ Scan out linear NV12/P010 decoder DMA-BUFs with a two-texture Vulkan fallback.
 @@ -9,6 +9,7 @@
  class QSGTexture;
  class QWaylandBufferRef;
- struct MacosDirectBuffer;
-+struct MacosChromaPlane;
+ struct PlaosDirectBuffer;
++struct PlaosChromaPlane;
  class GpuDmabufServer
  {
    public:
@@ -350,9 +350,9 @@ Scan out linear NV12/P010 decoder DMA-BUFs with a two-texture Vulkan fallback.
      ~GpuDmabufServer();
      bool initialize(QString *error);
      QJsonObject statistics() const;
--    static bool directBuffer(const QWaylandBufferRef &, QQuickWindow *, bool opaque, MacosDirectBuffer *);
-+    static bool directBuffer(const QWaylandBufferRef &, QQuickWindow *, bool opaque, MacosDirectBuffer *,
-+                             MacosChromaPlane *chroma = nullptr);
+-    static bool directBuffer(const QWaylandBufferRef &, QQuickWindow *, bool opaque, PlaosDirectBuffer *);
++    static bool directBuffer(const QWaylandBufferRef &, QQuickWindow *, bool opaque, PlaosDirectBuffer *,
++                             PlaosChromaPlane *chroma = nullptr);
 +    static bool videoBuffer(const QWaylandBufferRef &);
 +    static QSGTexture *chromaTexture(QSGTexture *luma, bool *tenBit);
      static bool ownsBuffer(const QWaylandBufferRef &);
@@ -374,7 +374,7 @@ Scan out linear NV12/P010 decoder DMA-BUFs with a two-texture Vulkan fallback.
      QSize size;
      std::unique_ptr<Image> image;
 +    std::shared_ptr<Buffer> chroma; // plane 1 owns its own fd, even for a shared object
-+    MacosChromaPlane uv() const { return {fd, stride, offset, modifier}; }
++    PlaosChromaPlane uv() const { return {fd, stride, offset, modifier}; }
      ProducerFenceDeadline producerDeadline;
      ~Buffer();
  };
@@ -474,7 +474,7 @@ Scan out linear NV12/P010 decoder DMA-BUFs with a two-texture Vulkan fallback.
 +        uv.size = {width / 2, height / 2};
 +        uv.format = format == DRM_FORMAT_P010 ? DRM_FORMAT_GR1616 : DRM_FORMAT_GR88;
 +    }
-+    const MacosDirectBuffer layout{b->fd, uint32_t(width), uint32_t(height), format,
++    const PlaosDirectBuffer layout{b->fd, uint32_t(width), uint32_t(height), format,
 +                                   b->stride, b->offset, b->modifier};
 +    if (video ? !VideoDmaBuf::valid(layout, b->chroma->uv()) :
 +        (b->stride < uint64_t(width) * 4 ||
@@ -563,8 +563,8 @@ Scan out linear NV12/P010 decoder DMA-BUFs with a two-texture Vulkan fallback.
      s->pool = VK_NULL_HANDLE;
  }
  bool GpuDmabufServer::directBuffer(const QWaylandBufferRef &ref, QQuickWindow *window,
--                                   bool opaque, MacosDirectBuffer *out)
-+                                   bool opaque, MacosDirectBuffer *out, MacosChromaPlane *chroma)
+-                                   bool opaque, PlaosDirectBuffer *out)
++                                   bool opaque, PlaosDirectBuffer *out, PlaosChromaPlane *chroma)
  {
      auto b = lookup(ref.wl_buffer());
      auto state = b ? b->state.lock() : nullptr;
@@ -630,8 +630,8 @@ Scan out linear NV12/P010 decoder DMA-BUFs with a two-texture Vulkan fallback.
 @@ -31,6 +31,8 @@
      QQuickItem *item = nullptr;
      Marker *marker = nullptr;
-     MacosDirectBuffer buffer{};
-+    MacosChromaPlane chroma{};
+     PlaosDirectBuffer buffer{};
++    PlaosChromaPlane chroma{};
 +    bool allowYuv = false;
      bool top = false;
      ~Probe() { if (buffer.lease) buffer.release(buffer.lease); }
@@ -916,7 +916,7 @@ Scan out linear NV12/P010 decoder DMA-BUFs with a two-texture Vulkan fallback.
 +        BATCHABLE NOGLSL NOHLSL NOMSL
 +        FILES shaders/video.vert shaders/video.frag)
  endfunction()
- link_desktop_output_color(macos-desktop-compositor)
+ link_desktop_output_color(plaos-desktop-compositor)
  
 --- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
 +++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
@@ -929,14 +929,14 @@ Scan out linear NV12/P010 decoder DMA-BUFs with a two-texture Vulkan fallback.
  #include "../rendering/readback_image.h"
  #include "../src/transient_json_writer.h"
 @@ -1155,8 +1156,11 @@
-         && m_outputContract->struct_size >= offsetof(MacosVulkanOutputV1, present_overlay)
+         && m_outputContract->struct_size >= offsetof(PlaosVulkanOutputV1, present_overlay)
          && m_outputContract->present_direct;
      probe.allowOverlay = canPresent && scene && m_overlayEnabled && !m_outputs.heads[index].directActive
--        && monotonicNs() >= state.overlayRetryNs && m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
+-        && monotonicNs() >= state.overlayRetryNs && m_outputContract->struct_size >= sizeof(PlaosVulkanOutputV1)
 +        && monotonicNs() >= state.overlayRetryNs
-+        && m_outputContract->struct_size >= offsetof(MacosVulkanOutputV1, present_yuv)
++        && m_outputContract->struct_size >= offsetof(PlaosVulkanOutputV1, present_yuv)
          && m_outputContract->present_overlay;
-+    probe.allowYuv = probe.allowOverlay && m_outputContract->struct_size >= sizeof(MacosVulkanOutputV1)
++    probe.allowYuv = probe.allowOverlay && m_outputContract->struct_size >= sizeof(PlaosVulkanOutputV1)
 +        && m_outputContract->present_yuv;
      probe.skipForeign = m_overlayEnabled && index >= 0;
      if (index >= 0 && (m_directEnabled || m_overlayEnabled) && m_gpuClients) {

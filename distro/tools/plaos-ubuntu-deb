@@ -10,7 +10,14 @@ mkdir -p "$base" "$out"
 cd "$base"
 if [[ ${1:-} != --package-only ]]; then
     mkdir -p src probe
-    git -C "$repo/3rdparty/plaos" archive HEAD linux-desktop | tar -C src -xf -
+    # A repeated export into the converted tree would mix both QML module names.
+    snapshot=$(mktemp -d "$base/export.XXXXXX")
+    trap 'rm -rf -- "$snapshot"' EXIT
+    git -C "$repo/3rdparty/plaos" archive HEAD linux-desktop | tar -C "$snapshot" -xf -
+    python3 "$repo/distro/package/planux-desktop-preview/prepare-plaos.py" "$snapshot/linux-desktop"
+    cp -a "$snapshot/linux-desktop" src/
+    rm -rf -- "$snapshot"
+    trap - EXIT
     # Ubuntu has no Planux lifecycleFor API. Reuse the production hunk and
     # all assertions that apply to the standalone model.
     sed '/^--- a\/linux-desktop\/tests/,$d' "$patchfile" | patch --batch -F0 -d src -p1
@@ -26,10 +33,10 @@ PY
     export CMAKE_PREFIX_PATH="$qt"
     cmake -S src/linux-desktop -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DQT_ROOT="$qt" -DVTERM_ROOT="${VTERM_ROOT:-$base/vt}" \
-        -DMACOS_DESKTOP_ENABLE_QT_COMPOSITOR=ON -DMACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT=ON \
-        -DMACOS_DESKTOP_ENABLE_NATIVE_COMPONENTS=ON
-    ninja -C build -j"${JOBS:-8}" macos-desktop-shell macos-desktop-compositor macos-desktop-lock-client \
-        macos-desktop-ime-engine libqmacoslinux-drm.so libmacoslinux-wayland.so
+        -DPLAOS_DESKTOP_ENABLE_QT_COMPOSITOR=ON -DPLAOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT=ON \
+        -DPLAOS_DESKTOP_ENABLE_NATIVE_COMPONENTS=ON
+    ninja -C build -j"${JOBS:-8}" plaos-desktop-shell plaos-desktop-compositor plaos-desktop-lock-client \
+        plaos-desktop-ime-engine libqplaos-drm.so libplaos-wayland.so
     sed -e '/^target_link_libraries.*desktop-test-support/d' -e 's/Core Gui Network/Core Gui Network Quick DBus/g' \
         src/linux-desktop/tests/platest/probe_projects/test_async_launch/CMakeLists.txt >probe/CMakeLists.txt
     cmake -S probe -B check -G Ninja -DDESKTOP_ROOT="$base/src/linux-desktop"
@@ -44,7 +51,7 @@ b=$d/build
 q=$root/qt
 doc=$stage/usr/share/doc/plaos-desktop
 mkdir -p "$stage"/{DEBIAN,usr/bin,usr/share/wayland-sessions} "$doc" "$d"/{bin,src} "$q"/{lib/cmake/Qt6,plugins/platforms} "$root/work/wayland-login-20261101/platform"
-for file in macos-desktop-shell macos-desktop-x11-menu-probe compositor/macos-desktop-{compositor,lock-client} input-method/macos-desktop-ime-engine plugins/platforms/libqmacoslinux-drm.so plugins/platforminputcontexts/libmacoslinux-wayland.so; do
+for file in plaos-desktop-shell plaos-desktop-x11-menu-probe compositor/plaos-desktop-{compositor,lock-client} input-method/plaos-desktop-ime-engine plugins/platforms/libqplaos-drm.so plugins/platforminputcontexts/libplaos-wayland.so; do
     install -Dm755 "build/$file" "$b/$file"
     strip --strip-unneeded "$b/$file"
     patchelf --set-rpath "\$ORIGIN/$(realpath --relative-to="$(dirname "$b/$file")" "$q/lib")" "$b/$file"
@@ -71,19 +78,19 @@ PY
 for dir in "$b" "$b/compositor" "$b/input-method"; do
     printf '[Paths]\nPrefix=%s\n' "$(realpath --relative-to="$dir" "$q")" > "$dir/qt.conf"
 done
-cp -a src/linux-desktop/bin/{macos-desktop-login,macos_session_processes.py,macos-desktop-screen-portal-session,macos-desktop-inspect-*,macos-desktop-install-app} "$d/bin/"
+cp -a src/linux-desktop/bin/{plaos-desktop-login,plaos_session_processes.py,plaos-desktop-screen-portal-session,plaos-desktop-inspect-*,plaos-desktop-install-app} "$d/bin/"
 cp -a src/linux-desktop/src/portal "$d/src/"
-echo '{"qpa":{"key":"macoslinux-drm","qtVersion":"6.12.0"},"devicePolicy":{"control":"TakeControl(false)"}}' > "$root/work/wayland-login-20261101/platform/backend-contract.json"
+echo '{"qpa":{"key":"plaos-drm","qtVersion":"6.12.0"},"devicePolicy":{"control":"TakeControl(false)"}}' > "$root/work/wayland-login-20261101/platform/backend-contract.json"
 cat > "$stage/usr/bin/plaos-session" <<'SH'
 #!/bin/sh
 set -eu
 root=/usr/lib/plaos
-export MACOS_DESKTOP_LOGIN_ROLE=macos-linux-wayland MACOS_DESKTOP_LOGIN_DESKTOP_NAME=MacOSLinux
-exec "$root/linux-desktop/bin/macos-desktop-login" --project-root "$root" --qt-prefix "$root/qt" \
-    --render-mode vulkan --session-lock-client "$root/linux-desktop/build/compositor/macos-desktop-lock-client" "$@"
+export PLAOS_DESKTOP_LOGIN_ROLE=plaos-linux-wayland PLAOS_DESKTOP_LOGIN_DESKTOP_NAME=Plaos
+exec "$root/linux-desktop/bin/plaos-desktop-login" --project-root "$root" --qt-prefix "$root/qt" \
+    --render-mode vulkan --session-lock-client "$root/linux-desktop/build/compositor/plaos-desktop-lock-client" "$@"
 SH
 chmod 755 "$stage/usr/bin/plaos-session"
-sed -e 's|@LAUNCHER@|/usr/bin/plaos-session|g' -e 's/=MacOS Linux$/=Plaos/' src/linux-desktop/share/macos-linux-wayland.desktop.in > "$stage/usr/share/wayland-sessions/plaos.desktop"
+sed -e 's|@LAUNCHER@|/usr/bin/plaos-session|g' -e 's/=Plaos Linux$/=Plaos/' src/linux-desktop/share/plaos-linux-wayland.desktop.in > "$stage/usr/share/wayland-sessions/plaos.desktop"
 cp src/linux-desktop/third_party/libvterm/LICENSE "$doc/libvterm-LICENSE"
 cp /usr/share/common-licenses/LGPL-3 "$doc/"
 cp /usr/share/doc/libicu-dev/copyright "$doc/icu-copyright"

@@ -19,7 +19,7 @@
 #endif
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
-static const char *const compositors[] = {"sway", "weston", "macos-desktop-compositor"};
+static const char *const compositors[] = {"weston", "plaos-desktop-compositor"};
 
 struct process {
     int pid;
@@ -97,7 +97,7 @@ static void desktop(struct sample *s)
         if (!base) continue;
         ++base;
         int pid = atoi(path + strlen(BENCH_ROOT "/proc/"));
-        if (!strcmp(base, "macos-desktop-shell")) process_sample(&s->shell, pid);
+        if (!strcmp(base, "plaos-desktop-shell")) process_sample(&s->shell, pid);
         for (size_t k = 0; k < COUNT(compositors); ++k) {
             if (strcmp(base, compositors[k])) continue;
             process_sample(&s->wm, pid);

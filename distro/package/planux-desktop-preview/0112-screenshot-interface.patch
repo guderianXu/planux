@@ -11,7 +11,7 @@
      ../src/desktop_input_router.h
 @@ -185,7 +185,7 @@
  
- target_link_libraries(macos-desktop-compositor PRIVATE
+ target_link_libraries(plaos-desktop-compositor PRIVATE
      Threads::Threads
 -    Qt6::Core Qt6::Concurrent Qt6::DBus
 +    Qt6::Core Qt6::Concurrent Qt6::DBus Planux::Finder
@@ -1352,7 +1352,7 @@
 +++ b/linux-desktop/src/wayland_shell.h
 @@ -71,7 +71,8 @@
      Q_INVOKABLE bool requestDesktopRefresh();
- #ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
+ #ifdef PLAOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
      Q_INVOKABLE bool setWorkAreaGeometry(int x, int y, int width, int height,
 -                                         int fullscreenMenuTopInset = 0, bool reduceMotion = false);
 +                                         int fullscreenMenuTopInset = 0, bool reduceMotion = false,
@@ -1410,8 +1410,8 @@
      bool m_reduceMotionRequested = false;
      quint64 m_workAreaRevision = 0;
      quint64 m_workAreaAppliedRevision = 0;
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -61,6 +61,7 @@
      onRuntimeServiceSnapshotChanged: {
          const preferences = runtimeServiceSnapshot.accessibility || ({})

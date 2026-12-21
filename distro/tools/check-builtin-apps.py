@@ -12,7 +12,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", help="ext4 root filesystem")
     parser.add_argument("--codex-only", action="store_true", help="check the command-line image")
-    parser.add_argument("--without-sway", action="store_true", help="check a standalone Plaos installation")
     args = parser.parse_args()
     required = {
         "/sbin/init": True,
@@ -103,13 +102,13 @@ def main():
             "/usr/sbin/lock-setup": True,
             "/etc/pam.d/passwd": False,
             "/usr/bin/dbus-run-session": True,
-            "/usr/bin/macos-desktop-compositor": True,
+            "/usr/bin/plaos-desktop-compositor": True,
             "/usr/bin/codex-computer": True,
             "/usr/libexec/plaos-computer": True,
             "/usr/libexec/plaos-computer-view": True,
             "/etc/codex/skills/plaos-computer-use/SKILL.md": False,
             "/etc/codex/skills/plaos-computer-use/agents/openai.yaml": False,
-            "/usr/lib/qt6/plugins/platforms/libqmacoslinux-drm.so": False,
+            "/usr/lib/qt6/plugins/platforms/libqplaos-drm.so": False,
             "/usr/libexec/planux-run-plaos": True,
             "/usr/libexec/planux-plaos-shell": True,
             "/usr/libexec/planux-lock-native": True,
@@ -125,6 +124,13 @@ def main():
             "/usr/share/vulkan/icd.d/radeon_icd.json": False,
             "/usr/bin/vulkaninfo": True,
             "/usr/bin/planux-session": True,
+            "/bin/bash": True,
+            "/usr/sbin/sshd": True,
+            "/usr/libexec/sshd-auth": True,
+            "/usr/libexec/sshd-session": True,
+            "/usr/libexec/planux-sshd": True,
+            "/usr/bin/ssh-keygen": True,
+            "/etc/ssh/sshd_config.desktop": False,
             "/usr/libexec/planux-greeter": True,
             "/usr/libexec/planux-greeter-broker": True,
             "/usr/libexec/planux-greeter-ui": True,
@@ -138,12 +144,13 @@ def main():
             "/etc/timezone": False,
             "/usr/sbin/usermod": True,
             "/usr/libexec/planux-start-session": True,
-            "/usr/bin/macos-desktop-ime-engine": True,
-            "/usr/lib/qt6/plugins/platforminputcontexts/libmacoslinux-wayland.so": False,
+            "/usr/bin/plaos-desktop-ime-engine": True,
+            "/usr/lib/qt6/plugins/platforminputcontexts/libplaos-wayland.so": False,
             "/usr/share/rime-data/pinyin_simp.schema.yaml": False,
             "/usr/share/rime-data/pinyin_simp.dict.yaml": False,
             "/usr/bin/clash-verge": True,
             "/usr/libexec/planux-clash-verge": True,
+            "/usr/libexec/plaverge-tun": True,
             "/usr/bin/plafox": True,
             "/usr/lib/plafox/plafox": True,
             "/usr/lib/plafox/libxul.so": False,
@@ -166,22 +173,13 @@ def main():
             "/usr/lib/plaverge/resources/Country.mmdb": False,
             "/usr/lib/plaverge/resources/ASN.mmdb": False,
         })
-        recovery = {
-            "/usr/bin/sway": True,
-            "/etc/planux-sway.conf": False,
-            "/usr/libexec/planux-run-sway": True,
-            "/usr/lib/libwlroots-0.20.so": False,
-        }
-        if args.without_sway:
-            excluded.extend(recovery)
-        else:
-            required.update(recovery)
         version = (Path(__file__).resolve().parents[1] / "package/planux-nvidia/version").read_text().strip()
         required.update({
             "/usr/bin/nvidia-smi": True,
             "/usr/bin/nvitop": True,
             "/usr/bin/nvidia-modprobe": True,
             "/usr/libexec/planux-nvidia-init": True,
+            "/usr/libexec/nvidia-nodes.py": False,
             "/etc/modprobe.d/planux-nvidia.conf": False,
             "/usr/share/glvnd/egl_vendor.d/10_nvidia.json": False,
             "/usr/share/glvnd/egl_vendor.d/50_mesa.json": False,

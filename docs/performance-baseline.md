@@ -15,7 +15,7 @@ planux-bench compare before.txt after.txt
 
 每个版本建议测三次，比较各指标的中位数，同时保留单次报告和构建版本。报告首行记录采样时长、在线 CPU 数、内核、合成器进程名、合成器与 Shell 渲染后端、电池状态。首行不同，比较命令会列出差异并停止。它无法自动核对亮度、外接设备和后台应用。跨桌面方案比较时分别保留原始报告。
 
-可以在已有命令行环境、Sway 会话和 Plaos 原生会话中分别采样。没有桌面进程时仍会报告系统指标。建议用运行桌面的用户采样，避免进程信息因权限而缺失。
+可以在已有命令行环境和 Plaos 原生会话中分别采样。没有桌面进程时仍会报告系统指标。建议用运行桌面的用户采样，避免进程信息因权限而缺失。
 
 ## 指标含义
 
@@ -43,7 +43,7 @@ bash distro/tests/dock-windows.sh --idle
 bash distro/tests/desktop-files.sh
 ```
 
-第一项覆盖本机采样和固定计数器测试。第二项用实际 Dock 组件和可计数的设置服务替身验证空闲读取、状态回传及失败重试。去掉 `--idle` 可在无头 Sway 中运行完整窗口回归。第三项覆盖桌面文件和挂载卷更新，环境要求见[桌面文件说明](desktop-files.md)。
+第一项覆盖本机采样和固定计数器测试。第二项用实际 Dock 组件和可计数的设置服务替身验证空闲读取、状态回传及失败重试。去掉 `--idle` 可在离屏环境检查窗口快照与进程退出。第三项覆盖桌面文件和挂载卷更新，环境要求见[桌面文件说明](desktop-files.md)。
 
 ## 原生测试的 Qt 版本
 
@@ -77,11 +77,11 @@ cat "$XDG_RUNTIME_DIR/renderer.status"
 jq '.gpu_client_dmabuf | {imports, acquires, releases, failures, client_barrier_allocations, client_barrier_reuses, ownership_queue_wait_scope, ownership_queue_wait_distribution}' "$XDG_RUNTIME_DIR/plaos/vulkan.json"
 ```
 
-先确认 `imports` 非零且交接次数持续增加。正常情况下首次提交创建一对资源，之后主要增长的是 `client_barrier_reuses`，`failures` 应保持不变。启动合成器前设置 `MACOS_LOGIN_TIMING_TELEMETRY=1` 可采集等待分布。标记为 `fence_wait_only` 的数据只计入栅栏等待，旧版本还计入了栅栏创建、队列提交和销毁等开销，两种口径不能直接比较。
+先确认 `imports` 非零且交接次数持续增加。正常情况下首次提交创建一对资源，之后主要增长的是 `client_barrier_reuses`，`failures` 应保持不变。启动合成器前设置 `PLAOS_LOGIN_TIMING_TELEMETRY=1` 可采集等待分布。标记为 `fence_wait_only` 的数据只计入栅栏等待，旧版本还计入了栅栏创建、队列提交和销毁等开销，两种口径不能直接比较。
 
 ## Vulkan 空闲帧调度与平台状态
 
-补丁 `0034-vulkan-idle-scheduling.patch` 让原生 Vulkan 会话在首帧呈现、暂停、恢复等状态切换时立即发布平台状态。后续帧、指针移动和硬件光标计数变化共用一个 250 毫秒的单次定时器。连续事件不会推迟已安排的写入。最后一次更新完成后定时器停止，写入失败可再尝试一次。启用 `MACOS_LOGIN_TIMING_TELEMETRY` 的采样会话和软件渲染会话仍使用周期定时器。没有状态文件路径时不用定时器。
+补丁 `0034-vulkan-idle-scheduling.patch` 让原生 Vulkan 会话在首帧呈现、暂停、恢复等状态切换时立即发布平台状态。后续帧、指针移动和硬件光标计数变化共用一个 250 毫秒的单次定时器。连续事件不会推迟已安排的写入。最后一次更新完成后定时器停止，写入失败可再尝试一次。启用 `PLAOS_LOGIN_TIMING_TELEMETRY` 的采样会话和软件渲染会话仍使用周期定时器。没有状态文件路径时不用定时器。
 
 输出可用通知在 GUI 线程执行现有的帧调度检查。只有场景需要绘制且没有待完成的呈现时，才会安排单次帧定时器。回调内不会直接渲染，也不会把可用通知当作呈现完成。
 
@@ -94,7 +94,7 @@ bash distro/tests/plaos-native.sh
 
 第一项将补丁前后的实际调度方法分别编入 Qt 事件循环测试。2026-12-12 在 WSL 2 上，向无变化场景发送 512 次可用通知，额外投递的 Qt 调用从 512 次降至 0 次，两组都没有触发绘制。平台计时器在 1.1 秒静止窗口中，周期模式触发 4 次，按需模式触发 0 次。连续 512 次更新合并为一次，读取到最后的计数。第二项用模拟输出验证启动、首次呈现检查和回退。
 
-这些计数只覆盖被测的 Qt 事件和定时器。实机测空闲功耗时应取消设置 `MACOS_LOGIN_TIMING_TELEMETRY`，保持输入和画面静止。在最后一次更新后等一秒，再对照 `$XDG_RUNTIME_DIR/plaos/platform.json` 的修改时间和 `presentedFrames`。鼠标移动可以只更新光标计数，不必增加桌面呈现次数。
+这些计数只覆盖被测的 Qt 事件和定时器。实机测空闲功耗时应取消设置 `PLAOS_LOGIN_TIMING_TELEMETRY`，保持输入和画面静止。在最后一次更新后等一秒，再对照 `$XDG_RUNTIME_DIR/plaos/platform.json` 的修改时间和 `presentedFrames`。鼠标移动可以只更新光标计数，不必增加桌面呈现次数。
 
 ## Vulkan 栅栏与显示提交
 

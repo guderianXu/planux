@@ -1,5 +1,5 @@
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -636,6 +636,15 @@
      // Its empty area is explicitly removed from the compositor input region.
      Window {
@@ -45,14 +45,14 @@
      function dockBuiltinWindow(bundle) {
          switch (bundle) {
          case "com.apple.finder": return finder
---- a/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
-+++ b/linux-desktop/qml/MacosDesktop/ApplicationsPopup.qml
+--- a/linux-desktop/qml/PlaosDesktop/ApplicationsPopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/ApplicationsPopup.qml
 @@ -11,7 +11,15 @@
      objectName: "applicationsPopup"
      width: Math.min(800, Math.max(520, parent ? parent.width - 32 : 760))
      height: Math.min(560, Math.max(420, parent ? parent.height - 80 : 540))
 +    // Plaos stacks the panel above application surfaces. In desktop preview
-+    // and Sway, the desktop itself is tiled below floating clients, so use
++    // the desktop itself may sit below floating clients, so use
 +    // a transient popup window there instead of painting into the wallpaper.
 +    property Item panelHost: null
 +    parent: panelHost || (shellRoot ? shellRoot.contentItem : null)

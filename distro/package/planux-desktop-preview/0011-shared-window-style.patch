@@ -9,17 +9,17 @@ Share the window metrics for Plaos frames, controls and server decorations.
 +set_source_files_properties(qml/shared/WindowShadow.qml PROPERTIES QT_RESOURCE_ALIAS WindowShadow.qml)
 +set_source_files_properties(qml/shared/WindowStyle.qml PROPERTIES
 +    QT_RESOURCE_ALIAS WindowStyle.qml QT_QML_SINGLETON_TYPE TRUE)
- qt_add_qml_module(macos-window-controls STATIC
-     URI MacosDesktop.WindowControls
+ qt_add_qml_module(plaos-window-controls STATIC
+     URI PlaosDesktop.WindowControls
      RESOURCE_PREFIX /qt/qml
      VERSION 1.0
-     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/MacosDesktop/WindowControls"
+     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/PlaosDesktop/WindowControls"
      SOURCES src/window_command.h
 -    QML_FILES qml/shared/WindowControls.qml
 +    QML_FILES qml/shared/WindowControls.qml qml/shared/WindowStyle.qml qml/shared/WindowShadow.qml
  )
- target_include_directories(macos-window-controls PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
- target_link_libraries(macos-window-controls PRIVATE Qt6::Quick)
+ target_include_directories(plaos-window-controls PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+ target_link_libraries(plaos-window-controls PRIVATE Qt6::Quick)
 --- a/linux-desktop/compositor/compositor_window.cpp
 +++ b/linux-desktop/compositor/compositor_window.cpp
 @@ -2,6 +2,7 @@
@@ -43,7 +43,7 @@ Share the window metrics for Plaos frames, controls and server decorations.
 +++ b/linux-desktop/compositor/qml/CompositorScene.qml
 @@ -1,4 +1,5 @@
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  
  Item {
      id: scene
@@ -60,9 +60,9 @@ Share the window metrics for Plaos frames, controls and server decorations.
 +++ b/linux-desktop/compositor/qml/CompositorWindowItem.qml
 @@ -1,4 +1,5 @@
  import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
  import QtWayland.Compositor
- import MacosDesktop.Compositor 1.0
+ import PlaosDesktop.Compositor 1.0
  
 @@ -270,6 +271,17 @@
          vertexShader: "qrc:/shaders/dock-genie.vert.qsb"
@@ -126,8 +126,8 @@ Share the window metrics for Plaos frames, controls and server decorations.
          buttonObjectNames: ["systemTitleBar-close", "systemTitleBar-minimize", "systemTitleBar-fullscreen"]
          fullscreen: bar.windowObject.fullscreen
  
---- a/linux-desktop/qml/MacosDesktop/ActivityMonitorCpuHistoryWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/ActivityMonitorCpuHistoryWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/ActivityMonitorCpuHistoryWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/ActivityMonitorCpuHistoryWindow.qml
 @@ -139,8 +139,6 @@
          anchors.fill: parent
          title: "CPU 历史记录"
@@ -137,8 +137,8 @@ Share the window metrics for Plaos frames, controls and server decorations.
          frameActive: panel.active
          onCloseRequested: panel.closeFixture()
          onMinimizeRequested: panel.minimizeFixture()
---- a/linux-desktop/qml/MacosDesktop/ActivityMonitorInspectorWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/ActivityMonitorInspectorWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/ActivityMonitorInspectorWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/ActivityMonitorInspectorWindow.qml
 @@ -169,7 +169,6 @@
      WindowFrame {
          anchors.fill: parent
@@ -147,13 +147,13 @@ Share the window metrics for Plaos frames, controls and server decorations.
          frameActive: inspector.active
          onCloseRequested: inspector.closeInspector()
          onMinimizeRequested: inspector.minimizeFixture()
---- a/linux-desktop/qml/MacosDesktop/ActivityMonitorWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/ActivityMonitorWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/ActivityMonitorWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/ActivityMonitorWindow.qml
 @@ -4,6 +4,7 @@
  import QtQuick.Controls
  import QtQuick.Layouts
- import MacosDesktop 1.0
-+import MacosDesktop.WindowControls
+ import PlaosDesktop 1.0
++import PlaosDesktop.WindowControls
  
  AppWindow {
      bundleIdentifier:"com.apple.ActivityMonitor"
@@ -210,13 +210,13 @@ Share the window metrics for Plaos frames, controls and server decorations.
                      color: ThemeTokens.surfaceElevated;border.color:search.activeFocus?ThemeTokens.accent:ThemeTokens.divider
                      Text { x:11;anchors.verticalCenter:parent.verticalCenter;text:"⌕";font.pixelSize:20;color:ThemeTokens.mutedText }
                      TextInput {
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -4,6 +4,7 @@
  import QtQuick.Controls
  import QtQml
- import MacosDesktop 1.0
-+import MacosDesktop.WindowControls
+ import PlaosDesktop 1.0
++import PlaosDesktop.WindowControls
  
  Window {
      id: root
@@ -234,13 +234,13 @@ Share the window metrics for Plaos frames, controls and server decorations.
      property var widgetDataSnapshot: ({})
      property var widgetsBackend: typeof widgetModel !== "undefined" ? widgetModel : null
      property bool logoutConfirmationOpen: false
---- a/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsWindow.qml
 @@ -2,6 +2,7 @@
  import QtQuick
  import QtQuick.Window
- import MacosDesktop 1.0
-+import MacosDesktop.WindowControls
+ import PlaosDesktop 1.0
++import PlaosDesktop.WindowControls
  
  AppWindow {
      bundleIdentifier:"com.apple.systempreferences"
@@ -289,14 +289,14 @@ Share the window metrics for Plaos frames, controls and server decorations.
                      }
                  }
              }
---- a/linux-desktop/qml/MacosDesktop/TerminalWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/TerminalWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/TerminalWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/TerminalWindow.qml
 @@ -3,6 +3,7 @@
  import QtQuick.Window
  import QtQuick.Controls
- import MacosDesktop 1.0
-+import MacosDesktop.WindowControls
- import MacosTerminal 1.0
+ import PlaosDesktop 1.0
++import PlaosDesktop.WindowControls
+ import PlaosTerminal 1.0
  
  AppWindow {
 @@ -155,10 +156,6 @@
@@ -319,14 +319,14 @@ Share the window metrics for Plaos frames, controls and server decorations.
                      horizontalAlignment:Text.AlignHCenter;elide:Text.ElideMiddle
                  }
                  TerminalButton {objectName:"terminalNewTab";anchors.right:parent.right;anchors.rightMargin:12;anchors.verticalCenter:parent.verticalCenter;text:"+";helpText:"新建标签页";onClicked:terminal.newTab()}
---- a/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml
-+++ b/linux-desktop/qml/MacosDesktop/TextEditorWindow.qml
+--- a/linux-desktop/qml/PlaosDesktop/TextEditorWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/TextEditorWindow.qml
 @@ -4,6 +4,7 @@
  import QtQuick.Layouts
  import QtQuick.Shapes
- import MacosDesktop 1.0
-+import MacosDesktop.WindowControls
- import MacosDocuments 1.0
+ import PlaosDesktop 1.0
++import PlaosDesktop.WindowControls
+ import PlaosDocuments 1.0
  
  AppWindow {
 @@ -72,7 +73,7 @@
@@ -338,8 +338,8 @@ Share the window metrics for Plaos frames, controls and server decorations.
                      color: ThemeTokens.textStrong; elide: Text.ElideRight
                  }
                  Row {
---- a/linux-desktop/qml/MacosDesktop/WindowFrame.qml
-+++ b/linux-desktop/qml/MacosDesktop/WindowFrame.qml
+--- a/linux-desktop/qml/PlaosDesktop/WindowFrame.qml
++++ b/linux-desktop/qml/PlaosDesktop/WindowFrame.qml
 @@ -16,11 +16,23 @@
      property bool frameActive: true
      property bool showTitle: true

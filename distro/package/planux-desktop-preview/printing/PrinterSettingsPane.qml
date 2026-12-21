@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls as Controls
-import MacosDesktop 1.0
+import PlaosDesktop 1.0
 
 Flickable {
     id: pane

@@ -481,7 +481,7 @@ private slots:
         component.setData(R"(
 import QtQuick
 import QtQuick.Window
-import MacosDesktop 1.0
+import PlaosDesktop 1.0
 Window {
     id: host
     width: 740; height: 620; visible: true
@@ -540,9 +540,9 @@ Window {
         QTRY_VERIFY(!root->property("guideOpen").toBool());
     }
     void windows() {
-        qmlRegisterType<TextDocument>("MacosDocuments",1,0,"TextDocument");
-        qmlRegisterType<TextEditorMetrics>("MacosDocuments",1,0,"TextEditorMetrics");
-        qmlRegisterType<TerminalSurface>("MacosTerminal",1,0,"TerminalSurface");
+        qmlRegisterType<TextDocument>("PlaosDocuments",1,0,"TextDocument");
+        qmlRegisterType<TextEditorMetrics>("PlaosDocuments",1,0,"TextEditorMetrics");
+        qmlRegisterType<TerminalSurface>("PlaosTerminal",1,0,"TerminalSurface");
         PlanuxApps services;
         TextEditorPreferences preferences;
         FinderModel finder;
@@ -574,7 +574,7 @@ Window {
         component.setData(R"(
 import QtQuick
 import QtQuick.Window
-import MacosDesktop 1.0
+import PlaosDesktop 1.0
 Window {
     id: root
     width: 1050; height: 800; visible: true

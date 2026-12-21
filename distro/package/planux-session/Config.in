@@ -5,6 +5,7 @@ config BR2_PACKAGE_PLANUX_SESSION
 	select BR2_PACKAGE_PLANUX_GREETER
 	select BR2_PACKAGE_PLANUX_DESKTOP_MENU
 	select BR2_PACKAGE_DASH
+	select BR2_PACKAGE_BASH
 	select BR2_PACKAGE_DBUS
 	select BR2_PACKAGE_LINUX_PAM
 	select BR2_PACKAGE_SUDO
@@ -14,4 +15,4 @@ config BR2_PACKAGE_PLANUX_SESSION
 	select BR2_PACKAGE_XKEYBOARD_CONFIG
 	help
 	  Create the desktop account and launch the authenticated Plaos
-	  session. An optional Sway installation provides a recovery session.
+	  session.

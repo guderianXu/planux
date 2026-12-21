@@ -9,6 +9,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
+python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
 for patch in "$pkg"/[0-9]*.patch; do
     if [[ $mode == --profile-before && $patch == */0023-idle-surface-resources.patch ]]; then continue; fi
     patch --batch --fuzz=0 -s -p1 < "$patch"
@@ -16,17 +17,17 @@ done
 bin=$(qmake6 -query QT_INSTALL_BINS)
 runner=$(command -v qmltestrunner || echo "$bin/qmltestrunner")
 baker=$(command -v qsb || echo "$bin/qsb")
-qml=linux-desktop/qml/MacosDesktop
+qml=linux-desktop/qml/PlaosDesktop
 cp "$pkg/DockMenuSymbol.qml" "$pkg/moonveil.svg" "$qml/"
 mv linux-desktop/qml/shared "$qml/WindowControls"
 python3 "$root/distro/window-style/generate.py" qml > "$qml/WindowControls/WindowStyle.qml"
 cat > "$qml/WindowControls/qmldir" <<'EOF'
-module MacosDesktop.WindowControls
+module PlaosDesktop.WindowControls
 singleton WindowStyle 1.0 WindowStyle.qml
 WindowControls 1.0 WindowControls.qml
 EOF
 cat > "$qml/qmldir" <<'EOF'
-module MacosDesktop
+module PlaosDesktop
 singleton ThemeTokens 1.0 ThemeTokens.qml
 singleton SettingsLayout 1.0 SettingsLayout.qml
 EOF

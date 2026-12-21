@@ -7,6 +7,13 @@ PLANUX_CODEX_CMAKE_BACKEND = ninja
 PLANUX_CODEX_DEPENDENCIES = qt6base dash ca-certificates bubblewrap
 PLANUX_CODEX_CONF_OPTS = -DQT_HOST_PATH=$(HOST_DIR) -DPLAAGENT_PLANUX=ON -DBUILD_TESTING=OFF
 
+# Local sources skip Buildroot's download/patch stage.
+define PLANUX_CODEX_ACCOUNT_MODELS
+	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex/account-models.h $(@D)/account-models.h
+	patch -d "$(@D)" -p1 --forward --fuzz=0 < $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex/account-models.patch
+endef
+PLANUX_CODEX_POST_RSYNC_HOOKS += PLANUX_CODEX_ACCOUNT_MODELS
+
 define PLANUX_CODEX_COMPAT
 	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex/codex $(TARGET_DIR)/usr/bin/codex
 endef

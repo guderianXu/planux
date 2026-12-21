@@ -108,8 +108,8 @@ Subject: [PATCH] Share WSL route and interface status across the panel and Setti
      engine.rootContext()->setContextProperty(QStringLiteral("notificationService"), &notificationService);
      engine.rootContext()->setContextProperty(QStringLiteral("applicationModel"), &applicationModel);
      engine.rootContext()->setContextProperty(QStringLiteral("windowModel"), &windowModel);
---- a/linux-desktop/qml/MacosDesktop/TopBar.qml
-+++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+--- a/linux-desktop/qml/PlaosDesktop/TopBar.qml
++++ b/linux-desktop/qml/PlaosDesktop/TopBar.qml
 @@ -607,7 +607,9 @@
          return fallback === true
      }
@@ -148,8 +148,8 @@ Subject: [PATCH] Share WSL route and interface status across the panel and Setti
                  anchors.centerIn: parent
                  width: 19; height: 19
                  markScale: 1.8
---- a/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
-+++ b/linux-desktop/qml/MacosDesktop/WifiStatusPopup.qml
+--- a/linux-desktop/qml/PlaosDesktop/WifiStatusPopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/WifiStatusPopup.qml
 @@ -5,7 +5,9 @@
      objectName: "wifiStatusPopup"
      signal settingsRequested()
@@ -239,8 +239,8 @@ Subject: [PATCH] Share WSL route and interface status across the panel and Setti
              TapHandler {
                  acceptedButtons: Qt.LeftButton
                  onTapped: function(eventPoint, button) {
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -1305,7 +1305,7 @@
              if (root.waylandMode && wifiStatusPopup.visible) root.updateWaylandPanel()
          })
@@ -259,8 +259,8 @@ Subject: [PATCH] Share WSL route and interface status across the panel and Setti
          if (waylandMode) Qt.callLater(configureWaylandSurfaces)
          if (typeof hostDockPreviewValues !== "undefined" && Object.keys(hostDockPreviewValues).length > 0) dockPreviewState.values = hostDockPreviewValues
          serviceSnapshotTimer.start()
---- a/linux-desktop/qml/MacosDesktop/SettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/SettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/SettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/SettingsPane.qml
 @@ -23,13 +23,14 @@
      property string route: "desktop-dock"
      property var dockPreviewState: null
@@ -278,8 +278,8 @@ Subject: [PATCH] Share WSL route and interface status across the panel and Setti
      property bool generalRoute: pane.title === "通用" || pane.title === "共享"
      readonly property string generalSubpage: pane.title === "共享" ? "sharing"
          : (pane.route.indexOf("general/") === 0 ? pane.route.substring(8) : "")
---- a/linux-desktop/qml/MacosDesktop/NetworkSettingsPane.qml
-+++ b/linux-desktop/qml/MacosDesktop/NetworkSettingsPane.qml
+--- a/linux-desktop/qml/PlaosDesktop/NetworkSettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/NetworkSettingsPane.qml
 @@ -5,7 +5,15 @@
  Item {
      id: networkPane
@@ -356,8 +356,8 @@ Subject: [PATCH] Share WSL route and interface status across the panel and Setti
              Text { width: parent.width; visible: !!networkPane.serviceState.errorText; text: networkPane.serviceState.errorText || ""; color: ThemeTokens.errorText; font.pixelSize: 11; wrapMode: Text.WordWrap }
          }
      }
---- a/linux-desktop/qml/MacosDesktop/WifiModule.qml
-+++ b/linux-desktop/qml/MacosDesktop/WifiModule.qml
+--- a/linux-desktop/qml/PlaosDesktop/WifiModule.qml
++++ b/linux-desktop/qml/PlaosDesktop/WifiModule.qml
 @@ -10,7 +10,8 @@
      property bool unavailable: false
      property Item backdropItem: null

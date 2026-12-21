@@ -736,7 +736,7 @@
 +++ b/linux-desktop/compositor/compositor_surface_item.h
 @@ -28,6 +28,7 @@
      explicit CompositorSurfaceItem(QQuickItem *parent = nullptr);
- #ifdef MACOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
+ #ifdef PLAOS_DESKTOP_ENABLE_GPU_CLIENT_IMPORT
      ~CompositorSurfaceItem() override;
 +    Q_INVOKABLE void mirrorPopups();
      Q_INVOKABLE void handleSubsurfaceAdded(QWaylandSurface *surface);

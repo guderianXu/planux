@@ -10,6 +10,7 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 comp=linux-desktop/compositor
 git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
+python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
 for change in "$pkg"/[0-9]*.patch; do
     patch -s --batch --fuzz=0 -p1 < "$change"
 done
@@ -18,25 +19,30 @@ g++ -std=c++17 -fPIC -I"$comp" "$root/distro/tests/window-snap.cpp" \
     $(pkg-config --cflags --libs Qt6Core) -o snap
 ./snap
 src=linux-desktop/qml
-cp "$pkg/DockMenuSymbol.qml" "$src/MacosDesktop/"
+cp "$pkg/DockMenuSymbol.qml" "$src/PlaosDesktop/"
 cd "$src"
-mv shared MacosDesktop/WindowControls
-cp ../compositor/qml/System*.qml MacosDesktop/
-python3 "$root/distro/window-style/generate.py" qml > MacosDesktop/WindowControls/WindowStyle.qml
-cat > MacosDesktop/WindowControls/qmldir <<'EOF'
-module MacosDesktop.WindowControls
+mv shared PlaosDesktop/WindowControls
+cp ../compositor/qml/System*.qml PlaosDesktop/
+python3 "$root/distro/window-style/generate.py" qml > PlaosDesktop/WindowControls/WindowStyle.qml
+cat > PlaosDesktop/WindowControls/qmldir <<'EOF'
+module PlaosDesktop.WindowControls
 singleton WindowStyle 1.0 WindowStyle.qml
 WindowControls 1.0 WindowControls.qml
 WindowShadow 1.0 WindowShadow.qml
 EOF
-cat > MacosDesktop/qmldir <<'EOF'
-module MacosDesktop
+cat > PlaosDesktop/qmldir <<'EOF'
+module PlaosDesktop
 singleton ThemeTokens 1.0 ThemeTokens.qml
 FocusRing 1.0 FocusRing.qml
 WindowFrame 1.0 WindowFrame.qml
 AppWindow 1.0 AppWindow.qml
 MotionPopup 1.0 MotionPopup.qml
+SystemMenu 1.0 SystemMenu.qml
+SystemActionDialog 1.0 SystemActionDialog.qml
 ApplicationsPopup 1.0 ApplicationsPopup.qml
+StatusTrigger 1.0 StatusTrigger.qml
+InputSourceTrigger 1.0 InputSourceTrigger.qml
+InputSourcePopup 1.0 InputSourcePopup.qml
 DesktopContextMenu 1.0 DesktopContextMenu.qml
 DockMenuSymbol 1.0 DockMenuSymbol.qml
 SystemTitleBar 1.0 SystemTitleBar.qml
@@ -50,3 +56,6 @@ grep -q 'Window motion checks passed' "$work/motion-log"
 timeout 10 "$runner" -I "$PWD" "$root/distro/tests/launcher-overlay.qml" 2>&1 | tee "$work/launcher-log"
 grep -q 'Launcher overlay checks passed' "$work/launcher-log"
 timeout 20 "${QML_TEST_RUNNER:-$(dirname "$runner")/qmltestrunner}" -import "$PWD" -input "$root/distro/tests/tst_launcher.qml" -o -,txt
+timeout 20 "${QML_TEST_RUNNER:-$(dirname "$runner")/qmltestrunner}" -import "$PWD" -input "$root/distro/tests/tst_input_sources.qml" -o -,txt
+timeout 20 "${QML_TEST_RUNNER:-$(dirname "$runner")/qmltestrunner}" -import "$PWD" -input "$root/distro/tests/tst_system_menu.qml" -o -,txt
+timeout 20 "${QML_TEST_RUNNER:-$(dirname "$runner")/qmltestrunner}" -import "$PWD" -input "$root/distro/tests/tst_system_action.qml" -o -,txt

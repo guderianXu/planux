@@ -6,20 +6,14 @@ pkg=$root/distro/package/planux-desktop-preview
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-mkdir -p linux-desktop
-cp -R "$root/3rdparty/plaos/linux-desktop/"{src,compositor,qml} linux-desktop/
+git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
+python3 "$pkg/prepare-plaos.py" linux-desktop
 for patch in "$pkg"/[0-9][0-9][0-9][0-9]-*.patch; do
-    while read -r file; do
-        if [[ ! -f $file && -f "$root/3rdparty/plaos/$file" ]]; then
-            mkdir -p "$(dirname "$file")"
-            cp "$root/3rdparty/plaos/$file" "$file"
-        fi
-    done < <(sed -n 's|^--- a/||p' "$patch" | cut -f1)
     patch --batch --fuzz=0 -s -p1 < "$patch"
 done
 python3 "$root/distro/window-style/generate.py" cpp > linux-desktop/planuxwindowstyle.h
 cp "$pkg"/desktop_workspace.{cpp,h} linux-desktop/src/finder/
-qml=linux-desktop/qml/MacosDesktop
+qml=linux-desktop/qml/PlaosDesktop
 
 cp "$pkg"/apps/*.{cpp,h} linux-desktop/src/
 cp "$pkg"/apps/*.qml "$qml/"
@@ -31,12 +25,12 @@ mkdir -p "$qml/WindowControls"
 cp linux-desktop/qml/shared/{WindowControls,WindowShadow}.qml "$qml/WindowControls"
 python3 "$root/distro/window-style/generate.py" qml > "$qml/WindowControls/WindowStyle.qml"
 cat > "$qml/WindowControls/qmldir" <<'EOF'
-module MacosDesktop.WindowControls
+module PlaosDesktop.WindowControls
 singleton WindowStyle 1.0 WindowStyle.qml
 WindowControls 1.0 WindowControls.qml
 WindowShadow 1.0 WindowShadow.qml
 EOF
-echo "module MacosDesktop" > "$qml/qmldir"
+echo "module PlaosDesktop" > "$qml/qmldir"
 echo "singleton ThemeTokens 1.0 ThemeTokens.qml" >> "$qml/qmldir"
 echo "singleton SettingsLayout 1.0 SettingsLayout.qml" >> "$qml/qmldir"
 for type in AppWindow WindowFrame FocusRing ImageViewerWindow TextEditorWindow EditorHost PlanuxFileDialog FinderTools BuiltinMenuCommands \
@@ -97,7 +91,7 @@ export HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$wo
 export XDG_RUNTIME_DIR="$work" QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software
 mkdir -p "$XDG_CONFIG_HOME" "$HOME/我的 图片"
 echo 'XDG_PICTURES_DIR="$HOME/我的 图片"' > "$XDG_CONFIG_HOME/user-dirs.dirs"
-unset MACOS_FINDER_ROOT
+unset PLAOS_FINDER_ROOT
 
 python3 - <<'FIXTURE'
 from zipfile import ZipFile

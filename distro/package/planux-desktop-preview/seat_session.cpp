@@ -28,7 +28,7 @@ bool failed(QString *error, const char *operation)
 
 bool LogindBridge::acquire(const QString &role, QString *error)
 {
-    if (role != QStringLiteral("macos-linux-wayland") || m_nativeSeat || m_closing
+    if (role != QStringLiteral("plaos-linux-wayland") || m_nativeSeat || m_closing
         || geteuid() == 0 || qgetenv("LIBSEAT_BACKEND") != "seatd") {
         errno = EPERM;
         return failed(error, "invalid Planux seat session");

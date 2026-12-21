@@ -12,21 +12,21 @@ Use the built-in Plaos text-input-v3 engine and publish its mode to the shell.
  find_package(Qt6 6.12.0 EXACT REQUIRED COMPONENTS Core Gui Widgets Quick)
  find_package(Qt6 6.12.0 EXACT REQUIRED COMPONENTS GuiPrivate WaylandClientPrivate)
  
- add_library(macoslinux-wayland-input-context MODULE
+ add_library(plaos-wayland-input-context MODULE
      src/qt_wayland_input_context.cpp
      src/qt_wayland_input_context_plugin.cpp
 -)
 -
--target_include_directories(macoslinux-wayland-input-context PRIVATE
+-target_include_directories(plaos-wayland-input-context PRIVATE
 -    "${QT_ROOT}/include/QtGui/6.12.0/QtGui"
 -    "${QT_ROOT}/include/QtWaylandClient/6.12.0/QtWaylandClient"
  )
  
- target_link_libraries(macoslinux-wayland-input-context PRIVATE
+ target_link_libraries(plaos-wayland-input-context PRIVATE
 @@ -41,7 +33,7 @@
  )
  
- install(TARGETS macoslinux-wayland-input-context
+ install(TARGETS plaos-wayland-input-context
 -    LIBRARY DESTINATION plugins/platforminputcontexts
 +    LIBRARY DESTINATION lib/qt6/plugins/platforminputcontexts
  )
@@ -185,7 +185,7 @@ Use the built-in Plaos text-input-v3 engine and publish its mode to the shell.
 +++ b/linux-desktop/compositor/compositor_application.cpp
 @@ -611,6 +611,17 @@
      const bool standaloneSession = ownedShellExpected
-         && qEnvironmentVariable("MACOS_DESKTOP_SESSION_MODE") == QStringLiteral("standalone");
+         && qEnvironmentVariable("PLAOS_DESKTOP_SESSION_MODE") == QStringLiteral("standalone");
      auto *control = new CompositorControl(registry, m_epoch, m_token, &compositor);
 +    if (ime) {
 +        // Send only the source, never composition text or surrounding text.
@@ -287,7 +287,7 @@ Use the built-in Plaos text-input-v3 engine and publish its mode to the shell.
  
  #include <QDir>
  #include <QGuiApplication>
-+#ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
++#ifdef PLAOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
 +#include "applications/qt_compositor_backend.h"
 +#endif
  #include "../planux_typography.h"
@@ -297,26 +297,26 @@ Use the built-in Plaos text-input-v3 engine and publish its mode to the shell.
      // Context models outlive the QML engine, including capture/normal exit.
      TouchpadGestureSettings touchpadGestureSettings;
      QQmlApplicationEngine engine;
-+#ifdef MACOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
++#ifdef PLAOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
 +    if (qtCompositorSession)
 +        engine.rootContext()->setContextProperty(QStringLiteral("plaosInput"), windowModel.qtCompositorBackend());
 +#endif
      QVariantMap runningComponents;
      if (standaloneShell) {
-         const auto identity = qgetenv("MACOS_DESKTOP_RUNNING_COMPONENTS");
+         const auto identity = qgetenv("PLAOS_DESKTOP_RUNNING_COMPONENTS");
 --- a/linux-desktop/CMakeLists.txt
 +++ b/linux-desktop/CMakeLists.txt
 @@ -308,6 +308,8 @@
-         qml/MacosDesktop/DesktopWorkspace.qml
-         qml/MacosDesktop/TopBar.qml
-         qml/MacosDesktop/StatusTrigger.qml
-+        qml/MacosDesktop/InputSourceTrigger.qml
-+        qml/MacosDesktop/InputSourcePopup.qml
-         qml/MacosDesktop/StatusPopupFrame.qml
-         qml/MacosDesktop/StatusNotifierTray.qml
-         qml/MacosDesktop/StatusNotifierMenu.qml
---- a/linux-desktop/qml/MacosDesktop/TopBar.qml
-+++ b/linux-desktop/qml/MacosDesktop/TopBar.qml
+         qml/PlaosDesktop/DesktopWorkspace.qml
+         qml/PlaosDesktop/TopBar.qml
+         qml/PlaosDesktop/StatusTrigger.qml
++        qml/PlaosDesktop/InputSourceTrigger.qml
++        qml/PlaosDesktop/InputSourcePopup.qml
+         qml/PlaosDesktop/StatusPopupFrame.qml
+         qml/PlaosDesktop/StatusNotifierTray.qml
+         qml/PlaosDesktop/StatusNotifierMenu.qml
+--- a/linux-desktop/qml/PlaosDesktop/TopBar.qml
++++ b/linux-desktop/qml/PlaosDesktop/TopBar.qml
 @@ -581,6 +581,7 @@
                  var trayPoint = statusNotifierTray.mapToItem(bar, trayRect.x, trayRect.y)
                  rects.push(Qt.rect(trayPoint.x, trayPoint.y, trayRect.width, trayRect.height))
@@ -338,8 +338,8 @@ Use the built-in Plaos text-input-v3 engine and publish its mode to the shell.
          StatusTrigger {
              id: wifiStatusTrigger
              objectName: "wifiStatusTrigger"
---- a/linux-desktop/qml/MacosDesktop/AppRoot.qml
-+++ b/linux-desktop/qml/MacosDesktop/AppRoot.qml
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
 @@ -197,6 +197,7 @@
      readonly property bool compositorPanelStateAvailable: root.shellController
          && typeof root.shellController.stateFor === "function"
@@ -364,7 +364,7 @@ Use the built-in Plaos text-input-v3 engine and publish its mode to the shell.
      WifiStatusPopup {
          id: wifiStatusPopup
 --- /dev/null
-+++ b/linux-desktop/qml/MacosDesktop/InputSourceTrigger.qml
++++ b/linux-desktop/qml/PlaosDesktop/InputSourceTrigger.qml
 @@ -0,0 +1,27 @@
 +import QtQuick
 +
@@ -394,10 +394,10 @@ Use the built-in Plaos text-input-v3 engine and publish its mode to the shell.
 +    }
 +}
 --- /dev/null
-+++ b/linux-desktop/qml/MacosDesktop/InputSourcePopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/InputSourcePopup.qml
 @@ -0,0 +1,112 @@
 +import QtQuick
-+import MacosDesktop.WindowControls
++import PlaosDesktop.WindowControls
 +
 +FocusScope {
 +    id: menu

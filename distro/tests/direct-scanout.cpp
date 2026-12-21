@@ -25,7 +25,7 @@ static void testLeases()
     QList<uint32_t> removed;
     auto remove = [&](uint32_t fb) { removed.append(fb); };
     auto submit = [&](int n, bool imported, bool accepted) {
-        MacosDirectBuffer b;
+        PlaosDirectBuffer b;
         b.fd = n;
         b.lease = &released[n];
         b.release = [](void *value) { ++*static_cast<int *>(value); };

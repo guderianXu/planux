@@ -13,7 +13,7 @@ Use packaged Planux artwork when the Dock has no supplied app icon.
      set_source_files_properties(data/assets/${dock_asset}.svg PROPERTIES QT_RESOURCE_ALIAS "${dock_asset}.svg")
 +    list(APPEND dock_artwork data/assets/${dock_asset}.svg)
  endforeach()
- qt_add_resources(macos-desktop-shell fallback_assets
+ qt_add_resources(plaos-desktop-shell fallback_assets
      PREFIX "/assets/fallback"
 -    FILES data/assets/fallback.svg data/assets/dock-trash.svg data/assets/dock-trash-full.svg
 -          data/assets/dock-folder.svg data/assets/dock-file.svg data/assets/dock-text-editor.svg
@@ -21,9 +21,9 @@ Use packaged Planux artwork when the Dock has no supplied app icon.
 +    FILES data/assets/fallback.svg ${dock_artwork}
  )
  
- qt_add_resources(macos-desktop-shell fixture_assets
---- a/linux-desktop/qml/MacosDesktop/DockTile.qml
-+++ b/linux-desktop/qml/MacosDesktop/DockTile.qml
+ qt_add_resources(plaos-desktop-shell fixture_assets
+--- a/linux-desktop/qml/PlaosDesktop/DockTile.qml
++++ b/linux-desktop/qml/PlaosDesktop/DockTile.qml
 @@ -39,7 +39,24 @@
          var point=visualRect.mapToGlobal(rect.x,rect.y)
          return Qt.rect(point.x,point.y,rect.width,rect.height)

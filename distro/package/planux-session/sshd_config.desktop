@@ -1,0 +1,21 @@
+Port 22
+AddressFamily inet
+ListenAddress 0.0.0.0
+PidFile /run/planux-sshd.pid
+HostKey /etc/ssh/ssh_host_ed25519_key
+AuthorizedKeysFile /etc/ssh/planux_authorized_keys
+AllowGroups planux
+PermitRootLogin no
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+StrictModes yes
+AllowAgentForwarding no
+AllowTcpForwarding local
+PermitOpen localhost:* 127.0.0.1:* [::1]:*
+AllowStreamLocalForwarding no
+X11Forwarding no
+PermitTunnel no
+Subsystem sftp internal-sftp
