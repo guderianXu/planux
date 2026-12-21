@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "power.h"
+#include "idle-epp.h"
 #include "desktop-account.h"
 
 #include <errno.h>
@@ -219,12 +220,15 @@ int main(int argc, char **argv)
     time_t next_check = 0, retry_at = 0, last_activity = awake_time();
     int critical_handled = 0, activity_present = 0;
     struct battery battery = {0};
+    struct idle_epp epp = {0};
+    int low_load = 0;
 
     for (;;) {
         time_t now = awake_time();
         if (now >= next_check) {
             scan_inputs(polls, inputs);
             battery = power_battery();
+            low_load = idle_load_low();
             if (!battery.critical) critical_handled = 0;
             next_check = now + CHECK_SECONDS;
         }
@@ -244,9 +248,14 @@ int main(int argc, char **argv)
         if (any_activity && any_lid && !activity_present) last_activity = now;
         activity_present = any_activity && any_lid;
 
+        int quiet = any_activity && low_load && now - last_activity >= (battery.discharging ? 20 : 60);
+        idle_update(&epp, quiet && idle_matches("/sys/firmware/acpi/platform_profile", "balanced")
+                    && idle_matches("/sys/devices/system/cpu/intel_pstate/status", "active"),
+                    IDLE_POLICIES);
         int critical = battery.critical && !critical_handled && now >= retry_at;
         int inactive = activity_present && now - last_activity >= delay && now >= retry_at;
         if ((critical || inactive) && power_can_hibernate()) {
+            idle_update(&epp, 0, IDLE_POLICIES);
             fprintf(stderr, "Planux: hibernating (%s)\n",
                     critical ? "critical battery" : "inactivity");
             if (sleep_with_lock(desktop_lock, HIBERNATE_SESSION, NULL) < 0) {
@@ -260,6 +269,7 @@ int main(int argc, char **argv)
             continue;
         }
         if (lid >= 0) {
+            idle_update(&epp, 0, IDLE_POLICIES);
             fprintf(stderr, "Planux: lid closed, suspending\n");
             int result = sleep_with_lock(desktop_lock, SUSPEND_LID, &polls[lid].fd);
             if (result < 0)

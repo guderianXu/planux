@@ -77,6 +77,10 @@ for api in "${apis[@]}"; do
     esac
     sed "s/GraphicsInfo.Vulkan/GraphicsInfo.$expected/g" "$source_qml" > tst_idle.qml
     echo "Testing $api"
+    if [[ $mode == test && $api == software ]]; then
+        cp "$root/distro/tests/monitor-idle.qml" tst_monitor_idle.qml
+        timeout 20 xvfb-run -a "$runner" -import "$work/linux-desktop/qml" -input "$work/tst_monitor_idle.qml"
+    fi
     command=("$runner" -import "$work/linux-desktop/qml" -input "$work/tst_idle.qml")
     if [[ $mode != test ]]; then
         command=(python3 "$root/distro/tests/desktop-idle-profile.py" "${command[@]}")

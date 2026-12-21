@@ -1,0 +1,81 @@
+--- a/linux-desktop/qml/PlaosDesktop/ActivityMonitorChart.qml
++++ b/linux-desktop/qml/PlaosDesktop/ActivityMonitorChart.qml
+@@ -40,7 +40,6 @@
+     onRollingChanged: if (rolling) advanceViewport()
+     Timer {
+-        // On the 60-second axis, each step shifts a typical footer by less than
+-        // one logical pixel. Cap window updates even on high-refresh outputs.
+-        interval: 40
++        // Advance by about one plot pixel. Keep the sampling clock independent.
++        interval: Math.max(40, Math.min(250, Math.floor(chart.rollingWindowMs / Math.max(1, plotViewport.width))))
+         repeat: true
+         running: chart.rolling && chart.renderingEnabled && chart.visible && chart.hasValues && chart.clock !== null
+--- a/linux-desktop/qml/PlaosDesktop/ActivityMonitorCpuHistoryWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/ActivityMonitorCpuHistoryWindow.qml
+@@ -21,8 +21,9 @@
+         // Every card shares one time axis and one scene update. The charts
+         // translate their retained textures without requesting Canvas work.
+-        interval: 40
++        // Each of the four columns spans a minute. All cards share this clock.
++        interval: Math.max(40, Math.min(250, Math.floor(60000 * 4 / Math.max(1, panel.width))))
+         repeat: true
+         triggeredOnStart: true
+-        running: panel.presentationVisible && panel.hasCpuClock && !panel.paused
++        running: panel.presentationVisible && panel.hasCpuClock && !panel.paused && panel.cores.length > 0
+         onTriggered: panel.viewportEndMs = panel.model.cpuLoadClockMs() - 650
+     }
+--- a/linux-desktop/src/monitor/proc_sampler.h
++++ b/linux-desktop/src/monitor/proc_sampler.h
+@@ -10,3 +10,4 @@
+ namespace Monitor {
++void placeBackgroundSampler();
+ struct IoCounters { quint64 read=0, written=0; };
+ struct ProcessSample {
+--- a/linux-desktop/src/monitor/proc_sampler.cpp
++++ b/linux-desktop/src/monitor/proc_sampler.cpp
+@@ -11,2 +11,3 @@
+ #include <unistd.h>
++#include <sched.h>
+ #include <sys/syscall.h>
+@@ -64,4 +65,25 @@
+ QHash<QString,IoCounters> parseNetdev(const QByteArray& bytes){QHash<QString,IoCounters> map;for(auto line:bytes.split('\n')){int colon=line.lastIndexOf(':');if(colon<1)continue;auto f=line.mid(colon+1).simplified().split(' ');IoCounters io;if(f.size()<16||!number(f[0],io.read)||!number(f[8],io.written))continue;QString name=QString::fromLatin1(line.left(colon).trimmed());if(name.contains('/')||name=="..")continue;map[name]=io;}return map;}
+ bool parseMemoryPressure(const QByteArray& bytes,double& some,double& full){bool hasSome=false,hasFull=false;for(auto line:bytes.split('\n')){auto fields=line.simplified().split(' ');if(fields.size()<2||(fields[0]!="some"&&fields[0]!="full"))continue;for(int i=1;i<fields.size();i++)if(fields[i].startsWith("avg10=")){bool ok=false;double value=fields[i].mid(6).toDouble(&ok);if(!ok||!std::isfinite(value)||value<0||value>100)return false;if(fields[0]=="some"){some=value;hasSome=true;}else{full=value;hasFull=true;}}}return hasSome&&hasFull;}
++// Only called on dedicated sampling threads, never on the UI or a shared pool.
++void placeBackgroundSampler()
++{
++    const auto performance = readText("/sys/bus/event_source/devices/cpu_core/cpus");
++    const auto efficiency = readText("/sys/bus/event_source/devices/cpu_atom/cpus");
++    if (performance.isEmpty() || efficiency.isEmpty()) return;
++    cpu_set_t allowed, target;
++    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) return;
++    CPU_ZERO(&target);
++    bool hybrid = false;
++    for (int i = 0; i < CPU_SETSIZE; ++i) {
++        if (!CPU_ISSET(i, &allowed)) continue;
++        const auto kind = cpuKindForMasks(performance, efficiency, i);
++        if (kind == "performance") hybrid = true;
++        else if (kind == "efficiency") CPU_SET(i, &target);
++        else return;
++    }
++    // An absent PMU, restricted cpuset or failed update leaves placement alone.
++    if (hybrid && CPU_COUNT(&target)) sched_setaffinity(0, sizeof(target), &target);
++}
++
+ ProcReader::ProcReader(QString procRoot,QString sysRoot,QString passwdPath):m_procRoot(std::move(procRoot)),m_sysRoot(std::move(sysRoot)),m_passwdPath(std::move(passwdPath)),m_clockTicks(int(sysconf(_SC_CLK_TCK))),m_pageSize(int(sysconf(_SC_PAGESIZE))){}
+ bool ProcReader::readProcess(int pid,ProcessSample& value,QString* error) const {
+--- a/linux-desktop/src/monitor/activity_monitor_model.cpp
++++ b/linux-desktop/src/monitor/activity_monitor_model.cpp
+@@ -202,4 +202,6 @@
+     for(auto value:qEnvironmentVariable("PLAOS_MONITOR_PROTECTED_PIDS").split(',',Qt::SkipEmptyParts)){bool ok=false;int pid=value.trimmed().toInt(&ok);if(ok&&pid>0)m_protectedPids.insert(pid);}
+     m_thread=WorkerLifetime::create();m_detailThread=WorkerLifetime::create();
++    if (sysRoot == "/sys" && procRoot == "/proc")
++        connect(m_thread, &QThread::started, &Monitor::placeBackgroundSampler);
+     auto* worker=new ActivityProcWorker(procRoot,sysRoot);m_worker=worker;worker->moveToThread(m_thread);connect(m_thread,&QThread::finished,worker,&QObject::deleteLater);
+     connect(worker,&ActivityProcWorker::sampled,this,&ActivityMonitorModel::acceptSnapshot,Qt::QueuedConnection);m_sampleTimer.setTimerType(Qt::CoarseTimer);connect(&m_sampleTimer,&QTimer::timeout,this,&ActivityMonitorModel::refresh);m_thread->setObjectName("ActivityMonitorProcSampler");m_thread->start();
+@@ -256,4 +258,6 @@
+             connect(cpuLoadWorker, &ActivityCpuLoadWorker::sampled, this, &ActivityMonitorModel::acceptCpuLoad,
+                     Qt::QueuedConnection);
++            if (m_chartSysRoot == "/sys" && m_cpuLoadProcRoot == "/proc")
++                connect(m_cpuLoadThread, &QThread::started, &Monitor::placeBackgroundSampler);
+             m_cpuLoadThread->start();
+         }
