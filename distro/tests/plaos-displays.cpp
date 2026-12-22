@@ -342,6 +342,7 @@ extern "C" int __wrap_drmModeAtomicCommit(int fd, drmModeAtomicReqPtr, uint32_t 
 {
     if (testingRate) {
         assert(fd == vrrDevice && liveBlobs == 1 && !cookie);
+        assert(flags == DRM_MODE_ATOMIC_TEST_ONLY || flags == 0);
         if (rejectRate || (needModeset && !(flags & DRM_MODE_ATOMIC_ALLOW_MODESET))) return -1;
         if (flags & DRM_MODE_ATOMIC_TEST_ONLY) return 0;
         if (rejectReal) return -1;
@@ -453,20 +454,34 @@ public:
             root.m_externalPending = true;
             assert(root.adaptRefresh(true) == R::Busy);
             root.m_externalPending = false;
+            const auto fresh = root.m_route;
+            needModeset = true;
+            assert(root.adaptRefresh(true) == R::Rejected && root.refreshRate() == 144);
+            assert(!liveBlobs && !rateChanges);
+            needModeset = false;
+            assert(root.adaptRefresh(true) == R::Inactive);
+            root.m_route = fresh;
             rejectRate = true;
             assert(root.adaptRefresh(true) == R::Rejected && root.refreshRate() == 144);
             rejectRate = false;
+            root.m_route = fresh;
             rejectReal = true;
             assert(root.adaptRefresh(true) == R::Rejected && root.refreshRate() == 144);
             rejectReal = false;
+            assert(root.adaptRefresh(true) == R::Inactive && !liveBlobs && !rateChanges);
+            root.m_route = fresh;
             for (int i = 0; i < 100; ++i) {
-                needModeset = i % 2;
                 assert(root.adaptRefresh(true) == R::Changed && testedRate == 60);
                 assert(root.adaptRefresh(true) == R::Unchanged && root.refreshRate() == 60);
                 assert(root.adaptRefresh(false) == R::Changed && testedRate == 144);
                 assert(root.refreshRate() == 144 && !liveBlobs);
             }
             assert(rateChanges == 200);
+            assert(root.adaptRefresh(true) == R::Changed);
+            needModeset = true;
+            assert(root.adaptRefresh(false) == R::Rejected && root.refreshRate() == 60);
+            assert(!liveBlobs && rateChanges == 201);
+            needModeset = false;
             root.m_peers = peers;
             root.m_route = saved;
             root.m_mode = {};

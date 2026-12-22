@@ -119,7 +119,7 @@ void PlaosLinuxIntegration::watchDisplays()
             retries = 0;
             if (result == Result::Rejected) {
                 qWarning() << "Planux: refresh change rejected, keeping" << m_output->refreshRate();
-                rate->start(idle ? 60000 : 1500);
+                qApp->setProperty("planuxBatchIdleFrames", false);
                 return;
             }
             if (result == Result::Changed) {

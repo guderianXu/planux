@@ -150,7 +150,12 @@ DrmOutput::RateResult DrmOutput::adaptRefresh(bool idle)
             return drmModeAtomicCommit(fd, request.get(), flags, nullptr) == 0;
         });
     drmModeDestroyPropertyBlob(fd, blob);
-    if (!accepted) return RateResult::Rejected;
+    if (!accepted) {
+        // A panel advertising two modes need not support seamless switching.
+        // Keep the last committed timing and stop probing this route.
+        m_route.idleRefreshRejected = true;
+        return RateResult::Rejected;
+    }
     m_mode = target;
     return RateResult::Changed;
 }

@@ -117,6 +117,7 @@ struct Head {
     QString identity, setup;
     double requestedHz = 0;
     bool vrrCapable = false, vrrRequested = false;
+    bool idleRefreshRejected = false; // cleared by a fresh display plan
 };
 
 inline QString displayIdentity(const QByteArray &edid, const QString &connector)
