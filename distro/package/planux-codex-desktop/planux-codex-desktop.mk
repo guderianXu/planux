@@ -33,6 +33,7 @@ PLANUX_CODEX_DESKTOP_POST_RSYNC_HOOKS += PLANUX_CODEX_DESKTOP_PLAFOX
 
 define PLANUX_CODEX_DESKTOP_ACCOUNT_RETRY
 	patch -d "$(@D)" -p1 --forward --fuzz=0 < $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex-desktop/account-retry.patch
+	patch -d "$(@D)" -p1 --forward --fuzz=0 < $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex-desktop/background-poll.patch
 endef
 PLANUX_CODEX_DESKTOP_POST_RSYNC_HOOKS += PLANUX_CODEX_DESKTOP_ACCOUNT_RETRY
 

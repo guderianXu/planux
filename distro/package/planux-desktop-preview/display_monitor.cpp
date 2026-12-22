@@ -1,5 +1,6 @@
 #include "platform_integration.h"
 #include "platform_screen.h"
+#include "idle_refresh.h"
 #include "vulkan_output_platform.h"
 #include <qpa/qwindowsysteminterface.h>
 #include <QGuiApplication>
@@ -81,6 +82,59 @@ void PlaosLinuxIntegration::watchDisplays()
         if (m_wakePending || m_output->paused()) queueResume();
         else reloadDisplays(false);
     });
+    // Input arrives on the platform thread before Qt dispatch. Do not do
+    // a blocking KMS operation inside libinput, or poll once per mouse move.
+    if (qEnvironmentVariable("PLANUX_IDLE_REFRESH") != "0") {
+        auto *rate = new QTimer(context);
+        rate->setSingleShot(true);
+        rate->setTimerType(Qt::PreciseTimer);
+        auto last = std::make_shared<QElapsedTimer>();
+        last->start();
+        QObject::connect(m_input.data(), &InputBackend::userActivity, context, [last, rate] {
+            const bool wake = last->elapsed() >= PlanuxDisplay::idleDelayMs;
+            last->restart();
+            if (wake || !rate->isActive()) {
+                qApp->setProperty("planuxBatchIdleFrames", false);
+                rate->start(0);
+            }
+        });
+        QObject::connect(rate, &QTimer::timeout, context, [this, last, rate, retries=0]() mutable {
+            if (m_failed || m_destroying || !m_output || !m_input) return;
+            if (m_initializing || m_reloading || m_wakePending || m_waitingDisplays ||
+                m_output->paused() || m_output->scanoutSealed() || m_lock->locked() ||
+                !m_logind->allDevicesAvailable() || m_probeTimer->isActive()) {
+                qApp->setProperty("planuxBatchIdleFrames", false);
+                rate->start(1000);
+                return;
+            }
+            const auto elapsed = last->elapsed();
+            const bool idle = elapsed >= PlanuxDisplay::idleDelayMs;
+            using Result = DrmOutput::RateResult;
+            const auto result = m_output->adaptRefresh(idle);
+            if (result == Result::Busy) {
+                // Prefer the next vblank to interrupting an in-flight page flip.
+                rate->start(++retries <= 8 ? 18 : 1000);
+                return;
+            }
+            retries = 0;
+            if (result == Result::Rejected) {
+                qWarning() << "Planux: refresh change rejected, keeping" << m_output->refreshRate();
+                rate->start(idle ? 60000 : 1500);
+                return;
+            }
+            if (result == Result::Changed) {
+                const auto outputs = m_output->outputStatus().toVariantList();
+                qApp->setProperty("planuxOutputs", outputs);
+                if (m_displayWindow) m_displayWindow->setProperty("planuxOutputs", outputs);
+                if (auto *screen = m_screen->screen())
+                    QWindowSystemInterface::handleScreenRefreshRateChange(screen, m_output->pacingRate());
+                writeState(m_lastState);
+            }
+            qApp->setProperty("planuxBatchIdleFrames", idle && result != Result::Inactive);
+            if (!idle) rate->start(int(PlanuxDisplay::idleDelayMs - elapsed));
+        });
+        rate->start(PlanuxDisplay::idleDelayMs);
+    }
     auto *settle = new QTimer(context);
     settle->setInterval(240);
     QObject::connect(settle, &QTimer::timeout, context, [this, settle, debounce = PlanuxDisplay::Debounce{}]() mutable {

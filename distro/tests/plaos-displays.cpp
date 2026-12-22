@@ -1,4 +1,5 @@
 #include "drm_output.h"
+#include "idle_refresh.h"
 #include <QCoreApplication>
 #include <QTemporaryDir>
 #include <cassert>
@@ -224,6 +225,8 @@ struct ModifierBlob {
 uint32_t videoPrimary = 42;
 int rejectFlip;
 int commits;
+bool testingRate, rejectRate, needModeset, rejectReal;
+int liveBlobs, rateChanges, testedRate;
 }
 
 extern "C" int __wrap_drmSetClientCap(int, uint64_t cap, uint64_t)
@@ -279,7 +282,7 @@ extern "C" drmModeObjectPropertiesPtr __wrap_drmModeObjectGetProperties(int fd, 
     p->count_props = 1;
     p->props = static_cast<uint32_t *>(calloc(1,sizeof(uint32_t)));
     p->prop_values = static_cast<uint64_t *>(calloc(1,sizeof(uint64_t)));
-    p->props[0]=54;
+    p->props[0]=testingRate ? 55 : 54;
     p->prop_values[0]=vrrState;
     return p;
 }
@@ -307,7 +310,7 @@ extern "C" drmModePropertyPtr __wrap_drmModeGetProperty(int, uint32_t id)
     constexpr const char *names[] = {"type","zpos","alpha","rotation","FB_ID","CRTC_ID",
         "CRTC_X","CRTC_Y","CRTC_W","CRTC_H","SRC_X","SRC_Y","SRC_W","SRC_H",
         "COLOR_ENCODING","COLOR_RANGE","IN_FORMATS"};
-    strcpy(p->name,id==54 ? "VRR_ENABLED" : names[id-200]);
+    strcpy(p->name,id==55 ? "MODE_ID" : id==54 ? "VRR_ENABLED" : names[id-200]);
     if (id==202+VideoPlane::Count) p->flags=DRM_MODE_PROP_BLOB;
     else if (id>=200+VideoPlane::Count) {
         const bool encoding=id==200+VideoPlane::Count;
@@ -321,8 +324,30 @@ extern "C" drmModePropertyPtr __wrap_drmModeGetProperty(int, uint32_t id)
     }
     return p;
 }
+extern "C" int __wrap_drmModeCreatePropertyBlob(int fd, const void *data, size_t size, uint32_t *id)
+{
+    assert(testingRate && fd == vrrDevice && size == sizeof(drmModeModeInfo));
+    testedRate = qRound(modeHz(*static_cast<const drmModeModeInfo *>(data)));
+    ++liveBlobs;
+    *id = 18;
+    return 0;
+}
+extern "C" int __wrap_drmModeDestroyPropertyBlob(int fd, uint32_t id)
+{
+    assert(fd == vrrDevice && id == 18 && liveBlobs == 1);
+    --liveBlobs;
+    return 0;
+}
 extern "C" int __wrap_drmModeAtomicCommit(int fd, drmModeAtomicReqPtr, uint32_t flags, void *cookie)
 {
+    if (testingRate) {
+        assert(fd == vrrDevice && liveBlobs == 1 && !cookie);
+        if (rejectRate || (needModeset && !(flags & DRM_MODE_ATOMIC_ALLOW_MODESET))) return -1;
+        if (flags & DRM_MODE_ATOMIC_TEST_ONLY) return 0;
+        if (rejectReal) return -1;
+        ++rateChanges;
+        return 0;
+    }
     if (fd==videoDevice) {
         if (flags==DRM_MODE_ATOMIC_TEST_ONLY) {
             assert(!cookie);
@@ -409,6 +434,44 @@ public:
         root.watchGroup();
         vrrDevice = root.deviceFd();
         root.m_route.name = "mock-eDP-1";
+        {
+            using R = DrmOutput::RateResult;
+            testingRate = atomicAvailable = true;
+            auto peers = root.m_peers;
+            auto saved = root.m_route;
+            auto fast = mode(1920,1080,144), slow = mode(1920,1080,60);
+            fast.clock = 307296;
+            slow.clock = 128040;
+            root.m_route.internal = true;
+            root.m_route.mode = root.m_mode = fast;
+            root.m_route.modes = {fast,slow};
+            assert(root.adaptRefresh(true) == R::Inactive);
+            root.m_peers.clear();
+            root.m_route.requestedHz = 144;
+            assert(root.adaptRefresh(true) == R::Inactive);
+            root.m_route.requestedHz = 0;
+            root.m_externalPending = true;
+            assert(root.adaptRefresh(true) == R::Busy);
+            root.m_externalPending = false;
+            rejectRate = true;
+            assert(root.adaptRefresh(true) == R::Rejected && root.refreshRate() == 144);
+            rejectRate = false;
+            rejectReal = true;
+            assert(root.adaptRefresh(true) == R::Rejected && root.refreshRate() == 144);
+            rejectReal = false;
+            for (int i = 0; i < 100; ++i) {
+                needModeset = i % 2;
+                assert(root.adaptRefresh(true) == R::Changed && testedRate == 60);
+                assert(root.adaptRefresh(true) == R::Unchanged && root.refreshRate() == 60);
+                assert(root.adaptRefresh(false) == R::Changed && testedRate == 144);
+                assert(root.refreshRate() == 144 && !liveBlobs);
+            }
+            assert(rateChanges == 200);
+            root.m_peers = peers;
+            root.m_route = saved;
+            root.m_mode = {};
+            testingRate = atomicAvailable = false;
+        }
         root.m_route.vrrRequested = true;
         root.configureVrr();
         assert(!root.m_vrrAvailable && !commits);

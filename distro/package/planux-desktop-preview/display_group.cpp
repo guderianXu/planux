@@ -1,5 +1,6 @@
 #include "drm_output.h"
 #include "output_selection.h"
+#include "idle_refresh.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -119,6 +120,39 @@ bool probe(const QString &path, const LogindDevice &device, QVector<PlanuxDispla
     }
     return true;
 }
+}
+
+DrmOutput::RateResult DrmOutput::adaptRefresh(bool idle)
+{
+    const auto *slow = PlanuxDisplay::idleTiming(m_route, outputCount(), m_vrrApplied);
+    if (!slow || !hasCurrentDevice() || !m_modeSet || m_changing || m_paused ||
+        m_quiescing || m_scanoutSealed || m_planuxLocked || m_localRendering)
+        return RateResult::Inactive;
+    const auto &target = idle ? *slow : m_route.mode;
+    if (qAbs(PlanuxDisplay::modeHz(target) - refreshRate()) < .1)
+        return RateResult::Unchanged;
+    if (!canQueueFrame() || m_pendingFlipCookie || m_submitted || m_mailbox || !m_pendingHeads.isEmpty())
+        return RateResult::Busy;
+
+    // Change MODE_ID only. No framebuffer replacement, no seat handoff, and
+    // no publication of the new clock until the kernel accepts the commit.
+    const int fd = deviceFd();
+    if (drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1)) return RateResult::Rejected;
+    const auto property = kmsProperty(fd, m_crtc, DRM_MODE_OBJECT_CRTC, "MODE_ID");
+    uint32_t blob = 0;
+    if (!property.id || drmModeCreatePropertyBlob(fd, &target, sizeof(target), &blob))
+        return RateResult::Rejected;
+    std::unique_ptr<drmModeAtomicReq, decltype(&drmModeAtomicFree)> request(
+        drmModeAtomicAlloc(), drmModeAtomicFree);
+    const bool accepted = request &&
+        drmModeAtomicAddProperty(request.get(), m_crtc, property.id, blob) >= 0 &&
+        PlanuxDisplay::applyTiming([&](unsigned flags) {
+            return drmModeAtomicCommit(fd, request.get(), flags, nullptr) == 0;
+        });
+    drmModeDestroyPropertyBlob(fd, blob);
+    if (!accepted) return RateResult::Rejected;
+    m_mode = target;
+    return RateResult::Changed;
 }
 
 void DrmOutput::configureVrr(bool restore)

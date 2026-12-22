@@ -1,0 +1,71 @@
+--- a/qml/session/Client.qml
++++ b/qml/session/Client.qml
+@@ -461,9 +461,9 @@
+         }
+     }
+     Timer {
++        id: deadlines
+         interval: 1000
+         repeat: true
+-        running: true
+         onTriggered: {
+             for (let id in client.calls)
+                 if (client.calls[id].deadline < Date.now())
+@@ -532,7 +532,9 @@
+                             readOnly:readOnlyWorkspace})
+     }
+     Timer {
+-        interval: 8000; running: client.foreground; repeat: true
++        // Background listing is advisory. Keep handoff, deadlines and live streams independent.
++        interval: Qt.application.state === Qt.ApplicationActive ? 8000 : 60000
++        running: client.foreground; repeat: true
+         onTriggered: {
+             bridge.refreshProjects()
+             if (!client.online || client.busy || client.loginPending) return
+@@ -561,6 +563,7 @@
+         online = false
+         connecting = false
+         busy = false
++        deadlines.stop()
+         calls = ({})
+         approvals = []
+         tools = []
+@@ -583,6 +586,7 @@
+     function call(method, params, done, failed) {
+         let id = ++sequence
+         calls[id] = {method:method, done:done, failed:failed, deadline:Date.now()+45000}
++        if (!deadlines.running) deadlines.start()
+         bridge.send({method:method, id:id, params:params})
+     }
+     function dispatch(msg) {
+@@ -602,6 +606,7 @@
+         let task = calls[msg.id]
+         if (!task) return
+         delete calls[msg.id]
++        if (!Object.keys(calls).length) deadlines.stop()
+         if (msg.error) {
+             const message = Conversation.serviceError(msg.error.message)
+             if (task.failed) task.failed(message)
+@@ -1331,7 +1336,8 @@
+         })
+     }
+     Timer {
+-        interval: 1600; repeat: true
++        interval: Qt.application.state === Qt.ApplicationActive || client.following ? 1600 : 8000
++        repeat: true
+         running: client.foreground && client.online && !!client.thread && !client.busy && !client.loginPending
+         onTriggered: {
+             const id=client.thread
+--- a/qml/session/Quota.qml
++++ b/qml/session/Quota.qml
+@@ -145,7 +145,9 @@
+     }
+     readonly property bool imminent: [outlook.target,...windows.map(w=>w.reset)].some(t=>t*1000>now && t*1000-now<=900000)
+     Timer {
+-        running: quota.available && !!quota.backend; repeat: true; interval: 1000
++        running: quota.available && !!quota.backend; repeat: true
++        interval: Qt.application.state === Qt.ApplicationActive ? 1000 : 15000
++        onIntervalChanged: if (running && interval === 1000) quota.now = Date.now()
+         onTriggered: {
+             quota.now=Date.now()
+             if (quota.outlook.target && quota.outlook.target*1000<=quota.now) {

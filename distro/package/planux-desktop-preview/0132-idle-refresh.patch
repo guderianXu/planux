@@ -1,0 +1,56 @@
+--- a/linux-desktop/native-session/drm_output.h
++++ b/linux-desktop/native-session/drm_output.h
+@@ -84,6 +84,8 @@
+     quint64 skippedPixelCopies() const { return m_skippedPixelCopies; }
+     QJsonObject timingTelemetry() const;
+     QString cursorMode() const { return m_cursorFailed ? QStringLiteral("software-failed") : (m_cursorSupported ? (m_cursorActive ? QStringLiteral("hardware") : QStringLiteral("hardware-ready")) : QStringLiteral("software-unsupported")); }
++    enum class RateResult { Inactive, Unchanged, Busy, Rejected, Changed };
++    RateResult adaptRefresh(bool idle);
+     double refreshRate() const;
+     double pacingRate() const {
+         double rate = refreshRate();
+--- a/linux-desktop/native-session/input_backend.cpp
++++ b/linux-desktop/native-session/input_backend.cpp
+@@ -858,6 +858,8 @@
+     const auto type = libinput_event_get_type(event);
+     if (m_lock && m_lock->locked() && type != LIBINPUT_EVENT_KEYBOARD_KEY
+         && type != LIBINPUT_EVENT_DEVICE_ADDED && type != LIBINPUT_EVENT_DEVICE_REMOVED) return;
++    if (type != LIBINPUT_EVENT_DEVICE_ADDED && type != LIBINPUT_EVENT_DEVICE_REMOVED)
++        emit userActivity();
+     if (m_nativeTransport) m_nativeTransport->observeEvent(type);
+     switch (libinput_event_get_type(event)) {
+     case LIBINPUT_EVENT_DEVICE_ADDED:
+--- a/linux-desktop/native-session/input_backend.h
++++ b/linux-desktop/native-session/input_backend.h
+@@ -83,6 +83,7 @@
+ #endif
+
+ signals:
++    void userActivity();
+     void motionCountChanged();
+
+ private slots:
+--- a/linux-desktop/compositor/compositor_vulkan_renderer.cpp
++++ b/linux-desktop/compositor/compositor_vulkan_renderer.cpp
+@@ -491,6 +491,10 @@
+     m_outputContract = contract;
+     m_size = QSize(int(size->width), int(size->height));
+     m_deadline.setRefreshMilliHz(size->refresh_millihz);
++    if (auto *screen = QGuiApplication::primaryScreen())
++        connect(screen, &QScreen::refreshRateChanged, this, [this](qreal hz) {
++            if (hz > 0) m_deadline.setRefreshMilliHz(qRound(hz * 1000));
++        });
+     if (m_window) m_window->resize(m_size);
+     contract->set_input_target(contract->platform, m_window);
+     contract->set_callbacks(contract->platform, {
+@@ -1763,5 +1767,9 @@
+         // Floor rather than ceil: sub-millisecond precision must not push work
+         // past the measured deadline. No presentation phase means immediate.
+-        m_frameTimer->start(m_nativeOutput ? int(delay / 1'000'000) : 1);
++        // Latch nearby idle damage together without losing frame callbacks.
++        // Input clears this flag before dispatch. Never poll a clean scene.
++        const bool batch = m_nativeOutput && qApp->property("planuxBatchIdleFrames").toBool();
++        const int wait = qMax(batch ? 6 : 0, int(delay / 1'000'000));
++        m_frameTimer->start(m_nativeOutput ? wait : 1);
+     }
+ }
