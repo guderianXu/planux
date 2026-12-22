@@ -1,0 +1,51 @@
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
+@@ -58,6 +58,21 @@
+     readonly property bool standaloneSession: typeof waylandShell !== "undefined" && waylandShell.standaloneSession === true
+     property var bluetoothController: linuxServices.bluetoothController
+     property var runtimeServiceSnapshot: ({})
++    // The service snapshot is a startup probe. Follow the existing battery
++    // sampler without copying its history into every desktop widget.
++    readonly property var livePower: {
++        const sample = typeof desktopSettings !== "undefined" && desktopSettings
++                       ? desktopSettings.batteryState : null
++        if (!sample || typeof sample.status === "undefined")
++            return (root.runtimeServiceSnapshot || {}).power || ({})
++        const valid = sample.available === true && typeof sample.percent === "number"
++                      && isFinite(sample.percent) && sample.percent >= 0 && sample.percent <= 100
++        const battery = {name: sample.device, percent: valid ? sample.percent : -1,
++                         state: valid ? sample.status : ""}
++        return {service: "power", available: valid, busy: false,
++                percent: valid ? sample.percent : null, state: battery.state,
++                batteries: valid ? [battery] : [], profile: "", errorText: sample.error || ""}
++    }
+     onRuntimeServiceSnapshotChanged: {
+         const preferences = runtimeServiceSnapshot.accessibility || ({})
+         ThemeTokens.reduceTransparency = preferences.reduceTransparency === true
+@@ -1164,6 +1179,7 @@
+         previewStateObject: dockPreviewState
+         serviceSnapshot: {
+             var merged = Object.assign({}, root.runtimeServiceSnapshot || ({}))
++            merged.power = root.livePower
+             var widget = root.widgetDataSnapshot || ({})
+             merged.cpu = {percent: widget.cpuPercent, available: widget.cpuAvailable === true}
+             merged.memory = {percent: widget.memoryPercent, available: widget.memoryAvailable === true,
+--- a/linux-desktop/qml/PlaosDesktop/BatteryStatusPopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/BatteryStatusPopup.qml
+@@ -12,8 +12,14 @@
+     readonly property string profileText: profileState.available !== true ? "电源模式不可用"
+         : "电源模式：" + ({"balanced":"平衡", "power-saver":"低电量模式", "performance":"高性能"}[profileState.profile] || "未知")
+             + (profileState.busy === true ? " · 正在确认…" : profileState.error ? " · 切换失败" : "")
+-    onPageActiveChanged: if (pageActive && typeof desktopSettings !== "undefined" && desktopSettings
+-        && typeof desktopSettings.refreshPowerProfiles === "function") desktopSettings.refreshPowerProfiles()
++    onPageActiveChanged: {
++        if (!pageActive || typeof desktopSettings === "undefined" || !desktopSettings) return
++        // The battery domain also refreshes power profiles.
++        if (typeof desktopSettings.refreshDomain === "function")
++            desktopSettings.refreshDomain("battery")
++        else if (typeof desktopSettings.refreshPowerProfiles === "function")
++            desktopSettings.refreshPowerProfiles()
++    }
+     signal settingsRequested()
+     accessibleName: "电池详情"
+     width: 286
