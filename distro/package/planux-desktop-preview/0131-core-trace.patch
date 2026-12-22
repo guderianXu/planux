@@ -1,0 +1,286 @@
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -211,6 +211,7 @@
+     src/finder/text_editor_metrics.h
+     src/monitor/activity_monitor_model.cpp
+     src/monitor/activity_monitor_model.h
++    src/monitor/core_trace.h
+     src/monitor/cpu_history_projection.h
+     src/monitor/activity_monitor_preferences.cpp
+     src/monitor/activity_monitor_preferences.h
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -56,6 +56,8 @@
+ #include "../planux_typography.h"
+ #include <QQmlContext>
+ #include <QQmlApplicationEngine>
++#include <QQmlComponent>
++#include "monitor/core_trace.h"
+ #include <QUrl>
+ #include <QVariantMap>
+ #include <QStringList>
+@@ -392,7 +394,18 @@
+     WindowTransitions windowTransitions(&app);
+     // Context models outlive the QML engine, including capture/normal exit.
+     TouchpadGestureSettings touchpadGestureSettings;
++    qmlRegisterType<CoreTrace>("Plaos.Monitor", 1, 0, "CoreTrace");
+     QQmlApplicationEngine engine;
++    QQmlComponent trace(&engine);
++    trace.setData(R"(import QtQuick
++import Plaos.Monitor 1.0
++CoreTrace {
++    samples: parent ? parent.rows : []
++})", QUrl());
++    if (trace.isReady())
++        engine.rootContext()->setContextProperty("nativeCoreTrace", &trace);
++    else
++        qWarning() << trace.errors();
+ #ifdef PLAOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT
+     if (qtCompositorSession)
+         engine.rootContext()->setContextProperty(QStringLiteral("plaosInput"), windowModel.qtCompositorBackend());
+--- a/linux-desktop/src/monitor/cpu_history_projection.h
++++ b/linux-desktop/src/monitor/cpu_history_projection.h
+@@ -87,4 +87,31 @@
+     for(const auto &id:ids)result.histories.insert(id,grouped.value(id));
+     return result;
+ }
++
++// Only the bounded, append-only source in ActivityMonitorModel calls this.
++// A missed worker reply, a topology change or a reset needs a full projection.
++inline CpuHistoryProjection appendCpuHistory(const QVariantList &history, const QVariantList &cores,
++    const QVariantMap &previous, const std::function<bool()> &cancelled = {})
++{
++    const auto rebuild = [&] { return projectCpuHistory(history, cores, cancelled); };
++    if (history.size() < 2 || history.size() > cpuHistorySampleLimit || previous.isEmpty())
++        return rebuild();
++    auto tail = projectCpuHistory({history.last()}, cores, cancelled);
++    if (tail.cancelled || !tail.error.isEmpty()) return tail;
++    if (tail.histories.keys() != previous.keys()) return rebuild();
++    const auto last = history.at(history.size()-2).toMap().value("monotonicMs").toLongLong();
++    const auto first = history.first().toMap().value("monotonicMs").toLongLong();
++    for (auto it = tail.histories.begin(); it != tail.histories.end(); ++it) {
++        if (cancelled && cancelled()) return {{}, {}, true};
++        auto rows = previous.value(it.key()).toList();
++        const auto skip = rows.size() - history.size() + 1;
++        if (skip < 0 || rows.last().toMap().value("monotonicMs").toLongLong() != last
++            || rows.at(skip).toMap().value("monotonicMs").toLongLong() != first)
++            return rebuild();
++        if (skip) rows.remove(0, skip);
++        rows.append(it.value().toList().first());
++        it.value() = std::move(rows);
++    }
++    return tail;
+ }
++}
+--- a/linux-desktop/src/monitor/activity_monitor_model.cpp
++++ b/linux-desktop/src/monitor/activity_monitor_model.cpp
+@@ -281,7 +281,9 @@
+     m_idleSampling = idle;
+     // Never restart paused/hidden samplers or reset the user's selected period.
+     m_cpuLoadTimer.setTimerType(idle ? Qt::CoarseTimer : Qt::PreciseTimer);
+-    m_cpuLoadTimer.setInterval(idle ? 2000 : cpuLoadIntervalMs);
++    // A minute across a four-column card spans about 3 px/s. Batch idle
++    // updates to reduce GPU wakeups, immediately resume 500 ms on input.
++    m_cpuLoadTimer.setInterval(idle ? 2500 : cpuLoadIntervalMs);
+     if (m_sampleTimer.isActive()) m_sampleTimer.setInterval(samplePeriod());
+     if (!idle) {
+         if (m_sampleTimer.isActive()) refresh();
+@@ -619,8 +621,9 @@
+ void ActivityMonitorModel::requestCpuCoreHistory(){
+     if(!m_cpuCoreHistoryEnabled)return;
+     const auto history=m_cpuCoreSource,cores=m_cpuCoreTopology;
+-    m_coreHistoryTask.request([history,cores]{
+-        return CoreHistory{Monitor::projectCpuHistory(history,cores,
++    const auto previous = m_cpuCoreHistory;
++    m_coreHistoryTask.request([history,cores,previous]{
++        return CoreHistory{Monitor::appendCpuHistory(history,cores,previous,
+             []{return BoundedTaskPool::cancellationRequested();}),QThread::currentThreadId()};
+     },[this](CoreHistory result,const QString& error){
+         if(result.projection.cancelled)return;
+--- a/linux-desktop/qml/PlaosDesktop/ActivityMonitorCpuHistoryWindow.qml
++++ b/linux-desktop/qml/PlaosDesktop/ActivityMonitorCpuHistoryWindow.qml
+@@ -226,18 +226,52 @@
+                                         horizontalAlignment: Text.AlignRight
+                                         color: ThemeTokens.mutedText; font.pixelSize: 10; elide: Text.ElideLeft
+                                     }
+-                                    ActivityMonitorChart {
+-                                        renderingEnabled: panel.presentationVisible
+-                                        objectName: "activityCpuHistoryChart-" + coreCard.coreId
++                                    Loader {
++                                        id: plot
+                                         x: 0; y: 19; width: parent.width; height: parent.height - 20
+-                                        history: coreCard.coreHistory
+-                                        rollingWindowMs: panel.hasCpuClock ? 60000 : 0
+-                                        viewportEndMs: panel.viewportEndMs
+-                                        fixedMaximum: 100
+-                                        unit: "%"
+-                                        title: ""
+-                                        compact: true
+-                                        series: coreCard.stableSeries
++                                        readonly property var rows: panel.presentationVisible ? coreCard.coreHistory : []
++                                        sourceComponent: typeof nativeCoreTrace !== "undefined" && panel.hasCpuClock
++                                            && GraphicsInfo.api !== GraphicsInfo.Software
++                                            && GraphicsInfo.api !== GraphicsInfo.Unknown ? hardwarePlot : canvasPlot
++                                        Component {
++                                            id: hardwarePlot
++                                            Item {
++                                                objectName: "activityCpuHistoryChart-" + coreCard.coreId
++                                                clip: true
++                                                Repeater {
++                                                    model: 3
++                                                    Rectangle {
++                                                        required property int index
++                                                        x: 3; width: parent.width - 6; height: 1
++                                                        y: 1 + Math.round((parent.height - 2) * (index + 1) / 4)
++                                                        color: ThemeTokens.divider; opacity: 0.45
++                                                    }
++                                                }
++                                                Loader {
++                                                    readonly property var rows: plot.rows
++                                                    readonly property real endMs: rows.length ? rows[rows.length-1].monotonicMs : 0
++                                                    x: 3 + (endMs - (panel.viewportEndMs || endMs)) * width / 60000
++                                                    y: 1; width: parent.width - 6; height: parent.height - 2
++                                                    sourceComponent: nativeCoreTrace
++                                                }
++                                            }
++                                        }
++                                        Component {
++                                            id: canvasPlot
++                                            ActivityMonitorChart {
++                                                renderingEnabled: panel.presentationVisible
++                                                objectName: "activityCpuHistoryChart-" + coreCard.coreId
++                                                x: 0; y: 19; width: parent.width; height: parent.height - 20
++                                                history: coreCard.coreHistory
++                                                rollingWindowMs: panel.hasCpuClock ? 60000 : 0
++                                                viewportEndMs: panel.viewportEndMs
++                                                fixedMaximum: 100
++                                                unit: "%"
++                                                title: ""
++                                                compact: true
++                                                series: coreCard.stableSeries
++                                            }
++                                        }
+                                     }
+                                 }
+                             }
+--- a/linux-desktop/qml/PlaosDesktop/AppRoot.qml
++++ b/linux-desktop/qml/PlaosDesktop/AppRoot.qml
+@@ -2085,6 +2085,7 @@
+
+     Timer {
+         id: usageContextTimer
++        property bool publishedInactive: false
+         interval: 1000
+         repeat: true
+         running: root.visible && root.standaloneSession
+@@ -2098,6 +2099,9 @@
+             var hasTTL = isFinite(metadataTTL) && metadataTTL > 0
+             var fresh = hasTTL && isFinite(idleForMs) && idleForMs >= 0 && idleForMs <= metadataTTL
+             var active = nativeActive && appId !== "" && displayName !== "" && fresh
++            // Publish the inactive edge once. Active heartbeats still account for usage.
++            if (!active && publishedInactive) return
++            publishedInactive = !active
+             desktopSettings.setUsageContext(active ? appId : "", active ? displayName : "",
+                 active ? idleForMs : -1, active)
+         }
+--- a/linux-desktop/qml/PlaosDesktop/TopBar.qml
++++ b/linux-desktop/qml/PlaosDesktop/TopBar.qml
+@@ -698,7 +698,10 @@
+         id: menuStateTimer
+         interval: 5000
+         repeat: true
+-        running: true
++        // Native settings already publish changes. Poll only the legacy probe.
++        running: bar.visible && !(typeof desktopSettings !== "undefined"
++            && desktopSettings.state && desktopSettings.state.menuBar
++            && desktopSettings.state.menuBar.available !== false)
+         onTriggered: bar.refreshMenuState()
+     }
+
+--- /dev/null
++++ b/linux-desktop/src/monitor/core_trace.h
+@@ -0,0 +1,84 @@
++#pragma once
++#include <QQuickItem>
++#include <QSGGeometryNode>
++#include <QSGVertexColorMaterial>
++#include <QVariantList>
++#include <cmath>
++
++// One retained, premultiplied triangle mesh per CPU. Scrolling only moves
++// the item. No Canvas image readback or full texture upload on each sample.
++class CoreTrace : public QQuickItem {
++    Q_OBJECT
++    Q_PROPERTY(QVariantList samples WRITE setSamples READ samples NOTIFY samplesChanged)
++public:
++    explicit CoreTrace(QQuickItem *parent = nullptr) : QQuickItem(parent) {
++        setFlag(ItemHasContents);
++    }
++    QVariantList samples() const { return m_samples; }
++    void setSamples(const QVariantList &rows) {
++        m_samples = rows;
++        update();
++        emit samplesChanged();
++    }
++signals:
++    void samplesChanged();
++protected:
++    void geometryChange(const QRectF &now, const QRectF &before) override {
++        QQuickItem::geometryChange(now, before);
++        if (now.size() != before.size()) update();
++    }
++    QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override {
++        auto *node = static_cast<QSGGeometryNode *>(old);
++        if (m_samples.size() < 2 || width() <= 0 || height() < 3) {
++            delete node;
++            return nullptr;
++        }
++        if (!node) {
++            node = new QSGGeometryNode;
++            auto *mesh = new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(), 0);
++            mesh->setDrawingMode(QSGGeometry::DrawTriangles);
++            node->setGeometry(mesh);
++            node->setFlag(QSGNode::OwnsGeometry);
++            node->setMaterial(new QSGVertexColorMaterial);
++            node->setFlag(QSGNode::OwnsMaterial);
++        }
++        const double end = m_samples.last().toMap().value("monotonicMs").toDouble();
++        auto *mesh = node->geometry();
++        const int capacity = int(m_samples.size() - 1) * 24;
++        if (mesh->vertexCount() < capacity) mesh->allocate(capacity);
++        auto *out = mesh->vertexDataAsColoredPoint2D();
++        int count = 0;
++        for (int layer = 0; layer < 2; ++layer) {
++            const int r = layer ? 240 : 56, g = layer ? 90 : 168, b = layer ? 87 : 232;
++            auto point = [&](float x, float y, int a) {
++                out[count++].set(x, y, r*a/255, g*a/255, b*a/255, a);
++            };
++            bool valid = false;
++            float x0 = 0, y0 = 0;
++            for (const auto &value : std::as_const(m_samples)) {
++                const auto row = value.toMap();
++                if (row.value("gap").toBool()) { valid = false; continue; }
++                const auto core = row.value("cpuCores").toList().value(0).toMap();
++                if (!core.value("available").toBool()) { valid = false; continue; }
++                const double load = core.value("system").toDouble()
++                    + (layer ? 0 : core.value("user").toDouble());
++                const float x = width() * (1 + (row.value("monotonicMs").toDouble() - end) / 60000.);
++                const float y = height() - 1 - (height() - 3) * qBound(0., load, 100.) / 100.;
++                if (valid && x > x0) {
++                    point(x0,y0,51); point(x,y,51); point(x0,height(),51);
++                    point(x0,height(),51); point(x,y,51); point(x,height(),51);
++                    const float scale = .6f / std::hypot(x-x0, y-y0);
++                    const float dx = (y0-y)*scale, dy = (x-x0)*scale;
++                    point(x0+dx,y0+dy,255); point(x0-dx,y0-dy,255); point(x+dx,y+dy,255);
++                    point(x+dx,y+dy,255); point(x0-dx,y0-dy,255); point(x-dx,y-dy,255);
++                }
++                valid = true; x0 = x; y0 = y;
++            }
++        }
++        mesh->setVertexCount(count);
++        node->markDirty(QSGNode::DirtyGeometry);
++        return node;
++    }
++private:
++    QVariantList m_samples;
++};

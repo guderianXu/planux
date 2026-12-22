@@ -14,6 +14,14 @@ for patch in "$pkg"/[0-9]*.patch; do
     if [[ $mode == --profile-before && $patch == */0023-idle-surface-resources.patch ]]; then continue; fi
     patch --batch --fuzz=0 -s -p1 < "$patch"
 done
+if [[ $mode == test ]]; then
+    (
+        source "$root/distro/tests/plaos-qt-host.sh"
+        c++ -std=c++20 -O2 -fPIC -Ilinux-desktop/src/monitor "$root/distro/tests/core-history.cpp" \
+            $(pkg-config --cflags --libs Qt6Core) -o ./core-history-check
+        ./core-history-check
+    )
+fi
 bin=$(qmake6 -query QT_INSTALL_BINS)
 runner=$(command -v qmltestrunner || echo "$bin/qmltestrunner")
 baker=$(command -v qsb || echo "$bin/qsb")
