@@ -55,6 +55,7 @@ timeout 10 "$runner" -I "$PWD" "$root/distro/tests/window-motion.qml" 2>&1 | tee
 grep -q 'Window motion checks passed' "$work/motion-log"
 timeout 10 "$runner" -I "$PWD" "$root/distro/tests/launcher-overlay.qml" 2>&1 | tee "$work/launcher-log"
 grep -q 'Launcher overlay checks passed' "$work/launcher-log"
+timeout 20 "${QML_TEST_RUNNER:-$(dirname "$runner")/qmltestrunner}" -import "$PWD" -input "$root/distro/tests/tst_frame_resize.qml" -o -,txt
 timeout 20 "${QML_TEST_RUNNER:-$(dirname "$runner")/qmltestrunner}" -import "$PWD" -input "$root/distro/tests/tst_launcher.qml" -o -,txt
 timeout 20 "${QML_TEST_RUNNER:-$(dirname "$runner")/qmltestrunner}" -import "$PWD" -input "$root/distro/tests/tst_input_sources.qml" -o -,txt
 timeout 20 "${QML_TEST_RUNNER:-$(dirname "$runner")/qmltestrunner}" -import "$PWD" -input "$root/distro/tests/tst_system_menu.qml" -o -,txt

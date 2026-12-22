@@ -1,0 +1,275 @@
+--- a/linux-desktop/native-session/platform_cursor.cpp
++++ b/linux-desktop/native-session/platform_cursor.cpp
+@@ -19,7 +19,8 @@
+
+ PlaosLinuxCursor::PlaosLinuxCursor() : m_image(defaultArrow())
+ {
+-    setCapability(OverrideCursor);
++    // We implement changeCursor only. Let Qt route overrides through it
++    // instead of dispatching them to QPlatformCursor's empty override hooks.
+ }
+
+ void PlaosLinuxCursor::changeCursor(QCursor *cursor, QWindow *)
+--- a/linux-desktop/compositor/qml/CompositorWindowItem.qml
++++ b/linux-desktop/compositor/qml/CompositorWindowItem.qml
+@@ -360,6 +360,9 @@
+
+     Loader {
+         anchors.fill: parent
++        // Shell WindowFrame draws a transparent shadow inside its surface.
++        // Straddle its visible border, leaving the rest of the shadow inert.
++        anchors.margins: item ? item.frameInset : 0
+         z: 2
+         active: !root.replica && root.windowObject && root.windowObject.serverResizeFrame && root.interactive
+                 && !root.retainedForSpaceTransition && !root.windowObject.closing
+--- a/linux-desktop/compositor/compositor_window.h
++++ b/linux-desktop/compositor/compositor_window.h
+@@ -50,6 +50,7 @@
+     Q_PROPERTY(QString shellRole READ shellRole NOTIFY stateChanged)
+     Q_PROPERTY(bool clientTitleFrame READ clientTitleFrame NOTIFY stateChanged)
+     Q_PROPERTY(bool serverDecorated READ serverDecorated NOTIFY stateChanged)
++    Q_PROPERTY(bool ownedShellFrame READ ownedShellFrame NOTIFY stateChanged)
+     Q_PROPERTY(bool serverResizeFrame READ serverResizeFrame NOTIFY stateChanged)
+     Q_PROPERTY(bool fullscreenControlsAllowed READ fullscreenControlsAllowed NOTIFY stateChanged)
+     Q_PROPERTY(int titleBarHeight READ titleBarHeight NOTIFY stateChanged)
+@@ -160,6 +161,8 @@
+      * Uses cached decoration and Shell role state on the compositor thread.
+      * No parameters, side effects or exceptions. */
+     bool serverResizeFrame() const;
++    void beginFrameResize() { m_frameResizing = true; }
++    Q_INVOKABLE void finishFrameResize();
+     /** Return whether this window may host fullscreen overlay controls, even
+      * if it opted out of ordinary decorations. No parameters or side effects;
+      * visibility, lifetime and interaction are checked separately. */
+@@ -316,8 +319,7 @@
+     int m_lastConfigureSizeState = 0;
+     bool m_hasPendingConfigure = false;
+     QSize m_lastAcceptedNormalSize;
+-    QSet<QSize> m_recentConfigureSizes;
+-    int m_normalGeometryUpdateBudget = 0;
++    bool m_frameResizing = false;
+     bool m_closing = false;
+     bool m_mapped = false;
+     QElapsedTimer m_revealClock;
+--- a/linux-desktop/compositor/compositor_window.cpp
++++ b/linux-desktop/compositor/compositor_window.cpp
+@@ -152,7 +152,14 @@
+
+ bool CompositorWindow::serverResizeFrame() const
+ {
+-    return m_ownedShellFrame || serverDecorated() || clientTitleFrame();
++    if (m_ownedShellFrame || serverDecorated() || clientTitleFrame()) return true;
++    // Flush client-drawn frames need only hit testing, never another title
++    // bar, shadow or border. Exclude sheets and transient helper windows.
++    if (!m_toplevel || m_x11 || m_attachedSheet || !m_shellRole.isEmpty() || parentToplevel())
++        return false;
++    static const auto clients = qEnvironmentVariable("PLANUX_CLIENT_RESIZE_APPS",
++        QStringLiteral("plaagent")).split(QLatin1Char(':'), Qt::SkipEmptyParts);
++    return clients.contains(m_appId);
+ }
+
+ bool CompositorWindow::fullscreenControlsAllowed() const
+@@ -211,23 +218,24 @@
+                                    constrainedSize(geometry.size()));
+             if (!m_maximized && !m_fullscreen && !m_animationRunning) {
+                 const QSize candidate = nextNormal.size();
+-                bool accept = true;
+-                if (m_hasPendingConfigure) {
++                // Geometry notifications can also come from title/min-size
++                // changes. During a drag only the frame owns the target.
++                // After release, Qt's acknowledged resizing state identifies
++                // late intermediate commits until the final configure is acked.
++                bool accept = !m_frameResizing && !(m_hasPendingConfigure && m_toplevel->resizing());
++                if (accept && m_hasPendingConfigure) {
+                     // Qt exposes no public xdg configure serial/ack signal.
+                     // Treat an exact reply to the latest configure as safe;
+                     // tolerate one delayed old-size commit after a mode change,
+                     // then reopen acceptance for ordinary client resizing.
+                     if (candidate == m_pendingConfigureSize) {
+                         m_hasPendingConfigure = false;
+-                        m_recentConfigureSizes.clear();
+-                        m_normalGeometryUpdateBudget = 0;
+                     } else {
+                         // A size different from the newest configure is
+                         // ambiguous without the serial. Reject this one
+                         // conservatively, then reopen the normal resize path;
+                         // the next legitimate client resize must not wedge it.
+                         accept = false;
+-                        m_recentConfigureSizes.insert(candidate);
+                         m_hasPendingConfigure = false;
+                     }
+                 }
+@@ -574,6 +582,13 @@
+     publishChange();
+ }
+
++void CompositorWindow::finishFrameResize()
++{
++    if (!m_frameResizing) return;
++    m_frameResizing = false;
++    if (m_toplevel && m_mapped && !m_closing) sendConfigureForState();
++}
++
+ void CompositorWindow::sendConfigureForState()
+ {
+     if (m_x11) {
+@@ -586,7 +601,8 @@
+     if (m_maximized) states.append(QWaylandXdgToplevel::MaximizedState);
+     if (m_fullscreen) states.append(QWaylandXdgToplevel::FullscreenState);
+     const bool genie = m_animationRunning && m_animationGenie && m_genieDockGeometry.isValid();
+-    if (m_animationRunning && !genie) states.append(QWaylandXdgToplevel::ResizingState);
++    if (m_frameResizing || (m_animationRunning && !genie))
++        states.append(QWaylandXdgToplevel::ResizingState);
+     const QSize configureSize = (m_maximized || m_fullscreen)
+         ? (genie ? m_genieWindowGeometry.size() : m_displayGeometry.size())
+         : constrainedSize(m_normalGeometry.size());
+--- a/linux-desktop/compositor/compositor_registry.h
++++ b/linux-desktop/compositor/compositor_registry.h
+@@ -147,6 +147,7 @@
+      * @return True when a new geometry was committed and configure dispatched.
+      * Invalid, blocked or unchanged requests return false. Runs on the
+      * compositor thread. The client's buffer update can arrive later. */
++    Q_INVOKABLE void frameCursor(QObject *owner, int shape);
+     Q_INVOKABLE bool resizeDecoratedWindow(QObject *object, const QRect &start,
+                                            const QPoint &delta, int edgeFlags);
+     /** Execute an allowed action for the visible title bar's live window on
+@@ -423,6 +424,8 @@
+     QString m_activeWindowId;
+     quint64 m_stateRevision = 0;
+     QVariantList m_displayRects;
++    QPointer<QObject> m_frameCursorOwner;
++    QMetaObject::Connection m_frameCursorCleanup;
+     QPointer<CompositorWindow> m_moveWindow;
+     std::optional<QPoint> m_movePress;
+     QRect m_moveOrigin;
+--- a/linux-desktop/compositor/compositor_registry.cpp
++++ b/linux-desktop/compositor/compositor_registry.cpp
+@@ -12,6 +12,7 @@
+ #include <QWaylandSeat>
+ #include <QWaylandDrag>
+ #include <QGuiApplication>
++#include <QCursor>
+ #include <QScreen>
+ #include <QScopedValueRollback>
+ #include <QWaylandQuickItem>
+@@ -452,6 +453,29 @@
+     return syncWindowGeometry(window, geometry);
+ }
+
++void CompositorRegistry::frameCursor(QObject *owner, int shape)
++{
++    if (!owner || QGuiApplication::platformName() != QStringLiteral("plaos-drm")) return;
++    if (shape < 0) {
++        if (owner != m_frameCursorOwner) return;
++        disconnect(m_frameCursorCleanup);
++        m_frameCursorOwner.clear();
++        QGuiApplication::restoreOverrideCursor();
++        return;
++    }
++    if (shape != Qt::SizeVerCursor && shape != Qt::SizeHorCursor
++        && shape != Qt::SizeFDiagCursor && shape != Qt::SizeBDiagCursor) return;
++    const QCursor cursor(static_cast<Qt::CursorShape>(shape));
++    if (m_frameCursorOwner) QGuiApplication::changeOverrideCursor(cursor);
++    else QGuiApplication::setOverrideCursor(cursor);
++    disconnect(m_frameCursorCleanup);
++    m_frameCursorOwner = owner;
++    m_frameCursorCleanup = connect(owner, &QObject::destroyed, this, [this] {
++        m_frameCursorOwner.clear();
++        QGuiApplication::restoreOverrideCursor();
++    });
++}
++
+ bool CompositorRegistry::resizeDecoratedWindow(QObject *object, const QRect &start,
+                                                 const QPoint &delta, int edgeFlags)
+ {
+@@ -488,6 +512,7 @@
+     const QRect geometry(topLeft, size);
+     if (geometry == window->normalGeometry() || !syncWindowGeometry(window, geometry))
+         return false;
++    window->beginFrameResize();
+     window->sendConfigureForState();
+     return true;
+ }
+--- a/linux-desktop/compositor/qml/SystemResizeHandles.qml
++++ b/linux-desktop/compositor/qml/SystemResizeHandles.qml
+@@ -6,9 +6,40 @@
+     required property var windowObject
+     property var hostWindow: null
+     readonly property int grip: WindowStyle.resizeGrip
++    readonly property int frameInset: windowObject && windowObject.ownedShellFrame
++                                      ? Math.max(0, WindowStyle.shadowExtent - Math.floor(grip / 2)) : 0
++    property var registry: !hostWindow && windowObject ? compositorRegistry : null
++    property var router: !hostWindow && windowObject ? compositorInputRouter : null
+
+     component ResizeArea: MouseArea {
++        id: area
+         required property int edge
++        property bool dragging: false
++        property point pendingDelta
++        property bool dirty: false
++
++        function updateCursor() {
++            if (handles.registry)
++                handles.registry.frameCursor(area, (containsMouse || dragging) && visible
++                    ? cursorFor(dragging ? grabbedEdges : edge) : -1)
++        }
++        onContainsMouseChanged: updateCursor()
++        onVisibleChanged: updateCursor()
++        onDraggingChanged: updateCursor()
++
++        function flushResize() {
++            if (!dirty || !dragging || !handles.windowObject) return
++            dirty = false
++            handles.registry.resizeDecoratedWindow(handles.windowObject, start, pendingDelta, grabbedEdges)
++        }
++        function finishResize() {
++            if (!dragging) return
++            dirty = false
++            dragging = false
++            if (handles.windowObject) handles.windowObject.finishFrameResize()
++        }
++        onCanceled: finishResize()
++        Component.onDestruction: finishResize()
+         property point origin
+         property rect start
+         property int grabbedEdges
+@@ -30,27 +61,30 @@
+                 event.accepted = handles.hostWindow.startSystemResize(grabbedEdges)
+                 return
+             }
+-            if (!compositorInputRouter.isPrimaryButton(event.button)
+-                    || !compositorRegistry.activateWindowObject(handles.windowObject)) {
++            if (!handles.router.isPrimaryButton(event.button)
++                    || !handles.registry.activateWindowObject(handles.windowObject)) {
+                 event.accepted = false
+                 return
+             }
+             grabbedEdges = edge
+             origin = mapToItem(null, event.x, event.y)
+             start = handles.windowObject.normalGeometry
+-            compositorInputRouter.publishSurfaceEvent("window-resize", event.button, true, 1,
++            dragging = true
++            handles.router.publishSurfaceEvent("window-resize", event.button, true, 1,
+                                                       event.x, event.y)
+         }
+         onPositionChanged: function(event) {
+-            if (!pressed || handles.hostWindow) return
++            if (!dragging) return
+             const point = mapToItem(null, event.x, event.y)
+-            compositorRegistry.resizeDecoratedWindow(handles.windowObject, start,
+-                Qt.point(Math.round(point.x - origin.x), Math.round(point.y - origin.y)),
+-                grabbedEdges)
++            pendingDelta = Qt.point(Math.round(point.x - origin.x), Math.round(point.y - origin.y))
++            dirty = true
++            Qt.callLater(flushResize)
+         }
+         onReleased: function(event) {
+-            if (!handles.hostWindow && compositorInputRouter.isPrimaryButton(event.button))
+-                compositorInputRouter.publishSurfaceEvent("window-resize", event.button, false, 1,
++            flushResize()
++            finishResize()
++            if (!handles.hostWindow && handles.router.isPrimaryButton(event.button))
++                handles.router.publishSurfaceEvent("window-resize", event.button, false, 1,
+                                                           event.x, event.y)
+         }
+     }
