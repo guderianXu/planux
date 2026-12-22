@@ -1,0 +1,129 @@
+--- a/source/src/hooks/use-visibility.ts
++++ b/source/src/hooks/use-visibility.ts
+@@ -5,16 +5,18 @@
+   typeof document === 'undefined' || document.visibilityState === 'visible'
+
+-export const useVisibility = () => {
++export const useVisibility = (requireFocus = false) => {
+   const [visible, setVisible] = useState(isDocumentVisible)
+
+   useEffect(() => {
+     let mounted = true
++    let revision = 0
+     let visibilityTimer: ReturnType<typeof setTimeout> | null = null
+     const appWindow = getCurrentWindow()
+
+     const updateVisible = async () => {
++      const request = ++revision
+       const windowVisible = await appWindow.isVisible().catch(() => true)
+-      if (mounted) {
+-        setVisible(isDocumentVisible() && windowVisible)
++      if (mounted && request === revision) {
++        setVisible(isDocumentVisible() && windowVisible && (!requireFocus || document.hasFocus()))
+       }
+     }
+@@ -34,5 +36,5 @@
+     }
+
+-    const handlePointerDown = () => setVisible(true)
++    const handlePointerDown = () => { ++revision; setVisible(true) }
+
+     document.addEventListener('focus', handleVisibleEvent)
+@@ -40,4 +42,5 @@
+     document.addEventListener('visibilitychange', handleVisibleEvent)
+     window.addEventListener('focus', handleVisibleEvent)
++    window.addEventListener('blur', updateVisibleSoon)
+
+     const unlistenFocusChanged = appWindow.onFocusChanged(updateVisibleSoon)
+@@ -58,8 +61,9 @@
+       document.removeEventListener('visibilitychange', handleVisibleEvent)
+       window.removeEventListener('focus', handleVisibleEvent)
++      window.removeEventListener('blur', updateVisibleSoon)
+       void unlistenFocusChanged.then((unlisten) => unlisten())
+       void unlistenCloseRequested.then((unlisten) => unlisten())
+     }
+-  }, [])
++  }, [requireFocus])
+
+   return visible
+--- a/source/src/components/home/enhanced-traffic-stats.tsx
++++ b/source/src/components/home/enhanced-traffic-stats.tsx
+@@ -134,4 +134,5 @@
+   const trafficRef = useRef<EnhancedCanvasTrafficGraphRef>(null)
+   const pageVisible = useVisibility()
++  const liveStats = useVisibility(verge?.pause_render_traffic_stats_on_blur ?? true)
+
+   // 是否显示流量图表
+@@ -141,13 +142,13 @@
+   const {
+     response: { data: traffic },
+-  } = useTrafficData({ enabled: pageVisible })
++  } = useTrafficData({ enabled: liveStats })
+
+   const {
+     response: { data: memory },
+-  } = useMemoryData({ enabled: displayMemory && pageVisible })
++  } = useMemoryData({ enabled: displayMemory && liveStats })
+
+   const {
+     response: { data: connectionSummary },
+-  } = useConnectionSummaryData({ enabled: pageVisible })
++  } = useConnectionSummaryData({ enabled: liveStats })
+
+   // Canvas组件现在直接从全局Hook获取数据，无需手动添加数据点
+--- a/source/src/components/layout/layout-traffic.tsx
++++ b/source/src/components/layout/layout-traffic.tsx
+@@ -27,11 +27,12 @@
+   const trafficRef = useRef<TrafficRef>(null)
+   const pageVisible = useVisibility()
++  const liveStats = useVisibility(verge?.pause_render_traffic_stats_on_blur ?? true)
+
+   const {
+     response: { data: traffic },
+-  } = useTrafficData({ enabled: pageVisible })
++  } = useTrafficData({ enabled: liveStats })
+   const {
+     response: { data: memory },
+-  } = useMemoryData({ enabled: displayMemory && pageVisible })
++  } = useMemoryData({ enabled: displayMemory && liveStats })
+
+   useEffect(() => {
+--- a/source/src/components/layout/traffic-graph.tsx
++++ b/source/src/components/layout/traffic-graph.tsx
+@@ -36,4 +36,5 @@
+  */
+ export function TrafficGraph({ ref }: { ref?: Ref<TrafficRef> }) {
++  const lastInteraction = useRef(performance.now())
+   const animationStartRef = useRef<number | null>(null)
+   const styleRef = useRef(true)
+@@ -59,4 +60,8 @@
+     let timer: ReturnType<typeof setTimeout> | null = null
+
++    const markActive = () => { lastInteraction.current = performance.now() }
++    window.addEventListener('pointermove', markActive, { passive: true })
++    window.addEventListener('keydown', markActive)
++    window.addEventListener('focus', markActive)
+     const handleData = () => {
+       const data = cacheRef.current ?? zeroTraffic
+@@ -78,4 +83,7 @@
+
+     return () => {
++      window.removeEventListener('pointermove', markActive)
++      window.removeEventListener('keydown', markActive)
++      window.removeEventListener('focus', markActive)
+       if (timer) clearTimeout(timer)
+     }
+@@ -197,4 +205,13 @@
+       drawGraph()
+
++      // Keep the latest sample without running a continuous compositor animation.
++      if (!document.hasFocus() || document.hidden ||
++          performance.now() - lastInteraction.current > 15000 ||
++          window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
++        animationStartRef.current = null
++        canvas.style.transform = 'translateX(-' + canvas.getBoundingClientRect().width / (maxPoint + 1) + 'px)'
++        return
++      }
++      canvas.style.transform = ''
+       const elapsed =
+         animationStartRef.current === null

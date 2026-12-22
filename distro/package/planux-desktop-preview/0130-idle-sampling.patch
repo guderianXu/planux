@@ -1,0 +1,130 @@
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -378,4 +378,12 @@
+     TextEditorPreferences textEditorPreferences;
+     ActivityMonitorModel activityMonitorModel;
++    const auto updateSampling = [&windowModel, &activityMonitorModel] {
++        const auto usage = windowModel.usageContext();
++        activityMonitorModel.setIdleSampling(usage.value("nativeActive").toBool()
++            && usage.value("idleForMs").toLongLong() >= 15000);
++    };
++    QObject::connect(&windowModel, &WindowModel::usageContextChanged,
++                     &activityMonitorModel, updateSampling);
++    updateSampling();
+     ActivityMonitorPreferences activityMonitorPreferences;
+     activityMonitorModel.setApplicationCatalog(applicationModel.processIdentityCatalog());
+--- a/linux-desktop/src/monitor/activity_monitor_model.h
++++ b/linux-desktop/src/monitor/activity_monitor_model.h
+@@ -123,4 +123,5 @@
+     void setMotionInProgress(bool);
+     void setIntervalMs(int);
++    void setIdleSampling(bool idle);
+     /** Set the case-insensitive name/user/PID search on the owner thread.
+      * @param value Search text; trimmed empty text matches all processes.
+@@ -256,4 +257,6 @@
+     bool m_active=false,m_busy=false,m_descending=true,m_processSamplingEnabled=true,m_gpuSamplingEnabled=false,m_motionInProgress=false;
+     int m_intervalMs=5000;
++    bool m_idleSampling = false;
++    int samplePeriod() const { return m_idleSampling ? qMax(10000, m_intervalMs) : m_intervalMs; }
+     quint64 m_generation=0;
+     QString m_search,m_scope="all",m_sortKey="cpuPercent";
+--- a/linux-desktop/src/monitor/activity_monitor_model.cpp
++++ b/linux-desktop/src/monitor/activity_monitor_model.cpp
+@@ -149,10 +149,11 @@
+         : m_procRoot(std::move(procRoot)), m_sysRoot(std::move(sysRoot)) {}
+
+-    void sample(quint64 generation)
++    void sample(quint64 generation, int periodMs)
+     {
+         auto now = Monitor::readChartCounters(m_procRoot, m_sysRoot);
+         QVariantMap result{{"monotonicMs", now.sampledNs / 1000000}};
+         const bool continuous = m_previous && m_generation == generation
+-            && now.sampledNs - m_previous->sampledNs <= 3LL * cpuLoadIntervalMs * 1000000;
++            && now.sampledNs - m_previous->sampledNs <= 3LL * qMax(periodMs, m_lastPeriodMs) * 1000000;
++        m_lastPeriodMs = periodMs;
+         const auto *baseline = continuous ? &*m_previous : nullptr;
+         Monitor::insertChartMetrics(result, now, baseline);
+@@ -171,4 +172,5 @@
+     QString m_sysRoot;
+     quint64 m_generation = 0;
++    int m_lastPeriodMs = cpuLoadIntervalMs;
+     std::optional<Monitor::RawSnapshot> m_previous;
+ };
+@@ -274,4 +276,18 @@
+ }
+
++void ActivityMonitorModel::setIdleSampling(bool idle)
++{
++    if (m_idleSampling == idle) return;
++    m_idleSampling = idle;
++    // Never restart paused/hidden samplers or reset the user's selected period.
++    m_cpuLoadTimer.setTimerType(idle ? Qt::CoarseTimer : Qt::PreciseTimer);
++    m_cpuLoadTimer.setInterval(idle ? 2000 : cpuLoadIntervalMs);
++    if (m_sampleTimer.isActive()) m_sampleTimer.setInterval(samplePeriod());
++    if (!idle) {
++        if (m_sampleTimer.isActive()) refresh();
++        requestCpuLoad();
++    }
++}
++
+ void ActivityMonitorModel::requestCpuLoad()
+ {
+@@ -279,6 +295,7 @@
+     m_cpuLoadPending = true;
+     auto *worker = static_cast<ActivityCpuLoadWorker *>(m_cpuLoadWorker);
+-    QMetaObject::invokeMethod(worker, [worker, generation = m_cpuLoadGeneration] {
+-        worker->sample(generation);
++    const int period = m_cpuLoadTimer.interval();
++    QMetaObject::invokeMethod(worker, [worker, generation = m_cpuLoadGeneration, period] {
++        worker->sample(generation, period);
+     }, Qt::QueuedConnection);
+ }
+@@ -328,5 +345,5 @@
+     m_publicationDeadline.stop();m_hasDeferredSnapshot=false;m_deferredRows.clear();m_deferredSummary.clear();m_deferredNameUpdates.clear();
+     QMetaObject::invokeMethod(m_worker,"configure",Qt::QueuedConnection,Q_ARG(bool,m_active),Q_ARG(bool,m_processSamplingEnabled),Q_ARG(bool,m_gpuSamplingEnabled),Q_ARG(int,m_intervalMs),Q_ARG(quint64,m_generation));
+-    if(m_active){m_sampleTimer.start(m_intervalMs);refresh();}
++    if(m_active){m_sampleTimer.start(samplePeriod());refresh();}
+ }
+ void ActivityMonitorModel::setActive(bool value){if(m_active==value)return;if(!value&&!m_history.isEmpty())m_gapPending=true;m_active=value;updateCpuLoadSampling();configureWorker();emit activeChanged();}
+@@ -574,5 +591,5 @@
+         const qint64 previous=m_history.last().toMap().value("monotonicMs").toLongLong();
+         const qint64 current=summary.value("monotonicMs").toLongLong();
+-        const qint64 expected=qMax<qint64>(m_intervalMs,1);
++        const qint64 expected=qMax<qint64>(samplePeriod(),1);
+         if(m_gapPending||current>previous+expected*2){
+             QVariantMap gap{{"monotonicMs",previous+1},{"gap",true}};m_history<<gap;
+--- a/linux-desktop/qml/PlaosDesktop/TopBar.qml
++++ b/linux-desktop/qml/PlaosDesktop/TopBar.qml
+@@ -670,7 +670,11 @@
+     Timer {
+         objectName: "menuBarClockTick"
+-        interval: 1000
++        readonly property bool seconds: bar.menuState.showSeconds === true
++            || (bar.menuState.blinkSeparatorsKnown === true && bar.menuState.blinkSeparators === true)
++        interval: seconds ? 1000 : Math.max(1, 60000 - (bar.now.getTime() % 60000))
+         repeat: true
+-        running: true
++        running: bar.visible && bar.menuState.showClock !== false
++        onRunningChanged: if (running) bar.now = new Date()
++        onSecondsChanged: bar.now = new Date()
+         onTriggered: bar.now = new Date()
+     }
+--- a/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
++++ b/linux-desktop/qml/PlaosDesktop/DesktopSurface.qml
+@@ -324,7 +324,8 @@
+     Timer {
+         id: widgetClockTimer
+-        interval: desktop.widgetsVisible ? 1000 : 10000
++        interval: 1000
+         repeat: true
+-        running: desktop.widgetsVisible
++        running: widgetLayer.visible && widgetItems.count > 0
++        onRunningChanged: if (running) desktop.widgetTime = new Date()
+         onTriggered: desktop.widgetTime = new Date()
+     }
+@@ -335,4 +336,5 @@
+         visible: desktop.widgetsVisible && desktop.widgetModel !== null
+         Repeater {
++            id: widgetItems
+             model: desktop.widgetModel
+             delegate: WidgetCard {

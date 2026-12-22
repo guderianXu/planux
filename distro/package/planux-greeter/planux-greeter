@@ -11,7 +11,7 @@ umask 077
 mkdir -p "$XDG_RUNTIME_DIR"
 
 weston --backend=drm --renderer=pixman --shell=kiosk-shell.so \
-    --idle-time=0 --no-config --socket=wayland-0 &
+    --idle-time=0 --no-config --socket=wayland-0 >"$XDG_RUNTIME_DIR/weston.log" 2>&1 &
 compositor=$!
 trap 'kill "$compositor" 2>/dev/null || :; wait "$compositor" || :' EXIT
 trap 'exit 1' HUP INT TERM

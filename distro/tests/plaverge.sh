@@ -29,6 +29,33 @@ from pathlib import Path
 config = json.loads(Path("source/src-tauri/tauri.conf.json").read_text())
 assert config["productName"] == "plaverge"
 assert config["identifier"] == "io.github.clash-verge-rev.clash-verge-rev"
+assert "updater" not in config["plugins"]
+assert config["bundle"]["createUpdaterArtifacts"] is False
+
+root = Path("source")
+for manifest in ("package.json", "pnpm-lock.yaml", "src-tauri/Cargo.toml", "Cargo.lock"):
+    assert "plugin-updater" not in (root / manifest).read_text(), manifest
+for capability in (root / "src-tauri/capabilities").glob("*.json"):
+    assert "updater:" not in capability.read_text(), capability
+
+# Old preferences and cached installers must have no executable update path.
+for directory in ("src", "src-tauri/src"):
+    for path in (root / directory).rglob("*"):
+        if path.suffix not in (".ts", ".tsx", ".rs"):
+            continue
+        code = path.read_text()
+        for marker in ("tauri_plugin_updater", "@tauri-apps/plugin-updater",
+                       "SilentUpdater", "auto_check_update", "install_update",
+                       "cancel_update_download", "upgrade_clash_core", "checkUpdateSafe",
+                       "releases/download/updater/"):
+            assert marker not in code, (path, marker)
+
+# Subscription updates have their own IPC command and scheduler.
+assert "cmd::update_profile," in (root / "src-tauri/src/ipc.rs").read_text()
+assert "commands.updateProfile(" in (root / "src/services/cmds.ts").read_text()
+assert "init_timer()," in (root / "src-tauri/src/utils/resolve/mod.rs").read_text()
+assert "feat::update_profile(" in (root / "src-tauri/src/core/timer.rs").read_text()
+assert "feat::update_profile(" in (root / "src-tauri/src/cmd/profile.rs").read_text()
 PY
 cat > Makefile <<'EOF'
 BR2_EXTERNAL_PLANUX_PATH := $(CURDIR)/fixture/distro
@@ -49,4 +76,4 @@ cmp fixture/.private/plaverge.url "$file"
 test "$(stat -c %a "$file")" = 600
 check PLANUX_PLAVERGE_SUBSCRIPTION_FILE=
 test ! -s "$file"
-echo 'plaverge branding, data identity and private defaults passed'
+echo 'plaverge branding, Planux-managed updates, subscription hooks and private defaults passed'

@@ -183,9 +183,13 @@ the ext4 root partition by GPT partition UUID. It includes USB mass
 storage, NVMe, AHCI, the firmware framebuffer and Intel, AMD and NVIDIA
 DRM drivers. NVIDIA hardware uses the official driver only.
 On the first Plaos launch, the Moonveil splash runs alongside
-device discovery on a compatible 32-bit framebuffer. Its light bar loops
-until discovery finishes. The launcher stops it before Weston starts,
-even if the intro is still playing. A missing framebuffer skips the artwork.
+device discovery. It puts the active tty1 in graphics mode, paints the full
+background on each compatible 32-bit framebuffer and refreshes it after
+display changes. The launcher stops it and restores text mode before Weston
+starts, even if the intro is still playing. A missing framebuffer skips the
+artwork. Device discovery logs go to `/run/planux-boot.log` and the login
+compositor writes to `/run/planux-greeter-compositor/weston.log`.
+The explicit Weston development preview keeps its console output.
 To check the animation without building an image, run
 `bash distro/tests/boot-splash.sh` from the repository root on a Linux host
 with Qt 6 SVG. An optional output directory receives six seconds of preview frames.
@@ -600,6 +604,11 @@ from the desktop terminal. On a new installation, launching plaverge enables
 TUN with automatic routing when the kernel and core support it. It preserves
 an explicit off setting and an existing system proxy preference. To use only
 HTTP and SOCKS, switch off TUN and select **System Proxy** as needed.
+
+Planux manages updates to plaverge and both bundled Mihomo binaries.
+The application cannot check for or install upstream releases, including
+updates cached by an older installation. Manual and scheduled subscription
+refreshes still use the URLs and intervals in each profile.
 
 For a private build, put one HTTPS subscription URL in the Git-ignored
 `.private/plaverge.url` at the repository root. This embeds the credential

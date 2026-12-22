@@ -34,26 +34,39 @@ if [ ! -S /run/udev/control ]; then
             wait "$splash" 2>/dev/null || :
         fi
     }
-    case ${1:-plaos} in
-        plaos)
-            if [ -x /usr/libexec/planux-boot-splash ]; then
-                /usr/libexec/planux-boot-splash &
-                splash=$!
-                trap stop_splash EXIT
-            fi ;;
-    esac
-    /usr/libexec/planux-nvidia-init || echo 'Planux: NVIDIA initialization incomplete.' >&2
-    udevd --daemon
-    udevadm trigger --type=subsystems --action=add
-    udevadm trigger --type=devices --action=add
-    udevadm settle --timeout=10
-    # Use the final interface names. Never wait for a cable or a DHCP lease.
-    if [ -d /etc/planux-wifi ]; then
-        /sbin/wifi auto </dev/null >/run/planux-wifi-boot.log 2>&1 &
+    discover_devices() {
+        if [ "$1" = plaos ] && [ -x /usr/libexec/planux-boot-splash ]; then
+            /usr/libexec/planux-boot-splash &
+            splash=$!
+            trap stop_splash EXIT
+        fi
+        /usr/libexec/planux-nvidia-init || echo 'Planux: NVIDIA initialization incomplete.' >&2
+        udevd --daemon
+        udevadm trigger --type=subsystems --action=add
+        udevadm trigger --type=devices --action=add
+        udevadm settle --timeout=10
+        # Built-in HDA starts with codec autosuspend disabled on this kernel.
+        # Preserve boot overrides and any timeout already set by the driver.
+        hda=/sys/module/snd_hda_intel/parameters/power_save
+        if [ -w "$hda" ] && [ "$(cat "$hda")" = 0 ] &&
+           ! grep -Eq '(^|[[:space:]])snd[-_]hda[-_]intel\.power_save=' /proc/cmdline; then
+            echo 10 > "$hda" || echo 'Planux: HDA autosuspend unavailable.' >&2
+        fi
+        # Use the final interface names. Never wait for a cable or a DHCP lease.
+        if [ -d /etc/planux-wifi ]; then
+            /sbin/wifi auto </dev/null >/run/planux-wifi-boot.log 2>&1 &
+        fi
+        /bin/dash /usr/libexec/planux-wired || echo 'Planux: wired network setup failed.' >&2
+        stop_splash
+        trap - EXIT
+    }
+    # Keep device logs off tty1, including the time before the first frame.
+    # Limit redirection to coldplug so the session inherits its usual descriptors.
+    if [ "${1:-plaos}" = plaos ] && ( : > /run/planux-boot.log ); then
+        discover_devices plaos >>/run/planux-boot.log 2>&1
+    else
+        discover_devices "${1:-plaos}"
     fi
-    /bin/dash /usr/libexec/planux-wired || echo 'Planux: wired network setup failed.' >&2
-    stop_splash
-    trap - EXIT
 fi
 
 # PID 1 makes the same session choice for login, power management and launch.

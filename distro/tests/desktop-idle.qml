@@ -103,6 +103,23 @@ Item {
             tile.assetPath = ""
             verify(badge.visible)
         }
+        function test_clockCadence() {
+            const tick = findChild(bar, "menuBarClockTick")
+            const saved = bar.menuState
+            try {
+                bar.menuState = {showClock: true}
+                verify(tick.running)
+                compare(tick.interval, 60000 - bar.now.getTime() % 60000)
+                bar.menuState = {showSeconds: true}
+                compare(tick.interval, 1000)
+                bar.menuState = {blinkSeparatorsKnown: true, blinkSeparators: true}
+                compare(tick.interval, 1000)
+                bar.menuState = {showClock: false}
+                verify(!tick.running)
+            } finally {
+                bar.menuState = saved
+            }
+        }
         function test_lockMenu() {
             const menu = findChild(bar, "appleSessionMenu")
             const logo = findChild(bar, "systemMenuIcon")
@@ -115,14 +132,14 @@ Item {
                 mouseClick(logo)
                 tryCompare(menu, "opened", true)
                 tryCompare(row, "visible", true)
-                compare(row.text, preview ? "锁屏预览" : "锁屏")
+                compare(row.label, preview ? "锁屏预览" : "锁屏")
                 tryVerify(() => row.y + row.height === logout.y)
                 if (preview) {
                     mouseClick(row)
                 } else {
                     keyClick(Qt.Key_Up)
                     keyClick(Qt.Key_Up)
-                    verify(row.highlighted)
+                    verify(row.selected)
                     keyClick(Qt.Key_Return)
                 }
                 tryCompare(menu, "visible", false)
