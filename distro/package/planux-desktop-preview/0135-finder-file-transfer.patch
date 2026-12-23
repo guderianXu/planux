@@ -347,8 +347,7 @@
                  inputRouter.publishSurfaceEvent("finder-column", event.button, false, 1, event.x, event.y)
                  if (inputRouter.isPrimaryButton(event.button)) row.primary(event.modifiers)
                  else if (inputRouter.isContextButton(event.button)) {
-@@ -1746,6 +1780,6 @@
-                     row.context(pt.x, pt.y)
+@@ -1747,5 +1781,5 @@
                  }
              }
 -            onDoubleClicked: function(event) { if (inputRouter.isPrimaryButton(event.button)) row.activated() }
