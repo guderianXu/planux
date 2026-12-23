@@ -30,7 +30,12 @@ cat > Harness.qml <<'EOF'
 import QtQuick
 import PlaosDesktop 1.0
 Rectangle {
-    property var inputRouter: null
+    property QtObject inputRouter: QtObject {
+        signal pointerEvent()
+        function publishSurfaceEvent() {}
+        function isPrimaryButton(button) { return button === Qt.LeftButton }
+        function isContextButton(button) { return button === Qt.RightButton }
+    }
     width: 900; height: 520; color: "#ae244b"
     FinderSidebar { x: 0; y: 60; width: 160; height: 400; modelObject: files }
     FinderContent {

@@ -1,6 +1,12 @@
 #include "finder/finder_model.h"
 #include "finder/text_document.h"
 #include <QGuiApplication>
+#include <QClipboard>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QMimeData>
+#include <QTimer>
+#include "finder/finder_clipboard.h"
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -9,6 +15,36 @@
 
 #define CHECK(expr) do { if (!(expr)) { qCritical() << __LINE__ << #expr; return 1; } } while (false)
 #define WAIT(expr) CHECK(QTest::qWaitFor([&]{ return bool(expr); }, 5000))
+
+// The offscreen platform can finish a drag immediately. Inspect its offer
+// at deferred deletion as well as during a native drag loop.
+struct DragObserver final : QObject {
+    QList<QUrl> urls;
+    QString text;
+    bool preview=false;
+    void record(QDrag *drag) {
+        if (!drag || !drag->mimeData()) return;
+        urls=drag->mimeData()->urls();
+        text=drag->mimeData()->text();
+        preview=!drag->pixmap().isNull();
+    }
+    bool eventFilter(QObject *object,QEvent *event) override {
+        if (event->type()==QEvent::DeferredDelete) record(qobject_cast<QDrag*>(object));
+        return false;
+    }
+};
+
+// The offscreen plugin has no native drag loop. Exercise same-view move
+// semantics with the exact list the model pins for that loop.
+class FinderClipboardProbe {
+public:
+    static bool drop(FinderModel &model, const QString &path, const QString &folder, bool copy) {
+        model.activeDragPaths_={path};
+        const bool started=model.dropFiles({QUrl::fromLocalFile(path)},folder,copy);
+        model.activeDragPaths_.clear();
+        return started;
+    }
+};
 
 int main(int argc, char **argv)
 {
@@ -139,4 +175,70 @@ int main(int argc, char **argv)
         }
         qInfo() << "PASS Finder navigation during flick" << style;
     }
+    const auto base=QDir::homePath()+"/transfer";
+    const auto src=base+"/A # % ? 中文", dst=base+"/B";
+    CHECK(QDir().mkpath(src+"/inside") && QDir().mkpath(dst));
+    files.setViewStyle("icon");
+    CHECK(files.setPath(base));
+    WAIT(!files.loading() && files.rowCount()==2);
+    auto *grid=view.rootObject()->findChild<QQuickItem *>("finder-icon-view");
+    CHECK(grid);
+    auto tile=[&](QString path)->QQuickItem* {
+        for (auto *item:grid->property("contentItem").value<QQuickItem*>()->childItems())
+            if (item->property("entryPath").toString()==path) return item;
+        return nullptr;
+    };
+    WAIT(tile(src) && tile(dst));
+    auto point=[&](QString path){ auto *i=tile(path); return i->mapToScene({i->width()/2,32}).toPoint(); };
+    QTest::mouseClick(&view,Qt::LeftButton,{},point(src));
+    WAIT(files.isSelected(src));
+    QTest::keyClick(&view,Qt::Key_C,Qt::ControlModifier);
+    WAIT(app.clipboard()->text()==src);
+    const auto offer=FinderClipboard::decode(app.clipboard()->mimeData());
+    CHECK(!offer.cut && offer.paths==QStringList{src});
+    files.selectIndex(files.indexForPath(dst),true);
+    CHECK(files.cutSelection());
+    CHECK(app.clipboard()->text()==files.selectedPaths().join('\n'));
+    CHECK(FinderClipboard::decode(app.clipboard()->mimeData()).cut);
+    files.selectIndex(files.indexForPath(src));
+    CHECK(files.copySelection());
+    const auto urls=app.clipboard()->mimeData()->urls();
+    CHECK(!files.dropFiles(urls,base,false) && !files.dropFiles(urls,src,false));
+    CHECK(!files.dropFiles({QUrl("https://example.invalid")},dst,false));
+    const auto start=point(src), target=point(dst);
+    DragObserver observer;
+    app.installEventFilter(&observer);
+    QTest::mousePress(&view,Qt::LeftButton,{},start);
+    QTest::mouseMove(&view,start+QPoint(2,0));
+    CHECK(!view.findChild<QDrag*>() && observer.urls.isEmpty());
+    QTimer::singleShot(100,&view,[&]{
+        auto *drag=view.findChild<QDrag*>();
+        observer.record(drag);
+        if (drag) QDrag::cancel();
+        QTest::mouseRelease(&view,Qt::LeftButton,{},start+QPoint(30,0));
+    });
+    QTest::mouseMove(&view,start+QPoint(30,0));
+    QTest::qWait(180);
+    CHECK(observer.urls==urls && observer.text==src && observer.preview);
+    CHECK(QFileInfo::exists(src) && !QFileInfo::exists(dst+"/A # % ? 中文"));
+    QMimeData outside;
+    outside.setUrls(urls);
+    QDragEnterEvent enter(target,Qt::CopyAction,&outside,Qt::LeftButton,{});
+    QCoreApplication::sendEvent(&view,&enter);
+    CHECK(enter.isAccepted());
+    QDropEvent drop(target,Qt::CopyAction,&outside,Qt::LeftButton,{});
+    QCoreApplication::sendEvent(&view,&drop);
+    CHECK(drop.isAccepted());
+    WAIT(!files.transfers()->busy());
+    CHECK(QFileInfo::exists(dst+"/A # % ? 中文/inside") && QFileInfo::exists(src+"/inside"));
+    const auto moved=base+"/move", copied=base+"/copy";
+    CHECK(QDir().mkpath(moved+"/inside") && QDir().mkpath(copied+"/inside"));
+    WAIT(files.indexForPath(moved)>=0 && files.indexForPath(copied)>=0);
+    CHECK(FinderClipboardProbe::drop(files,copied,dst,true));
+    WAIT(!files.transfers()->busy());
+    CHECK(QFileInfo::exists(copied+"/inside") && QFileInfo::exists(dst+"/copy/inside"));
+    CHECK(FinderClipboardProbe::drop(files,moved,dst,false));
+    WAIT(!files.transfers()->busy());
+    CHECK(!QFileInfo::exists(moved) && QFileInfo::exists(dst+"/move/inside"));
+    qInfo() << "PASS Finder file drag, cancellation, folder drop, text and URI clipboard";
 }

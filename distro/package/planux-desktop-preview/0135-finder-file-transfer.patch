@@ -1,0 +1,357 @@
+--- a/linux-desktop/src/finder/finder_model.h
++++ b/linux-desktop/src/finder/finder_model.h
+@@ -21,6 +21,7 @@
+ #include <QTimer>
+ #include <QThread>
+ #include "finder_transfers.h"
++#include <QUrl>
+ #include <QVariantMap>
+ #include <atomic>
+ #include <memory>
+@@ -104,6 +105,8 @@
+     Q_INVOKABLE QString pathAt(int index) const;
+     Q_INVOKABLE int indexForPath(const QString &path) const;
+     Q_INVOKABLE bool copySelection();
++    Q_INVOKABLE void startFileDrag(QObject *window, const QString &path);
++    Q_INVOKABLE bool dropFiles(const QList<QUrl> &urls, const QString &destination, bool copy);
+     Q_INVOKABLE bool cutSelection();
+     Q_INVOKABLE bool pasteAsync(bool move=false);
+     Q_INVOKABLE bool transferSelection(const QString &destination, bool move=false);
+@@ -370,7 +373,7 @@
+     QStringList pendingCutPaths_;
+     void installWatch();
+     FinderTransfers transfers_{this};
+-    QStringList selectedPaths_, clipboardSources_;
++    QStringList selectedPaths_, clipboardSources_, activeDragPaths_;
+     int selectionAnchor_=-1;
+     AsyncDirectoryWatch watcher_{[this](const QString &changed) {
+         if(changed!=TrashStore::ledgerRoot()||currentPath_==trashDirectory())watchDebounce_.start();
+--- a/linux-desktop/src/finder/finder_model.cpp
++++ b/linux-desktop/src/finder/finder_model.cpp
+@@ -11,6 +11,9 @@
+ #include <QDateTime>
+ #include <QGuiApplication>
+ #include <QClipboard>
++#include <QDrag>
++#include <QPainter>
++#include <QWindow>
+ #include <QMimeDatabase>
+ #include <QMimeData>
+ #include <QPointer>
+@@ -1416,7 +1419,7 @@
+ void FinderModel::readClipboard() {
+     applyClipboard(QGuiApplication::clipboard()->mimeData());
+ }
+-bool FinderModel::publishClipboard(const QStringList &paths, bool cut) {
++static std::unique_ptr<QMimeData> fileOffer(const QStringList &paths, bool cut) {
+     auto mime = std::make_unique<QMimeData>();
+     if (!paths.isEmpty()) {
+         QList<QUrl> urls;
+@@ -1427,8 +1430,59 @@
+             gnome += '\n' + url.toEncoded();
+         }
+         mime->setUrls(urls);
++        const QString text = paths.join('\n');
++        mime->setText(text);
++        mime->setData("text/plain;charset=utf-8", text.toUtf8());
+         mime->setData("x-special/gnome-copied-files", gnome);
+     }
++    return mime;
++}
++
++void FinderModel::startFileDrag(QObject *window, const QString &path) {
++    auto *source = qobject_cast<QWindow *>(window);
++    if (!source || !activeDragPaths_.isEmpty() || !isSelected(path) || indexForPath(path) < 0) return;
++    activeDragPaths_ = selectedRoots();
++    auto *drag = new QDrag(source);
++    drag->setMimeData(fileOffer(activeDragPaths_, false).release());
++    // Keep the preview independent of recycled and clipped view delegates.
++    QPixmap preview(216, 36);
++    preview.fill(Qt::transparent);
++    QPainter painter(&preview);
++    painter.setRenderHint(QPainter::Antialiasing);
++    painter.setPen(Qt::NoPen);
++    painter.setBrush(QColor(35, 95, 190, 225));
++    painter.drawRoundedRect(preview.rect(), 9, 9);
++    painter.setPen(Qt::white);
++    const auto label = QFileInfo(path).fileName();
++    const auto suffix = activeDragPaths_.size() > 1 ? QString("  +%1").arg(activeDragPaths_.size()-1) : QString();
++    const auto metrics = painter.fontMetrics();
++    painter.drawText(preview.rect().adjusted(10,0,-10,0), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine,
++                     metrics.elidedText(label, Qt::ElideMiddle, 196-metrics.horizontalAdvance(suffix)) + suffix);
++    painter.end();
++    drag->setPixmap(preview);
++    drag->setHotSpot(QPoint(8, 8));
++    QPointer<FinderModel> guard(this);
++    // A receiver outside this view receives a copy. No source-side deletion.
++    drag->exec(Qt::CopyAction, Qt::CopyAction);
++    if (guard) activeDragPaths_.clear();
++}
++
++bool FinderModel::dropFiles(const QList<QUrl> &urls, const QString &destination, bool copy) {
++    const auto paths = FinderClipboard::localPaths(urls);
++    if (operationBusy() || paths.isEmpty() || !canCreateFolder()) return false;
++    if (destination != currentPath_ && (indexForPath(destination) < 0 || !QFileInfo(destination).isDir()))
++        return false;
++    for (const auto &path : paths) {
++        if (QFileInfo(path).absolutePath() == destination || path == destination
++                || destination.startsWith(path + '/')) return false;
++    }
++    // Only the still-active drag in this very view can move files. External
++    // offers (even identical clipboard data) cannot request a destructive move.
++    return transfers_.start(paths, destination, !copy && paths == activeDragPaths_);
++}
++
++bool FinderModel::publishClipboard(const QStringList &paths, bool cut) {
++    auto mime = fileOffer(paths, cut);
+     QPointer<FinderModel> self(this);
+     if (qobject_cast<QGuiApplication *>(QCoreApplication::instance())) {
+         // Publish before notifying model observers: a newer reentrant offer
+--- a/linux-desktop/qml/PlaosDesktop/FinderContent.qml
++++ b/linux-desktop/qml/PlaosDesktop/FinderContent.qml
+@@ -212,9 +212,38 @@
+         else if (viewStyle === "icon") iconScroller.positionViewAtIndex(index,GridView.Contain)
+         else if (alternateView.item) alternateView.item.ensureIndex(index)
+     }
+-    function dragUris(path) {
+-        const paths=selected(path)?selectedPaths:[path]
+-        return paths.map(function(p){return "file://"+encodeURI(p).replace(/#/g,"%23").replace(/\?/g,"%3F")}).join("\r\n")+"\r\n"
++    // One receiver owns both the press and the drag threshold. Do not let
++    // Flickable steal a mouse drag, or interpret its release as a second click.
++    component FilePointer: MouseArea {
++        required property string filePath
++        property point pressedAt
++        property bool dragged: false
++        property string armedPath: ""
++        preventStealing: armedPath !== ""
++        onPressedChanged: {
++            if (pressed) {
++                dragged = false
++                pressedAt = Qt.point(mouseX, mouseY)
++                armedPath = (pressedButtons & Qt.LeftButton) ? filePath : ""
++            } else armedPath = ""
++        }
++        onPositionChanged: function(event) {
++            if (dragged || !armedPath || filePath !== armedPath || !(event.buttons & Qt.LeftButton)
++                || !content.modelObject || content.modelObject.indexForPath(filePath) < 0) return
++            const distance = Math.abs(event.x-pressedAt.x) + Math.abs(event.y-pressedAt.y)
++            if (distance < Application.styleHints.startDragDistance) return
++            dragged = true
++            if (!content.selected(filePath)) content.selectEntry("", filePath, 0, false)
++            content.modelObject.startFileDrag(content.Window.window, filePath)
++        }
++    }
++    function folderAt(view, x, y) {
++        if (!view || !view.visible) return null
++        const local = fileDrop.mapToItem(view, x, y)
++        if (!view.contains(local)) return null
++        const p = fileDrop.mapToItem(view.contentItem, x, y)
++        const item = view.itemAt(p.x,p.y)
++        return item && item.entryDirectory ? item : null
+     }
+     readonly property var workflowGeometry: ({x:content.Window.window?mapToItem(content.Window.window.contentItem,0,0).x:0,y:content.Window.window?mapToItem(content.Window.window.contentItem,0,0).y:0,
+         width:width,height:height,rowHeight:rowHeight,headerHeight:headerHeight,footerHeight:footerHeight,listIconX:listIconX,
+@@ -637,18 +666,38 @@
+         font.pixelSize: 13
+     }
+     DropArea {
++        id: fileDrop
+         anchors.fill: parent
+         anchors.topMargin: content.headerHeight
+         anchors.bottomMargin: content.footerHeight
+         z: 4
++        property Item folder: null
++        function hit(event) {
++            const view = content.viewStyle === "icon" ? iconScroller
++                : content.viewStyle === "list" ? listView : alternateView.item?.dropView
++            return content.folderAt(view, event.x, event.y)
++        }
+         onEntered: function(event) {
+             event.accepted = event.hasUrls && !!content.modelObject && content.modelObject.canCreateFolder
+                 && !content.modelObject.operationBusy && !!(event.supportedActions & Qt.CopyAction)
++            folder = event.accepted ? hit(event) : null
+         }
++        onPositionChanged: function(event) { folder = hit(event) }
++        onExited: folder = null
+         onDropped: function(event) {
+-            if (desktopFiles.copyDrop(content.modelObject, event.urls, content.modelObject.currentPath))
+-                event.accept(Qt.CopyAction)
+-            else event.accepted = false
++            const target = hit(event)
++            folder = null
++            event.accepted = false
++            const files = content.modelObject
++            if (files && files.dropFiles(event.urls, target ? target.entryPath : files.currentPath,
++                    !!(event.modifiers & Qt.ControlModifier))) event.accept(Qt.CopyAction)
++        }
++        Rectangle {
++            parent: fileDrop.folder || fileDrop
++            visible: !!fileDrop.folder
++            anchors.fill: parent
++            color: "transparent"; border.color: ThemeTokens.accent; border.width: 2; radius: 7
++            z: 5
+         }
+     }
+     MouseArea {
+@@ -854,31 +903,20 @@
+                     horizontalAlignment: Text.AlignHCenter
+                     elide: Text.ElideRight
+                 }
+-                DragHandler {
+-                    id: iconDrag
+-                    enabled: content.modelObject && iconItem.entryPath !== ""
+-                    onActiveChanged: if(active&&!content.selected(iconItem.entryPath))content.selectEntry(iconItem.entryName,iconItem.entryPath,0,false)
+-                    target: null
+-                }
+-                Item {
+-                    Drag.active: iconDrag.active
+-                    Drag.dragType: Drag.Automatic
+-                    Drag.supportedActions: Qt.CopyAction
+-                    Drag.mimeData: ({ "text/uri-list": content.dragUris(iconItem.entryPath) })
+-                }
+-                MouseArea {
++                FilePointer {
++                    filePath: iconItem.entryPath
+                     anchors.fill: parent
+                     acceptedButtons: Qt.LeftButton | Qt.RightButton
+                     hoverEnabled: true
+                     ToolTip.delay: 650
+-                    ToolTip.visible: containsMouse && !pressed && !iconDrag.active
++                    ToolTip.visible: containsMouse && !pressed && !dragged
+                         && (iconLabel.truncated || iconLabel.text !== nameMetrics.text)
+                     // A filename may contain markup. Escape it before the
+                     // shared control's automatic rich-text detection.
+                     ToolTip.text: "<span>" + nameMetrics.text.replace(/&/g, "&amp;")
+                         .replace(/</g, "&lt;").replace(/>/g, "&gt;") + "</span>"
+                     onPressed: function(mouse) { inputRouter.publishSurfaceEvent("finder-item", mouse.button, true, 1, mouse.x, mouse.y) }
+-                    onClicked: function(mouse) {
++                    onClicked: function(mouse) { if (dragged) return;
+                         inputRouter.publishSurfaceEvent("finder-item", mouse.button, false, 1, mouse.x, mouse.y)
+                         if (inputRouter.isPrimaryButton(mouse.button)) content.selectEntry(iconItem.entryName, iconItem.entryPath, mouse.modifiers, inputRouter.isContextButton(mouse.button))
+                         else if (inputRouter.isContextButton(mouse.button)) {
+@@ -887,7 +925,7 @@
+                             content.openContext(point.x, point.y, iconItem.entryName, iconItem.entryPath)
+                         }
+                     }
+-                    onDoubleClicked: function(mouse) {
++                    onDoubleClicked: function(mouse) { if (dragged) return;
+                         if (!inputRouter.isPrimaryButton(mouse.button)) return
+                         inputRouter.publishSurfaceEvent("finder-item", mouse.button, false, 2, mouse.x, mouse.y)
+                         content.selectEntry(iconItem.entryName, iconItem.entryPath, mouse.modifiers, inputRouter.isContextButton(mouse.button))
+@@ -1050,30 +1088,19 @@
+                 }
+             }
+             Item {
+-                Drag.active: fileDrag.active
+-                Drag.dragType: Drag.Automatic
+-                Drag.supportedActions: Qt.CopyAction
+-                Drag.mimeData: ({ "text/uri-list": content.dragUris(listItem.entryPath) })
+-            }
+-            Item {
+                 // Reserve a blank strip outside row actions for marquee selection.
+                 x: 0; y: 0; width: Math.max(0,parent.width-48); height: parent.height
+-                DragHandler {
+-                    id: fileDrag
+-                    enabled: content.modelObject && listItem.entryPath !== ""
+-                    onActiveChanged: if(active&&!content.selected(listItem.entryPath))content.selectEntry(listItem.entryName,listItem.entryPath,0,false)
+-                    target: null
+-                }
+-                MouseArea {
++                FilePointer {
++                    filePath: listItem.entryPath
+                     anchors.fill: parent
+                     acceptedButtons: Qt.LeftButton | Qt.RightButton
+                     onPressed: function(mouse) { inputRouter.publishSurfaceEvent("finder-item", mouse.button, true, 1, mouse.x, mouse.y) }
+-                    onClicked: function(mouse) {
++                    onClicked: function(mouse) { if (dragged) return;
+                         inputRouter.publishSurfaceEvent("finder-item", mouse.button, false, 1, mouse.x, mouse.y)
+                         if (inputRouter.isPrimaryButton(mouse.button)) content.selectEntry(listItem.entryName, listItem.entryPath, mouse.modifiers, inputRouter.isContextButton(mouse.button))
+                         else if (inputRouter.isContextButton(mouse.button)) { content.selectEntry(listItem.entryName, listItem.entryPath, mouse.modifiers, inputRouter.isContextButton(mouse.button)); const point = listItem.mapToItem(content, mouse.x, mouse.y); content.openContext(point.x, point.y, listItem.entryName, listItem.entryPath) }
+                     }
+-                    onDoubleClicked: function(mouse) {
++                    onDoubleClicked: function(mouse) { if (dragged) return;
+                         if (!inputRouter.isPrimaryButton(mouse.button)) return
+                         inputRouter.publishSurfaceEvent("finder-item", mouse.button, false, 2, mouse.x, mouse.y)
+                         content.selectEntry(listItem.entryName, listItem.entryPath, mouse.modifiers, inputRouter.isContextButton(mouse.button))
+@@ -1482,6 +1509,7 @@
+         id: columnLayout
+         Row {
+             id: columns
++            readonly property Item dropView: columnItems
+             readonly property real parentWidth: width >= 515 ? Math.min(182, width * 0.27) : 0
+             readonly property real middleWidth: Math.min(236, (width - parentWidth) * 0.51)
+             function resetScroll() {
+@@ -1583,6 +1611,7 @@
+         id: galleryLayout
+         Item {
+             id: gallery
++            readonly property Item dropView: tray
+             readonly property real inspectorWidth: width >= 590 ? Math.min(208, width * .28) : 0
+             readonly property real trayHeight: 91
+             function resetScroll() { content.resetScroll(tray) }
+@@ -1626,6 +1655,8 @@
+                     ScrollBar.horizontal: ScrollBar { }
+                     delegate: Item {
+                         id: slide
++                        readonly property string entryPath: model.path
++                        readonly property bool entryDirectory: !!model.isDirectory
+                         required property var model
+                         width: 75; height: tray.height
+                         readonly property bool picked: content.selected(model.path)
+@@ -1657,11 +1688,12 @@
+                             horizontalAlignment: Text.AlignHCenter
+                             font.pixelSize: 10; color: ThemeTokens.textStrong
+                         }
+-                        MouseArea {
++                        FilePointer {
++                            filePath: slide.model.path
+                             anchors.fill: parent
+                             acceptedButtons: Qt.LeftButton | Qt.RightButton
+                             onPressed: function(mouse) { inputRouter.publishSurfaceEvent("finder-gallery", mouse.button, true, 1, mouse.x, mouse.y) }
+-                            onClicked: function(mouse) {
++                            onClicked: function(mouse) { if (dragged) return;
+                                 inputRouter.publishSurfaceEvent("finder-gallery", mouse.button, false, 1, mouse.x, mouse.y)
+                                 if (inputRouter.isPrimaryButton(mouse.button))
+                                     content.selectEntry(slide.model.name, slide.model.path, mouse.modifiers, false)
+@@ -1671,7 +1703,7 @@
+                                     content.openContext(point.x, point.y, slide.model.name, slide.model.path)
+                                 }
+                             }
+-                            onDoubleClicked: function(mouse) {
++                            onDoubleClicked: function(mouse) { if (dragged) return;
+                                 if (inputRouter.isPrimaryButton(mouse.button)) content.openEntry(slide.model.name, slide.model.path)
+                             }
+                         }
+@@ -1689,6 +1721,7 @@
+
+     component BrowserRow: Item {
+         id: row
++        readonly property bool entryDirectory: directory
+         property string entryName: ""
+         property string entryPath: ""
+         property string family: "unknown"
+@@ -1732,13 +1765,14 @@
+             text: "›"; font.pixelSize: 17
+             color: row.highlighted ? ThemeTokens.selectedText : ThemeTokens.mutedText
+         }
+-        MouseArea {
++        FilePointer {
++            filePath: row.entryPath
+             id: mouse
+             anchors.fill: parent
+             hoverEnabled: true
+             acceptedButtons: Qt.LeftButton | Qt.RightButton
+             onPressed: function(event) { inputRouter.publishSurfaceEvent("finder-column", event.button, true, 1, event.x, event.y) }
+-            onClicked: function(event) {
++            onClicked: function(event) { if (dragged) return;
+                 inputRouter.publishSurfaceEvent("finder-column", event.button, false, 1, event.x, event.y)
+                 if (inputRouter.isPrimaryButton(event.button)) row.primary(event.modifiers)
+                 else if (inputRouter.isContextButton(event.button)) {
+@@ -1746,6 +1780,6 @@
+                     row.context(pt.x, pt.y)
+                 }
+             }
+-            onDoubleClicked: function(event) { if (inputRouter.isPrimaryButton(event.button)) row.activated() }
++            onDoubleClicked: function(event) { if (dragged) return; if (inputRouter.isPrimaryButton(event.button)) row.activated() }
+         }
+     }
