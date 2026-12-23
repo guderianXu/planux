@@ -144,6 +144,16 @@ python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/stat
 解码的状态与回退原因。可另用 `PLANUX_APP_RENDERER=software` 做对照。识别到
 硬件适配器仍可能使用软件合成，实际视频解码还需播放相应格式的视频验证。
 
+## 普通窗口网页点击验证
+
+在 Plaos 中用 Plafox 打开 [九点点击测试页](../tests/plafox-clicks.html)，用鼠标点击每个
+蓝色方块的中心。在普通窗口、调整大小、全屏和退出全屏后各验证一次，每轮应有九个
+方块变绿。网页脚本直接调用 `click()` 不能验证合成器的指针映射。
+
+若普通窗口越靠右下偏差越大，检查 `0140-xdg-client-geometry.patch`。GTK 的
+`xdg_surface.window_geometry` 可以排除阴影。窗口布局使用可见尺寸，主表面按
+`destinationSize` 保留阴影空间，子表面和输入都从同一个表面原点计算。
+
 ## 内存和启动验证
 
 物理内存不超过 8 GiB 时，启用站点隔离的浏览器最多预留一个空闲内容进程。

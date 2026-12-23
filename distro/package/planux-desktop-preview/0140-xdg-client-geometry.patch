@@ -1,0 +1,27 @@
+--- a/linux-desktop/compositor/qml/CompositorWindowItem.qml
++++ b/linux-desktop/compositor/qml/CompositorWindowItem.qml
+@@ -404,8 +404,23 @@
+         id: surfaceItem
+         roundedFrame: root.framed
+         frameTitleHeight: root.titleBarHeight
++        // XDG geometry excludes client shadows. Keep the registry's visible
++        // frame at its requested position and give the Wayland item the whole
++        // logical surface, so subsurfaces and pointer mapping use the same origin.
++        readonly property rect clientGeometry: root.windowObject && root.windowObject.xdgToplevel
++            && !root.windowObject.shellRole && !root.windowObject.serverDecorated
++            && root.windowObject.xdgSurface
++            ? root.windowObject.xdgSurface.windowGeometry : Qt.rect(0, 0, 0, 0)
++        readonly property size surfaceSize: surface ? surface.destinationSize : Qt.size(0, 0)
++        readonly property bool useClientGeometry: clientGeometry.width > 0 && clientGeometry.height > 0
++            && clientGeometry.x >= 0 && clientGeometry.y >= 0
++            && clientGeometry.x + clientGeometry.width <= surfaceSize.width
++            && clientGeometry.y + clientGeometry.height <= surfaceSize.height
+         anchors.fill: parent
+-        anchors.topMargin: root.titleBarHeight
++        anchors.leftMargin: useClientGeometry ? -clientGeometry.x : 0
++        anchors.topMargin: root.titleBarHeight - (useClientGeometry ? clientGeometry.y : 0)
++        anchors.rightMargin: useClientGeometry ? clientGeometry.x + clientGeometry.width - surfaceSize.width : 0
++        anchors.bottomMargin: useClientGeometry ? clientGeometry.y + clientGeometry.height - surfaceSize.height : 0
+         // A secondary scene needs a view, never another XDG integration,
+         // primary view, focus handler or registry geometry writer.
+         shellSurface: !root.replica && windowObject ? windowObject.xdgSurface : null

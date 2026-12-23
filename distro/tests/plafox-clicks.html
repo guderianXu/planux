@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Plafox 网页点击测试</title>
+<style>
+  body { margin: 0; font: 16px system-ui; color: #182635; background: #f5f8fb; }
+  main { position: fixed; top: 23%; width: 100%; text-align: center; }
+  button {
+    position: fixed;
+    transform: translate(-50%, -50%);
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 0;
+    color: white;
+    background: #1758b8;
+  }
+  button.hit { background: #08764e; }
+  output { display: block; margin-top: 8px; }
+</style>
+<main>
+  依次点击九个蓝色方块的中心。改变窗口大小后重新计数。
+  <output aria-live="polite"></output>
+</main>
+<script>
+  const positions = ["16px", "50%", "calc(100% - 16px)"];
+  const status = document.querySelector("output");
+  const targets = [];
+  for (const top of positions) {
+    for (const left of positions) {
+      const button = document.createElement("button");
+      Object.assign(button.style, { top, left });
+      button.textContent = targets.length + 1;
+      targets.push(button);
+      document.body.append(button);
+    }
+  }
+  function reset() {
+    for (const button of targets) button.classList.remove("hit");
+    status.value = "已命中 0 / 9";
+  }
+  window.addEventListener("resize", reset);
+  window.addEventListener("click", event => {
+    if (!event.isTrusted || !event.detail) return;
+    const hit = targets.includes(event.target);
+    if (hit) event.target.classList.add("hit");
+    const count = document.querySelectorAll(".hit").length;
+    const result = hit ? "命中 " + event.target.textContent + " 号" : "未命中";
+    status.value = result + "，网页收到 (" + event.clientX + ", " + event.clientY +
+      ")，已命中 " + count + " / 9";
+  });
+  reset();
+</script>
+</html>
