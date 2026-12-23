@@ -27,6 +27,8 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void openVolume(const QString &id);
     Q_INVOKABLE void ejectVolume(const QString &id);
+    Q_INVOKABLE void checkNtfs(const QString &id);
+    Q_INVOKABLE void repairNtfs(const QString &id);
     Q_INVOKABLE void dismissError();
 signals:
     void changed();
@@ -34,9 +36,11 @@ signals:
     void activeChanged();
     void openRequested(const QString &mountPoint);
     void volumeUnavailable(const QString &mountPoint);
+    void ntfsFinished(const QString &id, const QString &status);
 private:
     friend class VolumeCatalog;
     VolumeCatalog *catalog_;
     QString error_;
+    QString repairCandidate_;
     bool active_ = true;
 };

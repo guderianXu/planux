@@ -68,12 +68,20 @@ ApplicationWindow {
     }
     QtObject {
         id: disks
-        property var volumes: [{id: "disk", name: "DATA", kind: "内置磁盘", device: "/dev/demo",
-                                fileSystem: "ntfs", size: 123456, mounted: false, external: false}]
+        property var volumes: [{id: "disk", name: "DATA", kind: "外接磁盘", device: "/dev/demo",
+                                fileSystem: "ntfs", size: 123456, mounted: false, external: true,
+                                diskSequence:"7", ntfsTools:true}]
+        property bool available: true
+        property int checks: 0
+        property int repairs: 0
         property bool autoMount: false
         property string errorMessage: ""
         property string busyVolume: ""
         signal openRequested(string path)
+        signal changed()
+        signal ntfsFinished(string id,string status)
+        function checkNtfs(id) { checks++; ntfsFinished(id,"dirty") }
+        function repairNtfs(id) { repairs++; ntfsFinished(id,"repaired") }
         function refresh() {}
     }
     FinderTools {
@@ -86,8 +94,19 @@ ApplicationWindow {
         interval: 250; running: true
         onTriggered: {
             if (!dialog.opened || dialog.diskRows.length !== 2 || dialog.diskRows[1].volume.id !== "disk")
-                Qt.exit(1)
-            else Qt.quit()
+                return Qt.exit(1)
+            dialog.selectNtfs(disks.volumes[0])
+            if (disks.checks || disks.repairs) return Qt.exit(2)
+            dialog.runNtfs()
+            if (disks.checks!==1 || disks.repairs || dialog.ntfsState!=="dirty") return Qt.exit(3)
+            dialog.runNtfs()
+            if (disks.repairs!==1 || dialog.ntfsState!=="repaired") return Qt.exit(4)
+            dialog.selectNtfs(disks.volumes[0])
+            dialog.runNtfs()
+            disks.volumes=[Object.assign({},disks.volumes[0],{diskSequence:"8"})]
+            dialog.runNtfs()
+            if (disks.repairs!==1 || dialog.ntfsPresent) return Qt.exit(5)
+            Qt.quit()
         }
     }
 }

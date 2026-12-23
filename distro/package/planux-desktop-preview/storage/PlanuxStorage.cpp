@@ -12,6 +12,7 @@
 #include <QSet>
 #include <QTimer>
 #include <unistd.h>
+#include <sys/sysmacros.h>
 #include <algorithm>
 #include <functional>
 #include <memory>
@@ -101,7 +102,7 @@ QString explain(const QString &code, const QString &fs) {
         return QStringLiteral("连接已改变，请重新选择磁盘");
     if (code == "AlreadyMounted") return QStringLiteral("卷已挂载，请刷新后打开");
     if (code == "OptionNotPermitted") return QStringLiteral("此卷不允许使用所请求的挂载选项");
-    if (fs == "ntfs") return QStringLiteral("NTFS 操作失败。请在 Windows 中检查此卷，完全关机后再试。");
+    if (fs == "ntfs") return QStringLiteral("NTFS 挂载失败。请在「磁盘与卷」中选择「检测 NTFS」。");
     return QStringLiteral("磁盘操作失败，请检查连接和文件系统状态");
 }
 }
@@ -126,6 +127,7 @@ public:
     void start();
     void scan();
     void operate(StorageVolumes *view, const QString &id, bool eject);
+    void ntfs(StorageVolumes *view, const QString &id, bool repair);
     void drain();
 signals:
     void changed();
@@ -146,7 +148,7 @@ private:
     void call(const QString &path, const char *iface, const char *method, Done done,
               const char *ntfsOptions = nullptr);
     void mountExternal(const QVariantMap &row, bool readOnly);
-    void finish(QString error = {}, const QString &path = {});
+    void finish(QString error = {}, const QString &path = {}, const QString &notice = {});
     void inspect(const QVariantMap &row);
     void authorize(const QVariantMap &row);
     void unavailable();
@@ -309,9 +311,19 @@ void VolumeCatalog::scan() {
         const bool power = boolProperty(drive.get(), "CanPowerOff");
         const bool eject = boolProperty(drive.get(), "Ejectable");
         const bool system = boolProperty(block.get(), "HintSystem");
+        QString diskSequence;
+        if (type=="ntfs" && external && !system && partition && config && !g_variant_n_children(config.get())) {
+            const auto dev = cachedProperty(block.get(),"DeviceNumber");
+            if (dev && g_variant_is_of_type(dev.get(),G_VARIANT_TYPE_UINT64)) {
+                const auto n = g_variant_get_uint64(dev.get());
+                QFile seq(QStringLiteral("/sys/dev/block/%1:%2/../diskseq").arg(major(n)).arg(minor(n)));
+                if (seq.open(QIODevice::ReadOnly)) diskSequence=QString::fromLatin1(seq.readLine(32).trimmed());
+            }
+        }
         const auto os = systems.value(id, PlanuxStorage::linuxRoot(part) ? QStringLiteral("Linux 根分区") : QString());
         next << QVariantMap{{"id",id},{"object",blockPath},{"drive",drivePath},{"device",path},{"uuid",uuid},
             {"name",label},{"mountPoint",mount},{"mounted",!mount.isEmpty()},{"fileSystem",type},{"size",bytes},
+            {"diskSequence",diskSequence},{"ntfsTools",diskSequence.toULongLong()!=0 && uuid.size()==16},
             {"external",external},{"system",system},{"kind",kind},{"os",os},{"model",stringProperty(drive.get(),"Model")},
             {"readOnly",boolProperty(block.get(),"ReadOnly") || readOnlyMount(mount)},{"hintAuto",boolProperty(block.get(),"HintAuto")},
             {"canPowerOff",power},{"driveEjectable",eject},
@@ -417,12 +429,12 @@ void VolumeCatalog::inspect(const QVariantMap &row) {
     });
 }
 
-void VolumeCatalog::finish(QString error, const QString &path) {
+void VolumeCatalog::finish(QString error, const QString &path, const QString &notice) {
     const auto view = requester;
     const auto id = busy;
     requester.clear();
     busy.clear();
-    if (view) view->error_ = error;
+    if (view) view->error_ = error.isEmpty() ? notice : error;
     else if (!error.isEmpty()) warning = error;
     schedule();
     emit changed();
@@ -465,7 +477,8 @@ void VolumeCatalog::mountExternal(const QVariantMap &row, bool readOnly) {
         }
         if (!code.isEmpty()) { finish(explain(code,type)); return; }
         if (!mount.startsWith('/')) { finish(explain("UnknownObject",type)); return; }
-        finish({}, mount);
+        finish({}, mount, readOnly && type=="ntfs" ?
+            QStringLiteral("此 NTFS 卷已只读挂载。请在「磁盘与卷」中检测 NTFS。") : QString());
     }, options);
 }
 
@@ -528,6 +541,54 @@ void VolumeCatalog::operate(StorageVolumes *view, const QString &id, bool eject)
             finish(err.isEmpty() ? QString() : explain(err,{}));
         });
     });
+}
+
+void VolumeCatalog::ntfs(StorageVolumes *view, const QString &id, bool repair) {
+    if (!view) return;
+    if (!ready || !view->active() || !busy.isEmpty() || id.isEmpty()) {
+        emit view->ntfsFinished(id,busy.isEmpty() ? QStringLiteral("changed") : QStringLiteral("busy"));
+        return;
+    }
+    scan();
+    const auto row=find(id);
+    if (!ready || !busy.isEmpty() || !row.value("ntfsTools").toBool() ||
+        (repair && view->repairCandidate_!=id)) {
+        emit view->ntfsFinished(id,QStringLiteral("changed"));
+        return;
+    }
+    view->repairCandidate_.clear();
+    view->error_.clear();
+    warning.clear();
+    busy=id;
+    requester=view;
+    const auto seq=row["diskSequence"].toString();
+    // The root action owns the entire offline operation, including remount.
+    // Never kill it halfway through a write on a bus or window disconnect.
+    auto *p=new QProcess(this);
+    const auto epoch=generation;
+    auto done=[this,p,id,seq,epoch](bool success) {
+        p->disconnect(this);
+        p->deleteLater();
+        if (generation!=epoch || busy!=id) return;
+        auto result=success ? QString::fromLatin1(p->readAllStandardOutput().trimmed()) : QStringLiteral("cancelled");
+        scan();
+        if (generation!=epoch || busy!=id) return;
+        if (find(id).value("diskSequence").toString()!=seq) result="changed";
+        const auto view=requester;
+        if (view && result=="dirty") view->repairCandidate_=id;
+        finish();
+        if (view) emit view->ntfsFinished(id,result);
+    };
+    connect(p,&QProcess::finished,this,[done](int code,QProcess::ExitStatus status) {
+        done(code==0 && status==QProcess::NormalExit);
+    });
+    connect(p,&QProcess::errorOccurred,this,[done](QProcess::ProcessError err) {
+        if (err==QProcess::FailedToStart) done(false);
+    });
+    p->start("/usr/bin/planux-admin",{repair ? "ntfs-repair" : "ntfs-check"});
+    p->write(row["object"].toString().toUtf8()+"\n"+row["uuid"].toString().toUtf8()+"\n"+seq.toLatin1()+"\n");
+    p->closeWriteChannel();
+    emit changed();
 }
 
 void VolumeCatalog::authorize(const QVariantMap &row) {
@@ -599,6 +660,8 @@ void StorageVolumes::setAutoMount(bool value) {
 void StorageVolumes::refresh() { catalog_->start(); catalog_->scan(); }
 void StorageVolumes::openVolume(const QString &id) { catalog_->operate(this,id,false); }
 void StorageVolumes::ejectVolume(const QString &id) { catalog_->operate(this,id,true); }
+void StorageVolumes::checkNtfs(const QString &id) { catalog_->ntfs(this,id,false); }
+void StorageVolumes::repairNtfs(const QString &id) { catalog_->ntfs(this,id,true); }
 void StorageVolumes::dismissError() { error_.clear(); catalog_->warning.clear(); emit catalog_->changed(); }
 
 #include "PlanuxStorage.moc"

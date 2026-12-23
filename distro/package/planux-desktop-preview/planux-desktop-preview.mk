@@ -17,12 +17,13 @@ PLANUX_DESKTOP_PREVIEW_DEPENDENCIES = cups libegl libgles sqlite qt6base qt6decl
 	planux-cjk-font planux-inter fontconfig linux-pam wayland-protocols gsettings-desktop-schemas \
 	planux-librime planux-rime-data \
 	host-wayland qt6shadertools wayland libdrm libgbm libinput libxkbcommon \
-	udev seatd lcms2 libxcb xcb-util-wm libarchive zlib python3 planux-portal \
+	udev seatd lcms2 libxcb xcb-util-wm libarchive ntfs-3g zlib python3 planux-portal \
 	libpng libexif webp poppler tesseract-ocr planux-placv
 ifeq ($(BR2_PACKAGE_FFMPEG),y)
 PLANUX_DESKTOP_PREVIEW_DEPENDENCIES += ffmpeg
 endif
 PLANUX_DESKTOP_PREVIEW_CONF_OPTS = \
+	-DPLANUX_NTFS_TOOLS=ON \
 	-DBUILD_TESTING=OFF \
 	-DPLAOS_DESKTOP_ENABLE_WAYLAND=OFF \
 	-DPLAOS_DESKTOP_ENABLE_QT_COMPOSITOR=ON \
