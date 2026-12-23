@@ -18,7 +18,7 @@ PLANUX_DESKTOP_PREVIEW_DEPENDENCIES = cups libegl libgles sqlite qt6base qt6decl
 	planux-librime planux-rime-data \
 	host-wayland qt6shadertools wayland libdrm libgbm libinput libxkbcommon \
 	udev seatd lcms2 libxcb xcb-util-wm libarchive ntfs-3g zlib python3 planux-portal \
-	libpng libexif webp poppler tesseract-ocr planux-placv
+	libpng libexif webp poppler tesseract-ocr planux-placv pulseaudio
 ifeq ($(BR2_PACKAGE_FFMPEG),y)
 PLANUX_DESKTOP_PREVIEW_DEPENDENCIES += ffmpeg
 endif
@@ -68,7 +68,11 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 		0120-launcher-input.patch 0121-storage.patch 0122-input-sources.patch 0123-launcher-controls.patch \
 		0124-wifi-terminal.patch 0125-native-brightness.patch 0126-system-menu.patch \
 		0127-system-action-dialog.patch 0128-monitor-idle.patch 0129-idle-updates.patch \
-		0130-idle-sampling.patch 0131-core-trace.patch 0132-idle-refresh.patch 0133-frame-resize.patch 0134-live-battery.patch 0135-finder-file-transfer.patch 0137-resize-front.patch 0139-finder-folder-name.patch
+		0130-idle-sampling.patch 0131-core-trace.patch 0132-idle-refresh.patch 0133-frame-resize.patch 0134-live-battery.patch \
+		0135-finder-file-transfer.patch 0137-resize-front.patch \
+		0138-audio-mixer.patch 0139-finder-folder-name.patch
+	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/audio/audio_mixer.* $(@D)/linux-desktop/src/
+	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/audio/AudioMixerPane.qml $(@D)/linux-desktop/qml/PlaosDesktop/
 	$(INSTALL) -d $(@D)/linux-desktop/planux-storage
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/storage/* $(@D)/linux-desktop/planux-storage/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/placode_menu.h $(@D)/linux-desktop/src/
@@ -151,6 +155,8 @@ define PLANUX_DESKTOP_PREVIEW_INSTALL_LOCK_LAUNCHER
 		$(TARGET_DIR)/etc/fonts/conf.d/56-planux-ui.conf
 	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/planux-run-plaos \
 		$(TARGET_DIR)/usr/libexec/planux-run-plaos
+	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/audio/planux-audio \
+		$(TARGET_DIR)/usr/libexec/planux-audio
 	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/planux-plaos-shell \
 		$(TARGET_DIR)/usr/libexec/planux-plaos-shell
 	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/lock-preview \

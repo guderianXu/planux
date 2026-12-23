@@ -43,6 +43,38 @@ Planux 在固定版本的源码副本上运行 [prepare-plaos.py](../distro/pack
 导入缺失的桌面配置，并为已有的输入法词库、桌面数据和废纸篓记录建立链接。
 已有的新配置优先。旧数据目录仍在使用，请保留。
 
+## 声效与录音设备
+
+原生登录会话通过 `planux-audio` 启动 PipeWire、WirePlumber 和
+`pipewire-pulse`，供 ALSA 默认设备和 Pulse 客户端共用。切换渲染器时
+保留同一组服务，注销时关闭。已有 `PULSE_SERVER` 的会话沿用指定服务。
+没有安装 WirePlumber 的旧系统使用用户级 PulseAudio。
+
+「系统设置 → 声效」按应用汇总尚未暂停的播放流。多路播放显示最高音量，
+拖动滑块调整该应用的所有活跃流。已静音或音量为零的应用仍可恢复。
+应用持续提交静音数据时也会列出，面板只读取流状态，不采集声音。
+「输入」排除输出回听通道。切换默认输入后，已开始录音的应用可能需要重新选设备。
+
+通过 SSH 排查时，先确认目标用户已经登录桌面。以下命令只读取当前会话。
+
+```sh
+id
+cat /proc/asound/pcm
+ls -l /dev/snd
+export XDG_RUNTIME_DIR=/run/planux-session
+export PULSE_SERVER=unix:$XDG_RUNTIME_DIR/pulse/native
+pactl list short sources
+pactl list short sink-inputs
+```
+
+只有 `auto_null.monitor` 时，声音服务没有提供真实输入。如果内核已列出
+`capture`，检查当前用户能否读写 `/dev/snd/controlC*` 和录音节点
+`pcmC*D*c`。旧系统账户需要管理员检查 `audio` 组成员关系，变更后重新登录。
+
+在 Planux 实机运行 `bash distro/tests/audio-mixer.sh`，使用独立服务、虚拟设备和
+离屏界面测输入切换、分组、音量、静音、应用退出和服务中断。实机验收另需检查
+物理麦克风、USB 热插拔、扬声器和不同应用的实际播放。
+
 ## 设备与内屏亮度
 
 Planux 打包时将 Plaos 原生 Qt 平台插件的设备获取方式切换到 libseat。

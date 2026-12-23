@@ -9,7 +9,7 @@ PLANUX_SESSION_DEPENDENCIES = linux-pam shadow sudo openssh bash
 PLANUX_SESSION_PKGDIR := $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-session
 
 define PLANUX_SESSION_USERS
-	planux -1 planux -1 * /home/planux /bin/bash $(if $(BR2_PACKAGE_PLANUX_NVIDIA),video,-) Planux desktop user
+	planux -1 planux -1 * /home/planux /bin/bash audio$(if $(BR2_PACKAGE_PLANUX_NVIDIA),$(comma)video) Planux desktop user
 endef
 
 define PLANUX_SESSION_BUILD_CMDS

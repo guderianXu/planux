@@ -1,0 +1,54 @@
+#!/usr/bin/python3 -I
+"""Keep the native login's audio graph alive until the desktop exits."""
+import os
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+owner = os.getppid()
+stopping = False
+
+# Older Planux installations have PulseAudio but no PipeWire policy manager.
+# Keep their working Pulse clients available during a desktop-only upgrade.
+if not Path("/usr/bin/wireplumber").is_file():
+    os.execl("/usr/bin/pulseaudio", "pulseaudio", "--daemonize=no", "--exit-idle-time=-1")
+
+
+def stop(*_):
+    global stopping
+    stopping = True
+
+
+for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+    signal.signal(sig, stop)
+
+# Start the policy manager and Pulse protocol only after the core is listening.
+# Tear down the whole graph on failure so no client stays on a dead core.
+while not stopping and owner > 1 and os.getppid() == owner:
+    children = []
+    try:
+        children.append(subprocess.Popen(["/usr/bin/pipewire"]))
+        deadline = time.monotonic() + 5
+        while not stopping and os.getppid() == owner and all(p.poll() is None for p in children):
+            if len(children) == 1:
+                if (runtime / "pipewire-0").is_socket():
+                    for program in ("wireplumber", "pipewire-pulse"):
+                        children.append(subprocess.Popen(["/usr/bin/" + program]))
+                elif time.monotonic() > deadline:
+                    break
+            time.sleep(0.05 if len(children) == 1 else 0.5)
+    except OSError as error:
+        print("Planux audio:", error, flush=True)
+    finally:
+        for child in reversed(children):
+            child.terminate()
+        for child in children:
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+    if not stopping:
+        time.sleep(2)

@@ -107,6 +107,18 @@ ready() {
     ' "$@" >/dev/null 2>&1
 }
 
+# One audio session per login, shared across renderer retries. An inherited
+# server (e.g. a nested session) belongs to its host.
+if [ -z "${PULSE_SERVER:-}" ] && [ -x /usr/libexec/planux-audio ]; then
+    export PULSE_SERVER="unix:$runtime/pulse/native"
+    if command -v dbus-update-activation-environment >/dev/null; then
+        dbus-update-activation-environment PULSE_SERVER || :
+    fi
+    /usr/libexec/planux-audio &
+    audio_pid=$!
+    trap 'kill "$audio_pid" 2>/dev/null || :; wait "$audio_pid" || :' EXIT
+fi
+
 for mode in $modes; do
     rm -f "$run/platform.json" "$run/state.json" "$run/shell-render.json" "$run/vulkan.json"
     publish "starting-$mode" pending native-startup

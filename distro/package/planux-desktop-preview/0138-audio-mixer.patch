@@ -1,0 +1,73 @@
+--- a/linux-desktop/CMakeLists.txt
++++ b/linux-desktop/CMakeLists.txt
+@@ -40,6 +40,7 @@
+ find_package(Threads REQUIRED)
+ find_package(PkgConfig REQUIRED)
+ pkg_check_modules(WALLPAPER_MOVIE IMPORTED_TARGET libavformat libavcodec libavutil)
++pkg_check_modules(PULSE REQUIRED IMPORTED_TARGET libpulse)
+ pkg_check_modules(GIO_UNIX REQUIRED IMPORTED_TARGET gio-unix-2.0)
+ add_subdirectory(planux-storage)
+
+@@ -236,6 +237,7 @@
+     src/linux_adapters/settings_service_query.cpp
+     src/linux_adapters/settings_service_query.h
+     src/linux_adapters/runtime_settings_read_support.h
++    src/audio_mixer.cpp src/audio_mixer.h
+     src/linux_adapters/audio_controller.cpp
+     src/linux_adapters/audio_controller.h
+     src/linux_adapters/vpn_controller.cpp
+@@ -420,6 +422,7 @@
+         qml/PlaosDesktop/NetworkSettingsPane.qml
+         qml/PlaosDesktop/BluetoothSettingsPane.qml
+         qml/PlaosDesktop/BluetoothIntentControl.qml
++        qml/PlaosDesktop/AudioMixerPane.qml
+         qml/PlaosDesktop/SoundSettingsPane.qml
+     qml/PlaosDesktop/AudioOutputSelector.qml
+     qml/PlaosDesktop/AudioMuteControl.qml
+@@ -487,6 +490,7 @@
+     target_link_libraries(plaos-desktop-shell PRIVATE PkgConfig::WALLPAPER_MOVIE)
+ endif()
+ target_link_libraries(plaos-desktop-shell PRIVATE Vulkan::Vulkan
++    PkgConfig::PULSE
+     Threads::Threads
+     Qt6::Core
+     Qt6::CorePrivate
+--- a/linux-desktop/src/main.cpp
++++ b/linux-desktop/src/main.cpp
+@@ -1,5 +1,6 @@
+ #include "printing.h"
+ #include "runtime_mode.h"
++#include "audio_mixer.h"
+ #include "asset_provider.h"
+ #include "linux_adapters/apple_wallpaper_gallery.h"
+ #include "linux_adapters/wallpaper_video_item.h"
+@@ -128,6 +129,7 @@
+     app.installEventFilter(&inputRouter);
+
+     qmlRegisterUncreatableType<FinderModel>("PlaosFinder",1,0,"FinderModel", "Owned by FinderTabs");
++    qmlRegisterType<AudioMixer>("Planux.Audio", 1, 0, "AudioMixer");
+     qmlRegisterType<WallpaperVideoItem>("PlaosDesktop.NativeWallpaper", 1, 0, "WallpaperVideoItem");
+     qmlRegisterType<FinderThumbnail>("PlaosFinder",1,0,"FinderThumbnail");
+     qmlRegisterType<FinderTabs>("PlaosFinder",1,0,"FinderTabs");
+--- a/linux-desktop/qml/PlaosDesktop/SoundSettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/SoundSettingsPane.qml
+@@ -29,7 +29,7 @@
+         clip: true; contentWidth: width; contentHeight: contentColumn.implicitHeight + 24; boundsBehavior: Flickable.StopAtBounds
+         Column {
+             id: contentColumn; width: scroll.width; spacing: SettingsLayout.sectionSpacing
+-            SettingsPageHeader { width: parent.width; title: "声效"; subtitle: "选择声音输出并调整音量。"; asset: "settings/native-suite/sound.png" }
++            SettingsPageHeader { width: parent.width; title: "声效"; subtitle: "选择输入和输出设备，分别调整应用音量。"; asset: "settings/native-suite/sound.png" }
+             Text { width: parent.width; text: "输出"; color: ThemeTokens.textStrong; font.pixelSize: 13; font.weight: Font.DemiBold }
+             Rectangle {
+                 width: parent.width; height: 66; radius: 12; color: soundPane.groupColor
+@@ -117,9 +117,7 @@
+                 width: parent.width; height: SettingsLayout.rowHeight; radius: 12; color: soundPane.groupColor
+                 AudioMuteControl { anchors.fill: parent; controller: soundPane.audioController; inputPolicy: typeof inputRouter !== "undefined" ? inputRouter : null; available: soundPane.editable }
+             }
+-            SettingsSection { width: parent.width; title: "输入"; rows: [
+-                {label: "输入设备", detail: "输入设备选择暂不可用", asset: "settings/native-suite/sound.png", enabled: false}
+-            ] }
++            AudioMixerPane { width: parent.width }
+             SettingsSection { width: parent.width; title: "声音效果"; rows: [
+                 {label: "提醒音效", detail: "此选项暂不可用", enabled: false},
+                 {label: "播放用户界面声音效果", detail: "此选项暂不可用", enabled: false}

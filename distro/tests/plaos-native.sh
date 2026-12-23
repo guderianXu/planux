@@ -40,7 +40,7 @@ for header in libseat.h libudev.h; do
     if [[ ! -f /usr/include/$header ]]; then cp "$stage/usr/include/$header" .; fi
 done
 plaos_host_moc -DPLANUX_SEATD "$native/logind_bridge.h" -o moc.cpp
-g++ -std=c++17 -DPLANUX_SEATD -I. -I"$native" -Wall -Wextra -Werror \
+g++ -std=c++17 -fPIC -DPLANUX_SEATD -I. -I"$native" -Wall -Wextra -Werror \
     "$root/distro/tests/plaos-seat.cpp" "$native/logind_bridge.cpp" "$pkg/seat_session.cpp" moc.cpp \
     $(pkg-config --cflags --libs Qt6Core Qt6DBus) -o seat
 ./seat
@@ -53,6 +53,8 @@ if ! command -v jq >/dev/null; then
         "$loader" "$stage/lib:$stage/usr/lib" "$stage/usr/bin/jq" > bin/jq
 fi
 export XDG_RUNTIME_DIR="$tmp/run" PATH="$tmp/bin:$PATH" PLANUX_DESKTOP=plaos
+# The renderer fixtures must never start a second audio graph on a live desktop.
+export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/test-pulse"
 export QT_QPA_PLATFORM=wayland
 unset PLANUX_RENDERER
 overlay="$root/distro/board/x86_64/overlay-desktop/usr"
