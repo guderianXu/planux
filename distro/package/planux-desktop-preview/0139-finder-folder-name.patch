@@ -1,0 +1,218 @@
+--- a/linux-desktop/src/finder/finder_model.h
++++ b/linux-desktop/src/finder/finder_model.h
+@@ -285,6 +285,7 @@
+     void selectionChanged();
+     void loadingChanged();
+     void operationBusyChanged();
++    void folderCreated(const QString &path);
+     void currentPathChanged();
+     void viewOptionsChanged();
+     void clipboardChanged();
+--- a/linux-desktop/src/finder/finder_model.cpp
++++ b/linux-desktop/src/finder/finder_model.cpp
+@@ -1296,8 +1296,10 @@
+     if (name.isEmpty() || !parent.mkdir(name))
+         return setError(QStringLiteral("无法新建文件夹"));
+     refresh();
+-    selectPath(target);
+-    return succeed(QStringLiteral("已新建文件夹 %1").arg(name));
++    if (!loading_) selectPath(target);
++    succeed(QStringLiteral("已新建文件夹 %1").arg(name));
++    emit folderCreated(target);
++    return true;
+ }
+
+ QString FinderModel::desktopPath() const { return QDir::home().filePath("Desktop"); }
+--- a/linux-desktop/qml/PlaosDesktop/FinderContent.qml
++++ b/linux-desktop/qml/PlaosDesktop/FinderContent.qml
+@@ -12,7 +12,7 @@
+     id: content
+     focus: true
+     Keys.onPressed: function(event) {
+-        if (!content.modelObject || finderMenu.opened || quickLook.visible) return
++        if (folderName.activeFocus || !content.modelObject || finderMenu.opened || quickLook.visible) return
+         if (content.viewStyle === "list" && event.modifiers === Qt.NoModifier
+             && (event.key === Qt.Key_Left || event.key === Qt.Key_Right)
+             && content.modelObject.setDirectoryExpanded && content.modelObject.selectedPath) {
+@@ -127,18 +127,115 @@
+         view.cancelFlick()
+         view.positionViewAtBeginning()
+     }
++    // Keep the path across the asynchronous directory scan. Delegates and
++    // row numbers can both change while the listing is sorted or refreshed.
++    property string pendingFolder: ""
++    function cancelFolderName() {
++        pendingFolder = ""
++        folderName.path = ""
++    }
++    function showFolderName() {
++        const model = modelObject
++        if (!pendingFolder || !visible || !model || model.loading) return
++        if (model.operationBusy) { pendingFolder = ""; return }
++        const path = pendingFolder
++        pendingFolder = ""
++        const name = path.slice(path.lastIndexOf("/") + 1)
++        const index = model.indexForPath(path)
++        const view = viewStyle === "icon" ? iconScroller : viewStyle === "list" ? listView : alternateView.item?.folderView
++        let item = null
++        if (index >= 0 && view) {
++            model.selectPath(path)
++            view.cancelFlick()
++            view.forceLayout()
++            ensureIndex(index)
++            view.forceLayout()
++            item = view.itemAtIndex(index)
++        }
++        // A filter may hide the new directory. Keep the filter and show the
++        // same editor at the top of the file area without changing selection.
++        const inline = item && (item.entryPath ?? item.model?.path) === path && item.nameLabel
++        folderName.hostView = inline ? view : null
++        folderName.entry = inline ? item : null
++        folderName.text = name
++        folderName.path = path
++        folderName.forceActiveFocus()
++        folderName.selectAll()
++    }
++
++    TextField {
++        id: folderName
++        objectName: "finder-new-folder-name"
++        property string path: ""
++        property Item hostView
++        property Item entry
++        readonly property Item labelItem: entry ? entry.nameLabel : null
++        readonly property bool attached: !!path && (!hostView || (!!entry && (entry.entryPath ?? entry.model?.path) === path && labelItem !== null))
++        parent: hostView ? hostView.contentItem : content
++        visible: attached
++        z: 100
++        readonly property point offset: labelItem ? labelItem.mapToItem(entry, 0, 0) : Qt.point(0, 0)
++        width: attached && entry ? Math.min(entry.width, Math.max(72, labelItem.width)) : Math.min(260, content.width)
++        height: Math.max(23, font.pixelSize + 8)
++        x: attached && entry ? entry.x + Math.min(entry.width - width, offset.x) : (content.width - width) / 2
++        y: attached && entry ? entry.y + Math.min(entry.height - height, Math.max(0, offset.y + (labelItem.height - height) / 2)) : 32
++        padding: 3
++        font.family: finderType.family
++        font.pixelSize: finderType.finderBodySize
++        horizontalAlignment: content.viewStyle === "icon" || content.viewStyle === "gallery"
++                             ? Text.AlignHCenter : Text.AlignLeft
++        verticalAlignment: Text.AlignVCenter
++        color: ThemeTokens.textStrong
++        selectionColor: ThemeTokens.accent
++        selectedTextColor: ThemeTokens.selectedText
++        background: Rectangle { radius: 4; color: ThemeTokens.windowBackground; border.color: ThemeTokens.accent }
++        Accessible.name: "新文件夹名称"
++        selectByMouse: true
++        function finish(save, returnFocus) {
++            if (!path) return
++            const original = path
++            const name = text
++            const model = content.modelObject
++            path = ""
++            if (save && model && name !== original.slice(original.lastIndexOf("/") + 1)
++                    && !model.renamePath(original, name)) {
++                if (model === content.modelObject && (!hostView || (entry && (entry.entryPath ?? entry.model?.path) === original))) {
++                    path = original
++                    forceActiveFocus()
++                    selectAll()
++                }
++                return
++            }
++            if (returnFocus && content.visible) content.forceActiveFocus()
++        }
++        onAccepted: finish(true, true)
++        Keys.onEscapePressed: function(event) { event.accepted = true; finish(false, true) }
++        onActiveFocusChanged: if (!activeFocus && attached && content.visible) finish(true, false)
++        onAttachedChanged: if (!attached && path) path = ""
++    }
++
+     function changeLocation() {
++        cancelFolderName()
+         stopBand()
+         resetScroll(iconScroller)
+         resetScroll(listView)
+         if (alternateView && alternateView.item) alternateView.item.resetScroll()
+     }
+     onModelObjectChanged: { changeLocation(); if (quickLook.visible) quickLook.close() }
+-    onViewStyleChanged: stopBand()
+-    onVisibleChanged: if (!visible) stopBand()
++    onViewStyleChanged: { cancelFolderName(); stopBand() }
++    onVisibleChanged: if (!visible) { cancelFolderName(); stopBand() }
+     Connections {
+         target: content.modelObject
++        ignoreUnknownSignals: true
+         function onCurrentPathChanged() { content.changeLocation() }
++        function onFolderCreated(path) {
++            if (!content.visible) return
++            content.pendingFolder = path
++            Qt.callLater(content.showFolderName)
++        }
++        function onLoadingChanged() {
++            if (content.pendingFolder && !content.modelObject.loading) Qt.callLater(content.showFolderName)
++        }
+     }
+     function stopBand() {
+         bandActive = false
+@@ -814,6 +911,7 @@
+         }
+         delegate: Item {
+                 id: iconItem
++                readonly property alias nameLabel: iconLabel
+                 property bool entryDirectory: content.modelObject ? model.isDirectory : true
+                 property string entryName: content.modelObject ? model.name : modelData
+                 property string entryPath: content.modelObject ? model.path : content.itemPath(entryName)
+@@ -1018,6 +1116,7 @@
+         }
+         delegate: Rectangle {
+             id: listItem
++            readonly property alias nameLabel: listLabel
+             property bool entryDirectory: content.modelObject ? model.isDirectory : true
+             property string entryName: content.modelObject ? model.name : modelData
+             property string entryPath: content.modelObject ? model.path : content.itemPath(entryName)
+@@ -1069,6 +1168,7 @@
+                 Cell {
+                     color: listItem.selected ? ThemeTokens.selectedText : ThemeTokens.textStrong
+                     width: Math.max(0, content.nameWidth - parent.x + columnHeader.x)
++                    id: listLabel
+                     text: listItem.entryName; emphasis: true
+                     rightPadding: listItem.tagColor !== "transparent" ? 20 : 6
+                     elide: Text.ElideMiddle
+@@ -1516,6 +1616,7 @@
+                 content.resetScroll(parentItems)
+                 content.resetScroll(columnItems)
+             }
++            readonly property Item folderView: columnItems
+             function ensureIndex(i) { columnItems.positionViewAtIndex(i, ListView.Contain) }
+
+             ListView {
+@@ -1615,6 +1716,7 @@
+             readonly property real inspectorWidth: width >= 590 ? Math.min(208, width * .28) : 0
+             readonly property real trayHeight: 91
+             function resetScroll() { content.resetScroll(tray) }
++            readonly property Item folderView: tray
+             function ensureIndex(i) { tray.positionViewAtIndex(i, ListView.Contain) }
+
+             Rectangle {
+@@ -1656,2 +1758,3 @@
+                     delegate: Item {
++                        readonly property alias nameLabel: slideLabel
+                         id: slide
+@@ -1684,6 +1787,7 @@
+                         Text {
+                             anchors.left: parent.left; anchors.right: parent.right
+                             anchors.margins: 5; y: 58
++                            id: slideLabel
+                             text: slide.model.name; textFormat: Text.PlainText; elide: Text.ElideMiddle
+                             horizontalAlignment: Text.AlignHCenter
+                             font.pixelSize: 10; color: ThemeTokens.textStrong
+@@ -1722,2 +1826,3 @@
+     component BrowserRow: Item {
++        readonly property alias nameLabel: rowLabel
+         id: row
+@@ -1756,6 +1861,7 @@
+         Text {
+             x: 30; width: Math.max(0, parent.width - 49); anchors.verticalCenter: parent.verticalCenter
+             color: row.highlighted ? ThemeTokens.selectedText : ThemeTokens.textStrong
++            id: rowLabel
+             text: row.entryName; textFormat: Text.PlainText; elide: Text.ElideMiddle
+             font.family: finderType.family; font.pixelSize: finderType.finderBodySize
+         }
