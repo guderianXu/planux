@@ -1,5 +1,6 @@
 // Two synthetic clients and one output image. No Wayland producer or KMS.
 #include "vulkan_dmabuf_import.h"
+#include "producer_fence_readiness.h"
 #include <cstdio>
 #include <cstdlib>
 
@@ -172,6 +173,16 @@ static void checkVideoCopy(VkPhysicalDevice gpu, VkDevice device, VkQueue queue,
 
 int main()
 {
+    // Simulate a retired wl_buffer between two resize commits. The previous
+    // imported image can survive only as the unchanged, visible, pinned front.
+    for (unsigned mask = 0; mask < 64; ++mask) {
+        const bool keep = canKeepRetiredFrame(mask & 1, mask & 2, mask & 4,
+                                               mask & 8, mask & 16, mask & 32, 9, 9);
+        CHECK(keep == (mask == 63));
+    }
+    CHECK(!canKeepRetiredFrame(true, true, true, true, true, true, 9, 10));
+    CHECK(!canRetainProducerFrame(ProducerFenceReadiness::Pending, true, true));
+    CHECK(!canRetainProducerFrame(ProducerFenceReadiness::Failed, false, true));
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.apiVersion = VK_API_VERSION_1_1;
     VkInstanceCreateInfo instanceInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};

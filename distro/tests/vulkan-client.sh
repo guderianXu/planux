@@ -13,7 +13,7 @@ for patch in "$pkg"/[0-9]*.patch; do
     patch --batch --fuzz=0 -s -p1 < "$patch"
 done
 native=linux-desktop/native-session
-"${CXX:-c++}" -std=c++17 -O2 -fPIC -I"$native" \
+"${CXX:-c++}" -std=c++17 -O2 -fPIC -I"$native" -Ilinux-desktop/compositor \
     "$root/distro/tests/vulkan-client.cpp" "$native/vulkan_dmabuf_import.cpp" \
     -Wl,--wrap=vkAllocateCommandBuffers,--wrap=vkCreateFence \
     $(pkg-config --cflags --libs Qt6Core gbm vulkan libdrm) -o test-client

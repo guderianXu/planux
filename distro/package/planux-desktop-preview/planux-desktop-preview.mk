@@ -67,7 +67,7 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 		0120-launcher-input.patch 0121-storage.patch 0122-input-sources.patch 0123-launcher-controls.patch \
 		0124-wifi-terminal.patch 0125-native-brightness.patch 0126-system-menu.patch \
 		0127-system-action-dialog.patch 0128-monitor-idle.patch 0129-idle-updates.patch \
-		0130-idle-sampling.patch 0131-core-trace.patch 0132-idle-refresh.patch 0133-frame-resize.patch 0134-live-battery.patch
+		0130-idle-sampling.patch 0131-core-trace.patch 0132-idle-refresh.patch 0133-frame-resize.patch 0134-live-battery.patch 0137-resize-front.patch
 	$(INSTALL) -d $(@D)/linux-desktop/planux-storage
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/storage/* $(@D)/linux-desktop/planux-storage/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/placode_menu.h $(@D)/linux-desktop/src/

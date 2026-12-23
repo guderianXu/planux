@@ -1,0 +1,210 @@
+--- a/linux-desktop/compositor/producer_fence_readiness.h
++++ b/linux-desktop/compositor/producer_fence_readiness.h
+@@ -25,6 +25,16 @@
+                                   bool compatibleRenderer)
+ {
+     return readiness == ProducerFenceReadiness::Pending && !sameBuffer && compatibleRenderer;
++}
++
++// A client may destroy the wl_buffer handle while replacing a swapchain.
++// A detached surface or a new commit must never inherit the old picture.
++inline bool canKeepRetiredFrame(bool destroyed, bool sameFront, bool mapped,
++                                bool paintEnabled, bool available, bool pinned,
++                                std::uint64_t sampled, std::uint64_t committed)
++{
++    return destroyed && sameFront && mapped && paintEnabled && available
++        && pinned && sampled == committed;
+ }
+
+ // Per-buffer unsignaled period, not per wrapper or render attempt. Expiry is
+--- a/linux-desktop/compositor/gpu_dmabuf_server.h
++++ b/linux-desktop/compositor/gpu_dmabuf_server.h
+@@ -33,6 +33,8 @@
+     static bool needsVideoRefresh(const QWaylandBufferRef &, QSGTexture *);
+     static bool videoBuffer(const QWaylandBufferRef &);
+     static QSGTexture *chromaTexture(QSGTexture *luma, bool *tenBit);
++    static bool keepRetiredFrame(QSGTexture *, QQuickWindow *, bool sameFront,
++                                 bool mapped, bool paintEnabled, bool available);
+     static bool ownsBuffer(const QWaylandBufferRef &);
+     static QSGTexture *textureFor(const QWaylandBufferRef &, QQuickWindow *, QString *error, bool *pending = nullptr);
+     static ProducerFenceReadiness producerReadiness(const QWaylandBufferRef &, QQuickWindow *, QString *error);
+--- a/linux-desktop/compositor/gpu_dmabuf_server.cpp
++++ b/linux-desktop/compositor/gpu_dmabuf_server.cpp
+@@ -127,6 +127,7 @@
+     QMutex resourcesMutex;
+     QHash<Buffer *, std::weak_ptr<Buffer>> allBuffers;
+     std::atomic<quint64> liveBuffers{0}, videoBuffers{0}, videoSamples{0};
++    std::atomic<quint64> retainedResizeFrames = 0;
+     std::atomic<quint64> created = 0, imports = 0, cacheHits = 0, textures = 0, nativeTextureWraps = 0, acquires = 0,
+             releases = 0, failures = 0, fenceCheckNs = 0, producerChecks = 0, producerDeferrals = 0,
+             producerRetryWakes = 0, producerCoalescedRetries = 0;
+@@ -690,6 +691,19 @@
+     }
+     std::unique_ptr<QSGPlainTexture> uvTexture;
+     quint64 copiedCommit = 0;
++    quint64 sampledCommit = 0;
++    bool keepFront(QQuickWindow *window, bool sameFront, bool mapped, bool paintEnabled, bool available)
++    {
++        // The texture owns a Wayland lease and a Vulkan reader. Reusing it
++        // does not look up the gone resource, reacquire or copy any pixels.
++        const bool pinned = held && !buffer->chroma && state->active && window
++            && (scene.rhi ? state->scenes.value(window).rhi == scene.rhi : state->window == window)
++            && buffer->image && buffer->image->acquired;
++        if (!canKeepRetiredFrame(true, sameFront, mapped, paintEnabled, available,
++                                 pinned, sampledCommit, buffer->commits.load())) return false;
++        ++state->retainedResizeFrames;
++        return true;
++    }
+     bool copyVideo(QString *error)
+     {
+         // Only reached for an actual composited frame. KMS imports the
+@@ -739,6 +753,7 @@
+         if (!buffer->image->acquired &&
+             !state->transition(*buffer, true, error))
+             return false;
++        sampledCommit = buffer->commits.load();
+         ++buffer->image->readers;
+         held = true;
+         const auto *f = state->find(buffer->format, buffer->modifier);
+@@ -1086,6 +1101,12 @@
+     return true;
+ }
+
++bool GpuDmabufServer::keepRetiredFrame(QSGTexture *texture, QQuickWindow *window,
++                                        bool sameFront, bool mapped, bool paintEnabled, bool available)
++{
++    return texture && static_cast<Texture *>(texture)->keepFront(window, sameFront, mapped,
++                                                               paintEnabled, available);
++}
+ bool GpuDmabufServer::ownsBuffer(const QWaylandBufferRef &ref) { return bool(lookup(ref.wl_buffer())); }
+ QSGTexture *GpuDmabufServer::textureFor(const QWaylandBufferRef &ref, QQuickWindow *w, QString *error, bool *pending)
+ {
+@@ -1181,6 +1202,7 @@
+             {"imports", qint64(s->imports)},
+             {"cached_import_uses", qint64(s->cacheHits)},
+             {"sampled_textures", qint64(s->textures)},
++            {"retained_resize_frames", qint64(s->retainedResizeFrames)},
+             {"native_texture_wraps", qint64(s->nativeTextureWraps)},
+             {"acquires", qint64(s->acquires)},
+             {"releases", qint64(s->releases)},
+--- a/linux-desktop/compositor/compositor_surface_item.cpp
++++ b/linux-desktop/compositor/compositor_surface_item.cpp
+@@ -270,6 +270,13 @@
+         setGeometry(&vertices);
+         setMaterial(&material);
+     }
++    void resizeFront(const std::shared_ptr<QSGTexture> &texture, QRectF target, bool smooth)
++    {
++        if (lastRect.height() < 0) target = QRectF(0, target.height(), target.width(), -target.height());
++        // Old damage and opaque regions are no longer in target coordinates.
++        update(texture, target, lastSource, smooth, {}, {});
++        directTexture = false;
++    }
+     void update(const std::shared_ptr<QSGTexture> &texture, const QRectF &rect,
+                 const QRectF &source, bool smooth, const QRect &pixels,
+                 const QRegion &opaqueHint)
+@@ -396,6 +403,19 @@
+     if (marker) {
+         delete old;
+         old = nullptr;
++    }
++    // Destroying the old swapchain can precede the replacement attach.
++    // Do not route that gap to Qt's non-DMA-BUF path, which deletes the
++    // imported node. Only the exact surface's still-current front is valid.
++    if (old && m_gpuNode && m_gpuProvider && ref.isDestroyed() && surface()
++        && GpuDmabufServer::keepRetiredFrame(m_gpuProvider->current.get(), window(),
++            m_gpuProvider->buffer == ref && QWaylandSurfacePrivate::get(surface())->bufferRef == ref,
++            surface()->hasContent(), isPaintEnabled(), m_gpuProvider->available))
++    {
++        auto *priv = static_cast<QWaylandQuickItemPrivate *>(QQuickItemPrivate::get(this));
++        priv->lastMatrix = data->transformNode->combinedMatrix();
++        static_cast<GpuSurfaceNode *>(old)->resizeFront(m_gpuProvider->current, boundingRect(), smooth());
++        return old;
+     }
+     if (!GpuDmabufServer::ownsBuffer(ref))
+     {
+--- a/linux-desktop/compositor/compositor_window.h
++++ b/linux-desktop/compositor/compositor_window.h
+@@ -161,7 +161,7 @@
+      * Uses cached decoration and Shell role state on the compositor thread.
+      * No parameters, side effects or exceptions. */
+     bool serverResizeFrame() const;
+-    void beginFrameResize() { m_frameResizing = true; }
++    void requestFrameResize();
+     Q_INVOKABLE void finishFrameResize();
+     /** Return whether this window may host fullscreen overlay controls, even
+      * if it opted out of ordinary decorations. No parameters or side effects;
+@@ -320,6 +320,8 @@
+     bool m_hasPendingConfigure = false;
+     QSize m_lastAcceptedNormalSize;
+     bool m_frameResizing = false;
++    QTimer m_resizeReplyDeadline;
++    void advanceFrameResize();
+     bool m_closing = false;
+     bool m_mapped = false;
+     QElapsedTimer m_revealClock;
+--- a/linux-desktop/compositor/compositor_registry.cpp
++++ b/linux-desktop/compositor/compositor_registry.cpp
+@@ -512,8 +512,7 @@
+     const QRect geometry(topLeft, size);
+     if (geometry == window->normalGeometry() || !syncWindowGeometry(window, geometry))
+         return false;
+-    window->beginFrameResize();
+-    window->sendConfigureForState();
++    window->requestFrameResize();
+     return true;
+ }
+
+--- a/linux-desktop/compositor/compositor_window.cpp
++++ b/linux-desktop/compositor/compositor_window.cpp
+@@ -65,11 +65,20 @@
+         connect(m_toplevel, &QWaylandXdgToplevel::setMinimized, this, &CompositorWindow::handleSetMinimized);
+         connect(m_toplevel, &QObject::destroyed, this, &CompositorWindow::handleToplevelDestroyed);
+     }
++    m_resizeReplyDeadline.setSingleShot(true);
++    // Bound a missing or client-constrained reply without blocking input.
++    m_resizeReplyDeadline.setInterval(100);
++    connect(&m_resizeReplyDeadline, &QTimer::timeout, this, &CompositorWindow::advanceFrameResize);
+     if (m_xdgSurface) {
+         connect(m_xdgSurface, &QWaylandXdgSurface::windowGeometryChanged,
+                 this, &CompositorWindow::refreshFromToplevel);
+         connect(m_xdgSurface, &QObject::destroyed, this, &CompositorWindow::handleSurfaceDestroyed);
+         if (m_xdgSurface->surface()) {
++            connect(m_xdgSurface->surface(), &QWaylandSurface::redraw, this, [this] {
++                if (m_frameResizing && m_resizeReplyDeadline.isActive() && m_xdgSurface
++                    && m_xdgSurface->windowGeometry().size() == m_pendingConfigureSize)
++                    advanceFrameResize();
++            });
+             connect(m_xdgSurface->surface(), &QWaylandSurface::hasContentChanged,
+                     this, &CompositorWindow::refreshFromToplevel);
+             connect(m_xdgSurface->surface(), &QWaylandSurface::surfaceDestroyed,
+@@ -582,9 +591,29 @@
+     publishChange();
+ }
+
++void CompositorWindow::requestFrameResize()
++{
++    // Update the frame on every motion, but keep only the latest target
++    // while a Wayland client is rebuilding its swapchain.
++    m_frameResizing = true;
++    if (m_resizeReplyDeadline.isActive()) return;
++    if (m_toplevel) m_resizeReplyDeadline.start();
++    sendConfigureForState();
++}
++
++void CompositorWindow::advanceFrameResize()
++{
++    m_resizeReplyDeadline.stop();
++    if (m_frameResizing && m_mapped && !m_closing && !m_minimized && !m_maximized
++        && !m_fullscreen && !m_animationRunning && m_toplevel
++        && m_normalGeometry.size() != m_pendingConfigureSize)
++        requestFrameResize();
++}
++
+ void CompositorWindow::finishFrameResize()
+ {
+     if (!m_frameResizing) return;
++    m_resizeReplyDeadline.stop();
+     m_frameResizing = false;
+     if (m_toplevel && m_mapped && !m_closing) sendConfigureForState();
+ }
