@@ -7,7 +7,7 @@
 +pkg_check_modules(PULSE REQUIRED IMPORTED_TARGET libpulse)
  pkg_check_modules(GIO_UNIX REQUIRED IMPORTED_TARGET gio-unix-2.0)
  add_subdirectory(planux-storage)
-
+ 
 @@ -236,6 +237,7 @@
      src/linux_adapters/settings_service_query.cpp
      src/linux_adapters/settings_service_query.h
@@ -43,7 +43,7 @@
  #include "linux_adapters/wallpaper_video_item.h"
 @@ -128,6 +129,7 @@
      app.installEventFilter(&inputRouter);
-
+ 
      qmlRegisterUncreatableType<FinderModel>("PlaosFinder",1,0,"FinderModel", "Owned by FinderTabs");
 +    qmlRegisterType<AudioMixer>("Planux.Audio", 1, 0, "AudioMixer");
      qmlRegisterType<WallpaperVideoItem>("PlaosDesktop.NativeWallpaper", 1, 0, "WallpaperVideoItem");

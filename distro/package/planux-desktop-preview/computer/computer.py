@@ -2,6 +2,7 @@
 """Local stdio MCP server. Only the launcher selects the initial grant policy."""
 import json
 import os
+import stat
 import socket
 import subprocess
 import sys
@@ -13,7 +14,8 @@ from collections import deque
 from pathlib import Path
 
 VIEW = os.path.join(os.path.dirname(os.path.realpath(__file__)), "plaos-computer-view")
-AUTO_APPROVE = sys.argv[1:] == ["--auto-approve"]
+NATIVE = sys.argv[1:] == ["--plaagent"]
+AUTO_APPROVE = NATIVE or sys.argv[1:] == ["--auto-approve"]
 NUMBER = {"type": "integer", "minimum": 1}
 POINT = {"x": {"type": "integer", "minimum": 0, "maximum": 1439},
          "y": {"type": "integer", "minimum": 0, "maximum": 959}}
@@ -25,7 +27,8 @@ ACTIONS = {
     "screenshot": ("Read the approved 1024x640 guest canvas. Use before input and to verify results.", {}),
     "click": ("Click within the guest. Coordinates are screenshot pixels.",
               {**POINT, "button": {"type": "string", "enum": ["left", "right"]}}),
-    "move": ("Move only the workspace pointer.", POINT),
+    "move": ("Move the workspace pointer. When pointerLocked is true each move sends the offset "
+             "from the screenshot center as relative motion. Repeat to keep turning.", POINT),
     "drag": ("Drag within one guest surface using the primary button.",
              {**POINT, "to_x": POINT["x"], "to_y": POINT["y"]}),
     "scroll": ("Scroll at this point. Positive steps scroll up, negative down.",
@@ -70,9 +73,18 @@ ACTIONS.update({
     "browser_history": ("Read recent operation names and results, never typed values.", {})
 })
 
+if NATIVE:
+    ACTIONS["open_project"] = (
+        "Run a freshly built project GUI executable in a private Plaos Wayland preview. "
+        "Use for desktop UI testing instead of a shell, host display or Weston. Pass a project-relative "
+        "path such as build/myapp, no command line. Wait for status ready, then screenshot before input. "
+        "Only the display and input are separate. The app runs with the user's file access.",
+        {"executable": {"type": "string", "minLength": 1, "maxLength": 4096}})
+
+
 def schema(name):
     description, props = ACTIONS[name]
-    if name not in ("open","browser_open"):
+    if name not in ("open","browser_open","open_project"):
         props = {"workspace": NUMBER, **props}
     return {"name": name, "description": description,
             "inputSchema": {"type": "object", "properties": props,
@@ -95,8 +107,30 @@ def validate(name, args):
             raise ValueError("Invalid " + key)
 
 
+def project_session(root, relative, index):
+    # The native core supplies the selected root, never the model. Pin the
+    # opened ELF across preview startup, including a concurrent build/rename.
+    if not NATIVE or not isinstance(root, str) or not root.startswith("/") or root == "/" \
+            or os.path.realpath(root) != root or not os.path.isdir(root) \
+            or any(p in ("", ".", "..") for p in relative.split("/")):
+        raise ValueError("Expected a selected local project and a relative executable path")
+    path = os.path.join(root, relative)
+    if os.path.realpath(path) != path:
+        raise ValueError("Use the actual project binary, not a symlink")
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & (stat.S_ISUID | stat.S_ISGID) \
+                or os.readlink(f"/proc/self/fd/{fd}") != path or not os.access(path, os.X_OK) \
+                or os.pread(fd, 4, 0) != b"\x7fELF":
+            raise ValueError("Expected a regular executable project ELF without setuid/setgid")
+        return Session("project", index, project=(root, fd))
+    finally:
+        os.close(fd)
+
+
 class Session:
-    def __init__(self, app, index, shared=None):
+    def __init__(self, app, index, shared=None, project=None):
         self.lock=threading.Lock()
         self.listener=None
         self.history=deque(maxlen=80)
@@ -109,7 +143,12 @@ class Session:
             command = [VIEW, app, str(child.fileno()), str(index)]
             if AUTO_APPROVE and not shared:
                 command.append("--auto-approve")
-            self.proc = subprocess.Popen(command, env=env, pass_fds=(child.fileno(),),
+            fds = (child.fileno(),)
+            if project:
+                root, fd = project
+                env.update(PLAOS_GUEST_ROOT=root, PLAOS_GUEST_FD=str(fd))
+                fds += (fd,)
+            self.proc = subprocess.Popen(command, env=env, pass_fds=fds,
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         self.sock.settimeout(8)
         self.reader = self.sock.makefile("rb")
@@ -229,22 +268,49 @@ rooms = {}
 serial = 0
 
 
-def execute(name, args):
-    global serial
-    validate(name, args)
+def reap_exited():
     for index, session in list(sessions.items()):
         if session.proc.poll() is not None:
             sessions.pop(index).close()
+
+
+def finish_turn(indices):
+    # Only the native backend knows which private windows it opened this turn.
+    # No model-facing schema or shared-room peer may send this operation.
+    if not isinstance(indices, list) or not all(type(i) is int and i > 0 for i in indices):
+        raise ValueError("Invalid turn workspaces")
+    reap_exited()
+    for index in set(indices):
+        session = sessions.get(index)
+        if not isinstance(session, Session) or session.listener is not None:
+            continue
+        try:
+            state = session.call("finish_turn", {}).get("state")
+        except (OSError, ValueError):
+            # An unconfirmed close is not permission to kill a manual preview.
+            continue
+        if state == "closed":
+            sessions.pop(index).close()
+    reap_exited()
+    return {"remaining": sorted(sessions)}
+
+
+def execute(name, args, project=None):
+    global serial
+    validate(name, args)
+    reap_exited()
     if name=="open" and sys.argv[1:]==["--web"]:
         raise ValueError("Open a locally approved browser in the View menu first")
     if name=="browser_open" and rooms.get(args["room"]) in sessions:
         index=rooms[args["room"]]
-    elif name in ("open","browser_open"):
+    elif name in ("open","browser_open","open_project"):
         if len(sessions) >= 3:
             raise ValueError("At most three workspaces per server")
         serial += 1
         index = serial
-        if name=="browser_open":
+        if name=="open_project":
+            sessions[index]=project_session(project,args["executable"],index)
+        elif name=="browser_open":
             sessions[index]=shared(index,args)
             rooms[args["room"]]=index
         else:
@@ -255,7 +321,7 @@ def execute(name, args):
         raise ValueError("Unknown, denied or closed workspace")
     session = sessions[index]
     try:
-        result = session.call("status" if name in ("open","browser_open") else name, {"workspace":index} if name=="browser_open" else args)
+        result = session.call("status" if name in ("open","browser_open","open_project") else name, {"workspace":index} if name=="browser_open" else args)
     except (OSError, ValueError):
         sessions.pop(index).close()
         raise
@@ -274,10 +340,14 @@ def dispatch(method, params):
         return {}
     if method == "tools/list":
         return {"tools": [schema(name) for name in ACTIONS]}
+    if method == "plaos/finishTurn" and NATIVE:
+        return finish_turn(params.get("workspaces"))
     if method != "tools/call":
         raise KeyError(method)
     try:
-        result = execute(params.get("name"), params.get("arguments", {}))
+        meta = params.get("_meta")
+        result = execute(params.get("name"), params.get("arguments", {}),
+                         meta.get("project") if isinstance(meta, dict) else None)
     except (ValueError, OSError, TypeError) as exc:
         result = {"error": str(exc)}
     image = result.pop("image", None)

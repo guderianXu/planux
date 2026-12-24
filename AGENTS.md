@@ -6,6 +6,10 @@ Use the shared Plaos controls and menu model when the application can use them.
 For other toolkits, prefer the session theme or a supported window and menu
 protocol. Adapt self-drawn controls at the integration boundary when necessary.
 
+## Planux 测试环境
+
+使用 `ssh planux@192.168.31.172` 登录指定的 Planux 实机，在该机上编译测试目标、运行测试并验收桌面功能。不要用 WSL 或 WSLg 代替实机测试。需要连接当前用户的桌面服务时，先核对登录会话和 `XDG_RUNTIME_DIR`。测试优先使用独立临时目录，保留实机上的已有改动和运行中的会话。实机不可达或设备权限不足时，说明受阻项目，区分自动化测试、部署和实际硬件验收。
+
 ## Plaos 统一窗口管理
 
 新建、移植或修改应用窗口时，先确定由合成器、工具包还是应用绘制外框。每个窗口只保留一套装饰。具体尺寸、交互和接入示例见[桌面规范](docs/desktop-conventions.md)。

@@ -17,11 +17,16 @@ ln -s "$downloads/planux-inter/Inter-4.1.zip" fonts/
         sha256sum -c -
 )
 cp "$(fc-match -f '%{file}' 'DejaVu Sans Mono')" fonts/
+# Reproduce the separate browser font directory without seeing host emoji fonts.
+mkdir plafox-fonts
+cp "$root/3rdparty/plafox/browser/fonts/TwemojiMozilla.ttf" plafox-fonts/
+sed "s|/usr/lib/plafox/fonts|$work/plafox-fonts|g" \
+    "$root/distro/package/planux-desktop-preview/56-planux-ui.conf" > ui.conf
 cat > fonts.conf <<EOF
 <fontconfig>
   <dir>$work/fonts</dir>
   <cachedir>$work/cache</cachedir>
-  <include>$root/distro/package/planux-desktop-preview/56-planux-ui.conf</include>
+  <include>$work/ui.conf</include>
 </fontconfig>
 EOF
 export FONTCONFIG_FILE="$work/fonts.conf" FONTCONFIG_PATH="$work"
@@ -33,6 +38,10 @@ check_face() {
 check_face ':family=sans-serif:lang=zh-cn:charset=41' Inter
 check_face ':family=system-ui:charset=7a97' 'Noto Sans CJK SC'
 check_face 'monospace:lang=zh-cn:charset=41' 'DejaVu Sans Mono'
+check_face 'emoji' 'Twemoji Mozilla'
+for glyph in 2705 1f534 1f7e1 274c 1f7e0 1f7e2 23f3 2b50 1f4cb; do
+    check_face "Inter:charset=$glyph" 'Twemoji Mozilla'
+done
 python3 "$root/distro/window-style/generate.py" cpp > planuxwindowstyle.h
 g++ -std=c++17 -I. -I"$root/distro/window-style" "$root/distro/tests/desktop-typography.cpp" \
     -o check-type $(pkg-config --cflags --libs Qt6Quick)

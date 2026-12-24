@@ -19,6 +19,8 @@ def main():
         "/bin/dash": True,
         "/usr/bin/codex": True,
         "/usr/bin/btop": True,
+        "/usr/bin/gh": True,
+        "/usr/share/licenses/gh/LICENSE": False,
         "/usr/lib/locale/locale-archive": False,
         "/usr/bin/plaagent-cli": True,
         "/usr/libexec/plaagent-core": True,
@@ -28,6 +30,14 @@ def main():
     excluded = ["/usr/lib/planux-codex/bin/codex", "/usr/lib/planux-codex/bin/codex-exec-server",
                 "/usr/lib/planux-codex/bin/codex-code-mode-host"]
     if not args.codex_only:
+        for resource in ("compose.dir", "locale.alias", "en_US.UTF-8/Compose",
+                         "zh_CN.UTF-8/Compose", "iso8859-1/Compose"):
+            required["/usr/share/X11/locale/" + resource] = False
+        required["/usr/lib/plaagent-webengine/libexec/QtWebEngineProcess"] = True
+        for resource in ("lib/libQt6WebEngineCore.so.6", "lib/libQt6WebEngineQuick.so.6",
+                         "qml/QtWebEngine/libqtwebenginequickplugin.so", "resources/icudtl.dat",
+                         "resources/v8_context_snapshot.bin", "resources/qtwebengine_resources.pak"):
+            required["/usr/lib/plaagent-webengine/" + resource] = False
         excluded.extend(["/usr/bin/planux-codex", "/usr/share/applications/planux-codex.desktop",
                          "/usr/share/icons/hicolor/scalable/apps/planux-codex.svg",
                          "/usr/libexec/planux-codex", "/usr/libexec/planux-codex-web"])
@@ -154,6 +164,7 @@ def main():
             "/usr/bin/plafox": True,
             "/usr/lib/plafox/plafox": True,
             "/usr/lib/plafox/libxul.so": False,
+            "/usr/lib/plafox/fonts/TwemojiMozilla.ttf": False,
             "/usr/lib/plafox/browser/omni.ja": False,
             "/usr/lib/plafox/browser/defaults/preferences/planux.js": False,
             "/usr/lib/plafox/distribution/policies.json": False,
@@ -279,7 +290,7 @@ def main():
                 failures.append(f"incorrect target ELF interpreter: {path}")
     if failures:
         raise SystemExit("Built-in applications check failed:\n" + "\n".join(failures))
-    applications = ["PlaAgent C++ CLI", "btop"]
+    applications = ["PlaAgent C++ CLI", "btop", "GitHub CLI"]
     if not args.codex_only:
         applications.extend(["Placode", "PlaAgent", "Plafox", "plaverge", "Mihomo", "nvitop"])
     print("Built-in applications present: " + ", ".join(applications))

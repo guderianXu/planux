@@ -1,4 +1,4 @@
 interface:
   display_name: "Plaos Computer Use"
-  short_description: "在独立工作区后台操作 Plafox 或临时便笺，支持随时接管"
+  short_description: "在独立工作区验证项目桌面程序、操作 Plafox 或便笺，支持随时接管"
   default_prompt: "使用 $plaos-computer-use 在后台打开 Plafox，访问 about:about 并核对页面内容。"

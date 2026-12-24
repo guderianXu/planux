@@ -13,6 +13,8 @@
 #include <memory>
 
 class ClientKeyboard;
+class GuestGpu;
+class WaylandPointerCapture;
 class QWaylandXdgSurface;
 class QWaylandXdgPopup;
 
@@ -80,7 +82,8 @@ private:
     void receive();
     void reply(QJsonObject result);
     void handle(const QJsonObject &request);
-    bool point(QPoint position);
+    bool point(QPoint position, bool relativeMove = false);
+    void motion(const Layer &target, QPointF position, QPointF delta);
     void releaseInput();
     void sendKey(int key, Qt::KeyboardModifiers modifiers);
     QPoint guestPoint(QPointF local) const;
@@ -97,6 +100,10 @@ private:
     QProcess guest;
     QLocalSocket channel;
     QWaylandCompositor *server = nullptr;
+    std::unique_ptr<GuestGpu> gpu;
+    std::unique_ptr<WaylandPointerCapture> pointerCapture;
+    bool pointerLocked = false;
+    QPointF lastSample{-1, -1};
     std::unique_ptr<ClientKeyboard> keyboard;
     QList<Layer> layers;
     QTimer redraw;

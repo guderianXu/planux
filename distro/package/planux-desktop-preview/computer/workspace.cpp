@@ -1,4 +1,6 @@
 #include "workspace.h"
+#include "guest_gpu.h"
+#include "wayland_pointer_capture.h"
 #include "client_keyboard.h"
 #include "desktop_input_router.h"
 #include <QBuffer>
@@ -6,6 +8,7 @@
 #include <QSaveFile>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QKeyEvent>
 #include <QJsonDocument>
 #include <QKeySequence>
@@ -28,6 +31,11 @@ Workspace::Workspace()
     setAntialiasing(true);
     const auto args = QCoreApplication::arguments();
     app = args.at(1) == "firefox" ? QStringLiteral("plafox") : args.at(1);
+    if (app == "project") {
+        const int binary = qEnvironmentVariableIntValue("PLAOS_GUEST_FD");
+        if (binary < 3 || binary == args.at(2).toInt() || fcntl(binary, F_SETFD, FD_CLOEXEC) < 0)
+            qFatal("Missing project executable");
+    }
     const int fd = args.at(2).toInt();
     if (fd < 3 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || !channel.setSocketDescriptor(fd))
         qFatal("Missing private control socket");
@@ -61,6 +69,7 @@ Workspace::~Workspace()
         }
     }
     if (server) {
+        pointerCapture.reset();
         keyboard.reset();
         disconnect(server, nullptr, this, nullptr);
         for (auto &l : layers) {
@@ -76,6 +85,15 @@ void Workspace::approve()
     if (mode != "pending") return;
     if (!directory.isValid()) return fail(tr("无法创建独立工作区"));
     transition("running");
+    // The preview owns a dedicated process. Only its nested compositor uses
+    // this integration. Do not change the desktop session or guest display.
+    if (app=="project") {
+        auto reader=std::make_unique<GuestGpu>();
+        if (reader->initialize()) {
+            gpu=std::move(reader);
+            qputenv("QT_WAYLAND_HARDWARE_INTEGRATION","linux-dmabuf-v1");
+        }
+    }
     server = new QWaylandCompositor(this);
     const auto socket = directory.filePath("wayland-0");
     server->setSocketName(socket.toUtf8());
@@ -106,6 +124,14 @@ void Workspace::approve()
         }
     });
     server->create();
+    if (app == "project") {
+        // Bind only the nested seat. Never install a filter on the host window.
+        pointerCapture = std::make_unique<WaylandPointerCapture>(*server, [this](bool locked) {
+            pointerLocked = locked;
+            update();
+        });
+        if (!pointerCapture->isValid()) return fail(tr("无法初始化工作区相对鼠标协议"));
+    }
     // Plafox and GTK both bind wl_keyboard for the same client. Match the
     // main compositor's routing so both receive focus and modifier state.
     keyboard = std::make_unique<ClientKeyboard>(server->display());
@@ -118,10 +144,12 @@ void Workspace::approve()
     env.insert("XDG_RUNTIME_DIR", directory.path());
     env.insert("WAYLAND_DISPLAY", "wayland-0");
     env.insert("QT_QPA_PLATFORM", "wayland");
-    env.insert("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION", "shm");
     env.insert("GDK_BACKEND", "wayland");
     env.insert("MOZ_ENABLE_WAYLAND", "1");
-    env.insert("LIBGL_ALWAYS_SOFTWARE", "1");
+    if (!gpu) {
+        env.insert("QT_WAYLAND_CLIENT_BUFFER_INTEGRATION", "shm");
+        env.insert("LIBGL_ALWAYS_SOFTWARE", "1");
+    }
     guest.setProcessEnvironment(env);
     guest.setStandardInputFile(QProcess::nullDevice());
     guest.setStandardOutputFile(QProcess::nullDevice());
@@ -129,7 +157,22 @@ void Workspace::approve()
     guest.setChildProcessModifier([parent = getpid()]{
         if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent) _exit(1);
     });
-    if (app == "plafox") {
+    if (app == "project") {
+        const QString root = qEnvironmentVariable("PLAOS_GUEST_ROOT");
+        const QString binary = QStringLiteral("/proc/self/fd/%1").arg(qEnvironmentVariableIntValue("PLAOS_GUEST_FD"));
+        const QFileInfo exe(binary);
+        if (root.isEmpty() || root == "/" || QFileInfo(root).canonicalFilePath() != root
+            || !exe.canonicalFilePath().startsWith(root + '/') || !exe.isFile() || !exe.isExecutable())
+            return fail(tr("项目或程序已变化，请重新选择"));
+        env.insert("HOME", directory.path());
+        if (!gpu) {
+            env.insert("QT_QUICK_BACKEND", "software");
+            env.insert("GSK_RENDERER", "cairo");
+        }
+        guest.setProcessEnvironment(env);
+        guest.setWorkingDirectory(root);
+        guest.start(binary, QStringList{});
+    } else if (app == "plafox") {
         connectBrowser();
         if (mode=="failed") return;
         const QString policy=profileMode();
@@ -210,8 +253,7 @@ void Workspace::render()
         auto buffer = l.view->currentBuffer();
         s->sendFrameCallbacks();
         if (!s->hasContent() || s->isCursorSurface() || (!l.xdg && !l.parent)) continue;
-        if (!buffer.isSharedMemory() || buffer.hasProtectedContent())
-            return fail(tr("应用未提供可读取的共享内存画面"));
+        if (buffer.hasProtectedContent()) return fail(tr("无法预览受保护的画面"));
         const auto size = s->destinationSize();
         QPoint pos;
         if (l.parent) {
@@ -229,7 +271,12 @@ void Workspace::render()
             pos = QPoint((W-rect.width())/2, (H-rect.height())/2) - rect.topLeft();
         }
         l.bounds = QRect(pos, size);
-        p.drawImage(l.bounds, buffer.image());
+        const auto pixels=buffer.isSharedMemory() ? buffer.image()
+                        : gpu ? gpu->read(buffer,{W,H}) : QImage{};
+        if (pixels.isNull())
+            return fail(gpu ? tr("无法读取应用提交的显卡画面，请检查驱动和缓冲格式")
+                            : tr("当前预览无法导入显卡画面，仅支持共享内存"));
+        p.drawImage(l.bounds, pixels);
     }
     p.end();
     auto *seat = server->defaultSeat();
@@ -240,6 +287,10 @@ void Workspace::render()
     }
     if (focus && frame!=image) ++frameId;
     frame = focus ? image : QImage();
+    // Direct-to-game launches may request a lock before any click. Seed
+    // pointer focus once, without sending a spurious relative movement.
+    if (!hadFrame && ready() && pointerCapture && mode == "running")
+        point({W / 2, H / 2});
     if (hadFrame != ready()) emit stateChanged();
     update();
 }
@@ -249,7 +300,7 @@ void Workspace::paint(QPainter *p)
     if (!ready()) return;
     p->setRenderHint(QPainter::SmoothPixmapTransform);
     p->drawImage(boundingRect(), frame);
-    if (mode == "running" && cursor.x() >= 0) {
+    if (mode == "running" && !pointerLocked && cursor.x() >= 0) {
         p->translate(cursor.x()*width()/W, cursor.y()*height()/H);
         p->setRenderHint(QPainter::Antialiasing);
         p->setPen(QPen(Qt::white, 1.6));
@@ -262,6 +313,7 @@ void Workspace::transition(const QString &next)
 {
     releaseInput();
     mode = next;
+    if (pointerCapture) pointerCapture->setInputAllowed(mode == "running" || mode == "manual");
     ++generation;
     emit stateChanged();
     update();
@@ -298,17 +350,41 @@ QPoint Workspace::guestPoint(QPointF p) const
     return {qFloor(p.x()*W/width()), qFloor(p.y()*H/height())};
 }
 
-bool Workspace::point(QPoint pos)
+void Workspace::motion(const Layer &target, QPointF pos, QPointF delta)
+{
+    const QPointF origin = target.bounds.topLeft();
+    if (pointerCapture) {
+        const auto local = pointerCapture->sendSurfaceMotion(target.view, pos - origin, pos, delta);
+        cursor = (origin + local).toPoint();
+    } else {
+        server->defaultSeat()->sendMouseMoveEvent(target.view, pos - origin, pos);
+        cursor = pos.toPoint();
+    }
+    lastSample = pos;
+    update();
+}
+
+bool Workspace::point(QPoint pos, bool relativeMove)
 {
     if (!frame.rect().contains(pos)) return false;
+    QPointF delta = lastSample.x() < 0 ? QPointF() : QPointF(pos) - lastSample;
+    if (pointerLocked) {
+        auto *view = server->defaultSeat()->mouseFocus();
+        auto *target = view ? layer(view->surface()) : nullptr;
+        if (!target || target->bounds.isEmpty()) return false;
+        // Each model move is a fresh stroke from the canvas center. Repeating
+        // a stroke can turn indefinitely. Clicks and wheel events don't turn.
+        if (mode == "running")
+            delta = relativeMove ? pos - QPoint(W / 2, H / 2) : QPoint();
+        motion(*target, pos, delta);
+        return true;
+    }
     for (auto it = layers.crbegin(); it != layers.crend(); ++it) {
         auto *s = it->view->surface();
         if (!s || !it->bounds.contains(pos)) continue;
         const QPoint local = pos - it->bounds.topLeft();
         if (!s->inputRegionContains(local)) continue;
-        server->defaultSeat()->sendMouseMoveEvent(it->view, local, pos);
-        cursor = pos;
-        update();
+        motion(*it, pos, delta);
         return true;
     }
     return false;
@@ -323,6 +399,7 @@ void Workspace::releaseInput()
     for (int k : std::as_const(heldKeys)) seat->sendKeyEvent(k, false);
     heldKeys.clear();
     seat->setMouseFocus(nullptr);
+    lastSample = {-1, -1};
 }
 
 void Workspace::mousePressEvent(QMouseEvent *e)
@@ -444,6 +521,7 @@ void Workspace::reply(QJsonObject result)
 {
     result.insert("state", mode);
     result.insert("ready", ready());
+    if (pointerCapture) result.insert("pointerLocked", pointerLocked);
     result.insert("native",bool(extension));
     result.insert("width",W); result.insert("height",H);
     result.insert("profile",profileMode());
@@ -456,6 +534,16 @@ void Workspace::handle(const QJsonObject &r)
 {
     const auto op = r["op"].toString();
     if (op == "status") return reply({});
+    // Private lifecycle message from the launcher, never a model tool. Check
+    // ownership and close in the same GUI event, even before the first frame.
+    if (op == "finish_turn") {
+        if (shared() || (mode != "running" && mode != "failed")) return reply({});
+        transition("closed");
+        reply({});
+        channel.flush();
+        QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+        return;
+    }
     if (mode != "running" || !ready() || !server->defaultSeat()->keyboardFocus())
         return reply({{"error","Wait for local approval, resume and a visible guest window."}});
     if (op=="browser_pause") { pause(); return reply({}); }
@@ -502,7 +590,7 @@ void Workspace::handle(const QJsonObject &r)
         return reply({{"error","Control changed. Take a new screenshot before acting."}});
     if (op == "click" || op == "move" || op == "scroll" || op == "drag") {
         const QPoint start(r["x"].toInt(-1), r["y"].toInt(-1));
-        if (!point(start))
+        if (!point(start, op == "move"))
             return reply({{"error","Outside the guest window"}});
         auto *seat = server->defaultSeat();
         if (op == "click") {
@@ -518,10 +606,9 @@ void Workspace::handle(const QJsonObject &r)
             seat->sendMousePressEvent(Qt::LeftButton);
             for (int i = 1; i <= 12; ++i) {
                 const QPointF pos = start + QPointF(end - start) * (i / 12.0);
-                seat->sendMouseMoveEvent(view, pos - target->bounds.topLeft(), pos);
+                motion(*target, pos, pos - lastSample);
             }
             seat->sendMouseReleaseEvent(Qt::LeftButton);
-            cursor = end;
         } else if (op == "scroll") {
             seat->sendMouseWheelEvent(Qt::Vertical, qBound(-10, r["steps"].toInt(), 10) * 120);
         }

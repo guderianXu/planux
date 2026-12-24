@@ -1,6 +1,6 @@
 #include <QGuiApplication>
 #include <QFile>
-#include <QRegularExpression>
+#include "SudoRequest.h"
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QTimer>
@@ -22,24 +22,24 @@ int main(int argc, char **argv) {
     const pid_t parent=getppid();
     QFile command(QString("/proc/%1/cmdline").arg(parent));
     if (!command.open(QIODevice::ReadOnly)) return 1;
-    const auto args=command.read(4096).split('\0');
-    if (args.size()!=8 || !args.last().isEmpty() ||
-        args.mid(0,6)!=QList<QByteArray>{"/usr/bin/sudo","-A","-k","-p","planux","--"}) return 1;
-    const auto match=QRegularExpression("^/usr/libexec/planux-actions/([a-z0-9][a-z0-9-]{0,63})\\z")
-                         .match(QString::fromLatin1(args[6]));
-    if (!match.hasMatch()) return 1;
-    const auto id=match.captured(1);
-    QFile description("/usr/share/planux/actions/"+id+".txt");
-    if (!description.open(QIODevice::ReadOnly)) return 1;
-    const auto detail=QString::fromUtf8(description.read(1024)).trimmed();
-    if (detail.isEmpty() || detail.size()>200 || !description.atEnd()) return 1;
+    const auto request=SudoRequest::parse(command.read(SudoRequest::limit+1));
+    QString id=request.action, detail;
+    if (!id.isEmpty()) {
+        QFile description("/usr/share/planux/actions/"+id+".txt");
+        if (!description.open(QIODevice::ReadOnly)) return 1;
+        detail=QString::fromUtf8(description.read(1024)).trimmed();
+        if (detail.isEmpty() || detail.size()>200 || !description.atEnd()) return 1;
+    } else if (!request.command.isEmpty()) {
+        id="sudo";
+        detail="以下命令将以 root 身份运行。请核对程序和每个参数，仅在确认操作安全时授权。";
+    } else return 1;
     QFile status(QString("/proc/%1/status").arg(parent));
     if (!status.open(QIODevice::ReadOnly)) return 1;
     bool trusted=false;
     for (const auto &line: status.readAll().split('\n')) {
         if (line.startsWith("Uid:")) {
             const auto ids=line.simplified().split(' ');
-            trusted=ids.size()==5 && ids[2]=="0" && ids[4]=="0";
+            trusted=ids.size()==5 && ids[1]==QByteArray::number(getuid()) && ids[2]=="0" && ids[4]=="0";
         }
     }
     if (!trusted) return 1;
@@ -55,6 +55,7 @@ int main(int argc, char **argv) {
 
     engine.rootContext()->setContextProperty("actionDetail",detail);
     engine.rootContext()->setContextProperty("actionId",id);
+    engine.rootContext()->setContextProperty("commandPreview",request.command);
     engine.load(QUrl("qrc:/Authorize.qml"));
     if (engine.rootObjects().isEmpty()) return 1;
     QTimer parentWatch;
@@ -71,7 +72,7 @@ int main(int argc, char **argv) {
     const bool valid=!secret.isEmpty() && secret.size()<=255 && !secret.contains('\n')
                      && !secret.contains('\r') && !secret.contains('\0');
     bool ok=false;
-    if (valid) {
+    if (valid && getppid()==parent) {
         secret.append('\n');
         ok=write(STDOUT_FILENO,secret.constData(),secret.size())==secret.size();
     }

@@ -31,6 +31,27 @@ int main(int argc, char **argv)
         }
         if (!latin || !han)
             return 1;
+        // These status marks occur in both prose and monospace output. A
+        // successful fontconfig match alone does not prove Qt shaped them.
+        const auto marks = QStringLiteral("✅🔴🟡❌🟠🟢⏳⭐📋");
+        for (const auto &family : {QStringLiteral("Inter"), QStringLiteral("DejaVu Sans Mono")}) {
+            QFont message(font);
+            message.setFamily(family);
+            QTextLayout status(marks, message);
+            status.beginLayout();
+            status.createLine();
+            status.endLayout();
+            qsizetype count = 0;
+            for (const auto &run : status.glyphRuns()) {
+                if (run.rawFont().familyName() != "Twemoji Mozilla" || run.glyphIndexes().contains(0)) {
+                    qCritical() << "Missing emoji fallback for" << family << style << run.rawFont().familyName();
+                    return 1;
+                }
+                count += run.glyphIndexes().size();
+            }
+            if (count != marks.toUcs4().size())
+                return 1;
+        }
     }
     qInfo() << "Mixed-script font checks passed at scale" << app.devicePixelRatio();
 }

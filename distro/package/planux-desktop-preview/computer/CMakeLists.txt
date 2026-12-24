@@ -1,8 +1,9 @@
-qt_add_executable(plaos-computer-view main.cpp workspace.cpp workspace.h
+find_package(Qt6 REQUIRED COMPONENTS OpenGL)
+qt_add_executable(plaos-computer-view main.cpp workspace.cpp workspace.h guest_gpu.cpp guest_gpu.h
     ../compositor/client_keyboard.cpp ../src/desktop_input_router.cpp)
 target_include_directories(plaos-computer-view PRIVATE ../src ../compositor)
 target_link_libraries(plaos-computer-view PRIVATE Qt6::Quick Qt6::WaylandCompositor
-    Qt6::Network Qt6::DBus wayland-server plaos-window-controlsplugin)
+    Qt6::Network Qt6::DBus Qt6::OpenGL EGL wayland-server desktop-wayland-pointer plaos-window-controlsplugin)
 qt_add_resources(plaos-computer-view preview PREFIX "/computer" OPTIONS --no-zstd FILES Preview.qml Notes.qml plafox-prefs.js)
 install(TARGETS plaos-computer-view RUNTIME DESTINATION libexec)
 install(PROGRAMS computer.py DESTINATION libexec RENAME plaos-computer)

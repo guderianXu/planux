@@ -5,9 +5,11 @@ import QtQuick.Layouts
 ApplicationWindow {
     id: auth
     title: "Planux 授权"
-    width: 424; height: Math.max(320,form.implicitHeight+48)
-    minimumWidth: width; maximumWidth: width
-    minimumHeight: height; maximumHeight: height
+    readonly property int dialogWidth: commandPreview.length ? Math.min(560, Screen.width - 48) : 424
+    readonly property int dialogHeight: Math.max(320,form.implicitHeight+48)
+    width: dialogWidth; height: dialogHeight
+    minimumWidth: dialogWidth; maximumWidth: dialogWidth
+    minimumHeight: dialogHeight; maximumHeight: dialogHeight
     flags: Qt.Dialog | Qt.WindowTitleHint | Qt.WindowCloseButtonHint
     visible: true
     property bool approved: false
@@ -44,6 +46,28 @@ ApplicationWindow {
         Label {
             Layout.fillWidth: true; wrapMode: Text.Wrap; color: auth.ink; font.pixelSize: 14
             text: actionDetail; textFormat: Text.PlainText
+        }
+        ScrollView {
+            visible: commandPreview.length > 0
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            Layout.preferredHeight: Math.min(160, Math.max(62, preview.contentHeight + 24))
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            TextArea {
+                id: preview
+                objectName: "commandPreview"
+                text: commandPreview
+                textFormat: TextEdit.PlainText
+                readOnly: true
+                selectByMouse: true
+                wrapMode: TextEdit.WrapAnywhere
+                font.family: "monospace"
+                font.pixelSize: 13
+                padding: 10
+                color: auth.ink
+                background: Rectangle { radius: 8; color: auth.dark ? "#16191f" : "#e9edf4" }
+            }
         }
         TextField {
             id: password; objectName: "password"; Layout.fillWidth: true; Layout.preferredHeight: 40

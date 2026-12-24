@@ -1,0 +1,4 @@
+# https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_checksums.txt
+sha256  09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e  gh_2.108.0_linux_amd64.tar.gz
+# Locally calculated from the release archive.
+sha256  6da4adc42392c8485e40b4251c7e332fc3352df1947c9ffade71dd60b14a7a4f  LICENSE

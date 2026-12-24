@@ -69,7 +69,7 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 		0124-wifi-terminal.patch 0125-native-brightness.patch 0126-system-menu.patch \
 		0127-system-action-dialog.patch 0128-monitor-idle.patch 0129-idle-updates.patch \
 		0130-idle-sampling.patch 0131-core-trace.patch 0132-idle-refresh.patch 0133-frame-resize.patch 0134-live-battery.patch \
-		0135-finder-file-transfer.patch 0137-resize-front.patch \
+		0135-finder-file-transfer.patch 0136-computer-relative-pointer.patch 0137-resize-front.patch \
 		0138-audio-mixer.patch 0139-finder-folder-name.patch 0140-xdg-client-geometry.patch 0141-wifi-hidden-details.patch
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/audio/audio_mixer.* $(@D)/linux-desktop/src/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/audio/AudioMixerPane.qml $(@D)/linux-desktop/qml/PlaosDesktop/
@@ -89,7 +89,7 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/cleaner/* $(@D)/linux-desktop/cleaner/
 	$(INSTALL) -d $(@D)/linux-desktop/computer
 	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/computer/,\
-		CMakeLists.txt main.cpp workspace.cpp workspace.h Preview.qml Notes.qml plafox-prefs.js browser-host planux.browser.json computer.py codex-computer) \
+		CMakeLists.txt main.cpp workspace.cpp workspace.h guest_gpu.cpp guest_gpu.h Preview.qml Notes.qml plafox-prefs.js browser-host planux.browser.json computer.py codex-computer) \
 		$(@D)/linux-desktop/computer/
 	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/,\
 		output_schedule.h output_view.h output_device.h output_queue.h output_workers.h output_scene.h output_bindings.h) \

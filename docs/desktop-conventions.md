@@ -151,6 +151,6 @@ tar -C "$work/x86_64-buildroot-linux-gnu" -cf - sshd sshd-auth sshd-session sftp
 
 桌面界面的拉丁字母和数字优先使用 Inter，简体中文使用 Noto Sans CJK SC。两者都提供常规、中等和粗体字重。正文默认 14，说明文字 13，紧凑标签 12。文本编辑器首次使用时默认 15，保留用户已保存的字号和等宽设置。终端的西文等宽字体为 DejaVu Sans Mono。浏览器的界面样式只作用于工具栏，网页继续使用自身的字体设置。
 
-原生界面通过 [planux_typography.h](../distro/window-style/planux_typography.h) 配置 Qt Quick 字形渲染。Fontconfig 通过 [56-planux-ui.conf](../distro/package/planux-desktop-preview/56-planux-ui.conf) 设置字体回退、灰度抗锯齿和轻微提示。使用屏幕提供的缩放比例，不在启动脚本中强制设置全局倍数。
+原生界面通过 [planux_typography.h](../distro/window-style/planux_typography.h) 配置 Qt Quick 字形渲染。Fontconfig 通过 [56-planux-ui.conf](../distro/package/planux-desktop-preview/56-planux-ui.conf) 设置字体回退、灰度抗锯齿和轻微提示。桌面应用共用 Plafox 随附的 Twemoji Mozilla 字体显示彩色表情和状态符号，保留原始 Unicode 文本。使用屏幕提供的缩放比例，不在启动脚本中强制设置全局倍数。
 
 在有 Qt 6 Quick 开发库、Fontconfig、DejaVu Sans Mono 和字体下载缓存的 Linux 主机上运行 `bash distro/tests/desktop-typography.sh`。可通过 `PLANUX_DOWNLOADS` 指定包含 `planux-cjk-font` 和 `planux-inter` 的下载目录。测试校验字体与许可证摘要，在 100%、125%、200% 缩放下核对混排字形及字重，使用临时目录，不构建系统镜像。

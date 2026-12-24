@@ -37,6 +37,8 @@ int main(void)
     assert(desktop_account()->pw_uid == 1234);
     const struct group *video = getgrnam("video");
     assert(video && video->gr_mem[0] && !strcmp(video->gr_mem[0], "alice"));
+    const struct group *audio = getgrnam("audio");
+    assert(audio && audio->gr_mem[0] && !strcmp(audio->gr_mem[0], "alice"));
     assert(TRY("alice\0example8", GREETER_LOGIN) == GREETER_REJECTED);
     assert(TRY("bob\0example8", GREETER_SETUP) == GREETER_REJECTED);
     assert(TRY("x", GREETER_LOGIN) == GREETER_ACCEPTED);

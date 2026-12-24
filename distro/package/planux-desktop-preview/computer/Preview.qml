@@ -14,7 +14,8 @@ Window {
     title: "Plaos · " + appName + " · " + workspaceNumber
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
     color: "transparent"
-    readonly property string appName: guest.application === "plafox" ? "Plafox" : "便笺"
+    readonly property string appName: guest.application === "plafox" ? "Plafox"
+        : guest.application === "project" ? "项目程序" : "便笺"
     readonly property bool pending: guest.state === "pending"
     readonly property bool running: guest.state === "running"
     readonly property bool manual: guest.state === "manual"

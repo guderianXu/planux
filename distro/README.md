@@ -431,6 +431,10 @@ PlaAgent CLI is included in both the command-line and desktop images. Plafox
 and plaverge are included in the desktop and UEFI images. The pinned
 versions are Plafox 153.8.0 and plaverge based on Clash Verge Rev 2.5.10.
 
+Both profiles include Git and GitHub CLI (`gh`). The system installs the
+official Linux amd64 release in `/usr/bin/gh`. Run `gh --version` to
+check the installation and `gh auth login` to connect your own account.
+
 Run `btop` in a terminal on either the command-line or desktop system to
 monitor CPU, memory, disks, network activity, processes and supported
 GPUs. The desktop also includes `nvitop` for GPU
@@ -486,6 +490,21 @@ The desktop entry and command both launch through `planux-qt-run`. On Wayland,
 automatic selection tries Vulkan, then OpenGL/EGL, then software rendering.
 Run `PLANUX_QT_TRACE=1 plaagent` to inspect the selected backend and GPU.
 The standalone `--web` service skips display and graphics probes.
+
+On a Vulkan session, PlaAgent loads the private Qt WebEngine runtime from
+`/usr/lib/plaagent-webengine` for inline HTTP and HTTPS tabs. Each conversation
+has its own in-memory browser profile. Right-click a link to open it in the
+default browser. Local document previews continue to use WebKitGTK. Missing
+WebEngine modules, other graphics backends and `PLAAGENT_WEBENGINE=webkit`
+select the WebKitGTK compatibility path.
+
+When updating Qt, match the WebEngine and add-on modules to the system Qt
+version and update both archive hashes in `package/planux-webengine`.
+Build the native `browser-vulkan-check` target and run
+`bash tests/planux-vulkan-browser.sh /path/to/browser-vulkan-check` from the
+PlaAgent checkout in an isolated Wayland workspace. The check uses local
+pages and verifies Chromium's Vulkan output, texture import, painted pixels,
+tab switching, the link menu, background freezing and the WebKit fallback.
 
 This is a Planux Qt Quick client for the local `codex app-server`. It shares
 the CLI account and local conversation history. Press **Ctrl+,** to open

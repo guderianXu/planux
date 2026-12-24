@@ -29,6 +29,7 @@ refresh_base() {
   done
   refresh_package planux-codex "$codex" "$codex_tree"
   refresh_package planux-btop "$(input_digest "$source_dir/package/planux-btop")"
+  refresh_package planux-gh "$(input_digest "$source_dir/package/planux-gh")"
 }
 
 refresh_plafox() {
@@ -93,6 +94,8 @@ refresh_desktop() {
       "$(grep '^LINUX_FIRMWARE_FILES' "$source_dir/external.mk")"
   fi
   refresh_package tzdata "$(grep '^BR2_TARGET_\(LOCALTIME\|TZ_\)' "$output_dir/.config")"
+  # Reinstall tables removed by a previous target-finalize locale purge.
+  refresh_package xlib_libX11 "$(grep '^BR2_ENABLE_LOCALE_\(PURGE\|WHITELIST\)=' "$output_dir/.config" || :)"
   style=$(input_digest "$source_dir/window-style")
   refresh_plafox "$style" || return 1
   qt=$(grep -E '^BR2_PACKAGE_QT6(BASE|WAYLAND)' "$output_dir/.config")
@@ -106,7 +109,7 @@ refresh_desktop() {
   for package in qt6declarative qt6shadertools qt6svg; do
     refresh_package "$package" "$development" "$qt"
   done
-  packages=(planux-clash-verge planux-desktop-preview planux-refind planux-portal planux-codex-desktop planux-placode planux-dbusmenu planux-librime planux-rime-data
+  packages=(planux-clash-verge planux-desktop-preview planux-refind planux-portal planux-codex-desktop planux-webengine planux-placode planux-dbusmenu planux-librime planux-rime-data
             planux-session planux-greeter planux-desktop-menu planux-cjk-font planux-inter planux-player
             planux-nvidia planux-cuda planux-ninja python-nvidia-ml-py python-nvitop)
   for package in ncurses python3 util-linux libopenssl sqlite openssh; do

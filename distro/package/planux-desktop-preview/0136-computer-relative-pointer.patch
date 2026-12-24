@@ -1,0 +1,134 @@
+--- a/linux-desktop/compositor/wayland_pointer_capture.h
++++ b/linux-desktop/compositor/wayland_pointer_capture.h
+@@ -2,10 +2,12 @@
+ 
+ #include <QObject>
+ #include <QPointer>
++#include <QPointF>
+ #include <functional>
+ #include <memory>
+ 
+ class QWaylandCompositor;
++class QWaylandView;
+ class QWindow;
+ 
+ /** Owns relative-pointer and pointer-constraints for the default Wayland seat.
+@@ -32,6 +34,11 @@
+      * and suppresses relative events until ordinary access resumes. */
+     void setInputAllowed(bool allowed);
+ 
++    /** Deliver a virtual seat sample in surface coordinates without a host
++     * window. Return the effective local point after locking or confinement.
++     * A new focus always starts with an absolute enter and no relative jump. */
++    QPointF sendSurfaceMotion(QWaylandView *view, QPointF local, QPointF output, QPointF delta);
++
+ protected:
+     bool eventFilter(QObject *watched, QEvent *event) override;
+ 
+--- a/linux-desktop/compositor/wayland_pointer_capture.cpp
++++ b/linux-desktop/compositor/wayland_pointer_capture.cpp
+@@ -5,6 +5,7 @@
+ #include "relative-pointer-unstable-v1-server-protocol.h"
+ 
+ #include <QCursor>
++#include <chrono>
+ #include <QQuickItem>
+ #include <QRegion>
+ #include <QSet>
+@@ -82,6 +83,7 @@
+     QSet<wl_resource *> relativePointers;
+     std::unordered_map<wl_resource *, std::unique_ptr<Constraint>> constraints;
+     std::optional<QPointF> position;
++    QPointer<QWaylandView> localView;
+     const std::function<void(bool)> setOutputCursorLocked;
+     std::optional<QCursor> cursorBeforeLock;
+     Constraint *active = nullptr;
+@@ -313,13 +315,15 @@
+     void refresh()
+     {
+         const auto *item = focusItem();
+-        auto *surface = item ? item->surface() : nullptr;
+-        if (!context.m_window || !inputAllowed || !position || !surface || surface->isDestroyed()
++        auto *surface = context.m_window && item ? item->surface() : nullptr;
++        if (localView && seat && seat->mouseFocus() == localView)
++            surface = localView->surface();
++        if (!inputAllowed || !position || !surface || surface->isDestroyed()
+             || !surface->hasContent() || seat->keyboardFocus() != surface) {
+             deactivate();
+             return;
+         }
+-        const auto local = wholePoint(toSurface(*item, *position));
++        const auto local = wholePoint(localView ? *position : toSurface(*item, *position));
+         if (active && (active->surface != surface || !effectiveRegion(*active).contains(local)))
+             deactivate();
+         if (active) return;
+@@ -373,15 +377,15 @@
+         }
+         if (active) {
+             const auto *item = focusItem();
+-            auto proposed = toSurface(*item, event.next);
+-            const auto from = wholePoint(toSurface(*item, event.previous));
++            auto proposed = localView ? event.next : toSurface(*item, event.next);
++            const auto from = wholePoint(localView ? event.previous : toSurface(*item, event.previous));
+             const auto region = effectiveRegion(*active);
+             if (!region.contains(wholePoint(proposed))) {
+                 for (const QRect &rect : region) {
+                     if (!rect.contains(from)) continue;
+                     proposed.setX(std::clamp(proposed.x(), qreal(rect.left()), qreal(rect.right())));
+                     proposed.setY(std::clamp(proposed.y(), qreal(rect.top()), qreal(rect.bottom())));
+-                    event.next = item->mapToScene(item->mapFromSurface(proposed));
++                    event.next = localView ? proposed : item->mapToScene(item->mapFromSurface(proposed));
+                     break;
+                 }
+             }
+@@ -407,6 +411,7 @@
+     if (m_window) m_window->removeEventFilter(this);
+     m_state->deactivate();
+     m_state->position.reset();
++    m_state->localView.clear();
+     m_window = window;
+     if (m_window) m_window->installEventFilter(this);
+ }
+@@ -414,10 +419,41 @@
+ void WaylandPointerCapture::setInputAllowed(bool allowed)
+ {
+     m_state->inputAllowed = allowed;
+-    if (!allowed) m_state->position.reset();
++    if (!allowed) {
++        m_state->position.reset();
++        m_state->localView.clear();
++    }
+     m_state->refresh();
+ }
+ 
++QPointF WaylandPointerCapture::sendSurfaceMotion(QWaylandView *view, QPointF local,
++                                                QPointF output, QPointF delta)
++{
++    auto &state = *m_state;
++    if (m_window || !state.inputAllowed || !state.seat || !view || !view->surface()) return local;
++    if (state.localView != view || state.seat->mouseFocus() != view || !state.position) {
++        state.deactivate();
++        state.localView = view;
++        state.position = local;
++        state.seat->sendMouseMoveEvent(view, local, output);
++        state.refresh();
++        return local;
++    }
++
++    using namespace std::chrono;
++    const auto usec = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
++    NativePointerMotion motion(*state.position, delta, delta, usec, !delta.isNull());
++    // The guest cursor stays fixed during a lock. The virtual device can
++    // keep supplying independent deltas even at the edge of the output.
++    motion.next = local;
++    state.motion(motion);
++    if (!motion.locked) {
++        state.seat->sendMouseMoveEvent(view, motion.next, output + motion.next - local);
++        state.refresh();
++    }
++    return *state.position;
++}
++
+ bool WaylandPointerCapture::eventFilter(QObject *watched, QEvent *event)
+ {
+     if (watched == m_window && event->type() == NativePointerMotion::eventType) {

@@ -1,0 +1,10 @@
+config BR2_PACKAGE_PLANUX_GH
+	bool "GitHub CLI (gh)"
+	depends on BR2_x86_64
+	depends on BR2_PACKAGE_GIT
+	select BR2_PACKAGE_CA_CERTIFICATES
+	help
+	  GitHub CLI for managing repositories, issues and pull requests.
+	  Installs the official Linux amd64 release without account data.
+
+	  https://cli.github.com/

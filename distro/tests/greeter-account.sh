@@ -7,6 +7,15 @@ cache=${PLANUX_CACHE_DIR:-$HOME/.cache/planux-dist}
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
+# Check the actual Buildroot account definition with and without NVIDIA.
+cat > groups.mk <<'EOF'
+comma := ,
+include $(root)/distro/package/planux-session/planux-session.mk
+groups:
+	@echo '$(word 8,$(PLANUX_SESSION_USERS))'
+EOF
+[[ $(make -s -f groups.mk root="$root" BR2_PACKAGE_PLANUX_NVIDIA= groups) == audio ]]
+[[ $(make -s -f groups.mk root="$root" BR2_PACKAGE_PLANUX_NVIDIA=y groups) == audio,video ]]
 if [[ ! -f /usr/include/security/pam_appl.h ]]; then
     cp -r "$cache/$desktop_output/staging/usr/include/security" .
 fi
@@ -22,7 +31,7 @@ printf '%s\n' 'root:x:0:0:root:/root:/bin/sh' \
     'planux:x:1234:1235:Planux desktop user:/home/planux:/bin/dash' > etc/passwd
 printf '%s\n' 'root:*:::::::' 'planux:*:::::::' > etc/shadow
 chmod 600 etc/shadow
-printf '%s\n' 'root:x:0:' 'planux:x:1235:' 'video:x:44:planux' > etc/group
+printf '%s\n' 'root:x:0:' 'planux:x:1235:' 'video:x:44:planux' 'audio:x:29:planux' > etc/group
 touch etc/login.defs
 unshare --map-root-user --mount --pid --fork --mount-proc bash -ec '
     mount --make-rprivate /

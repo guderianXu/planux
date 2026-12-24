@@ -323,7 +323,7 @@
                              }
                          }
 @@ -1689,6 +1721,7 @@
-
+ 
      component BrowserRow: Item {
          id: row
 +        readonly property bool entryDirectory: directory
@@ -347,10 +347,12 @@
                  inputRouter.publishSurfaceEvent("finder-column", event.button, false, 1, event.x, event.y)
                  if (inputRouter.isPrimaryButton(event.button)) row.primary(event.modifiers)
                  else if (inputRouter.isContextButton(event.button)) {
-@@ -1747,5 +1781,5 @@
+@@ -1746,7 +1780,7 @@
+                     row.context(pt.x, pt.y)
                  }
              }
 -            onDoubleClicked: function(event) { if (inputRouter.isPrimaryButton(event.button)) row.activated() }
 +            onDoubleClicked: function(event) { if (dragged) return; if (inputRouter.isPrimaryButton(event.button)) row.activated() }
          }
      }
+ 

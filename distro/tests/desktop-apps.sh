@@ -16,6 +16,8 @@ expect_output() {
 expect_output 'plaagent-core' codex --version
 expect_output 'plaagent-core' plaagent-cli --version
 test -x /bin/bash
+test -r /etc/profile.d/planux-prompt.sh
+HOME=/nonexistent /bin/bash -lic '[[ $PS1 == *"\w"* ]]' 2>/dev/null
 # Readline's default complete binding must include Ctrl-I (Tab).
 INPUTRC=/dev/null /bin/bash --norc --noprofile -ic 'bind -q complete' 2>/dev/null | grep -Fq '\C-i'
 test -x /usr/libexec/plaagent-core
@@ -98,6 +100,7 @@ print("Plaos Computer Use skill OK")
 PY
 expect_output 'bubblewrap' bwrap --version
 expect_output '1.4.8' btop --version
+expect_output 'gh version 2.108.0' /usr/bin/gh --version
 expect_output 'Planux Plafox 153.8.0esr' plafox --version
 expect_output ': plafox.desktop' gio mime x-scheme-handler/https
 expect_output 'Mihomo' verge-mihomo -v

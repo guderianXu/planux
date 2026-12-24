@@ -37,8 +37,8 @@
 +++ b/qml/workspace/GuestPreview.qml
 @@ -54,3 +54,3 @@
              card.epoch=data.epoch
--            card.appName=data.app==="firefox" ? "Firefox" : "便笺"
-+            card.appName=(data.app==="plafox" || data.app==="firefox") ? "Plafox" : "便笺"
+-            card.appName=data.app==="project" ? "项目程序" : data.app==="firefox" ? "Firefox" : "便笺"
++            card.appName=data.app==="project" ? "项目程序" : (data.app==="plafox" || data.app==="firefox") ? "Plafox" : "便笺"
              card.phase=data.state
 --- a/web/app.js
 +++ b/web/app.js
