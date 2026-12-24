@@ -331,7 +331,7 @@
          radius: 14
          color: ThemeTokens.surface
          border.color: ThemeTokens.border
-@@ -667,14 +704,43 @@
+@@ -667,14 +704,45 @@
              anchors.margins: 20
              spacing: 10
              Text { text: wifiPane.advancedDetails ? "高级" : "Wi‑Fi 详情"; color: ThemeTokens.textStrong; font.pixelSize: 17; font.weight: Font.DemiBold }
@@ -351,11 +351,13 @@
 +                    Repeater {
 +                        model: {
 +                            const info = connectionPanel.info
++                            // Keep scope IDs in the service. The interface has its own row.
++                            const ipv6 = (info.ipv6 || "").replace(/%[^\/\n]+/g, "")
 +                            const rows = [["Wi‑Fi 接口", wifiService ? wifiService.deviceName : ""],
 +                                ["安全性", wifiPane.detailsNetwork ? wifiPane.detailsNetwork.security : ""]]
 +                            return !connectionPanel.current ? rows : rows.concat([
 +                                ["IPv4 地址", info.ipv4], ["子网掩码", info.mask],
-+                                ["IPv4 网关", info.gateway], ["IPv6 地址", info.ipv6],
++                                ["IPv4 网关", info.gateway], ["IPv6 地址", ipv6],
 +                                ["系统 DNS", info.dns], ["MAC 地址", info.mac]])
 +                        }
 +                        Row {
