@@ -1,0 +1,569 @@
+--- a/qml/app/IncomingShare.qml
++++ b/qml/app/IncomingShare.qml
+@@ -51,7 +51,7 @@
+         payload=data
+         if (kind==="selection") snippet=desktopLink.selection(data)
+         else {
+-            const photo=sessions.current.photos.raw(data,1,sessions.current.photos.remaining([]))
++            const photo=sessions.current.photos.raw(data)
+             if (photo.error) { sessions.current.error=photo.error;return }
+             preview=photo.images[0]
+         }
+@@ -75,11 +75,11 @@
+     function append() {
+         const c=sessions.current
+         if (targetId ? c.thread!==targetId : c.workspaceId!==expectedKey) { problem="目标会话暂不可用，请重新选择"; return }
+-        const files=preview ? c.photos.raw(payload,direct?1:windowHost.slotsLeft,c.photos.remaining(direct?[]:windowHost.attachments)) : {images:[]}
++        const files=preview ? c.photos.raw(payload) : {images:[]}
+         if (files.error) {problem=files.error; return}
+         if (direct) {
+             if (!c.thread || c.busy || c.following || !c.online || c.approvals.length || c.readOnlyWorkspace ||
+-                c.choice.supportsImages===false || (!c.provider && c.needsLogin)) {
++                (!c.provider && c.needsLogin)) {
+                 problem="会话或模型当前无法直接发送，请添加到草稿"
+                 return
+             }
+--- a/qml/app/Main.qml
++++ b/qml/app/Main.qml
+@@ -328,7 +328,7 @@
+         return true
+     }
+     function pasteContent() {
+-        return addIncoming(photos.clipboard(slotsLeft,photos.remaining(attachments)))
++        return addIncoming(photos.clipboard())
+     }
+     function pasteInto(target) {
+         if (target && (target!==edit || !pasteContent())) target.paste()
+@@ -487,7 +487,6 @@
+     font.pixelSize: look.uiSize
+     property bool showSidebar: true
+     property var attachments: []
+-    readonly property int slotsLeft: 8 - attachments.length
+     function addPictures(result) {
+         if (result.error) { client.error = result.error; return true }
+         if (!result.images || !result.images.length) return false
+@@ -498,7 +497,7 @@
+         return true
+     }
+     function addFiles(urls) {
+-        addPictures(photos.files(urls, slotsLeft, photos.remaining(attachments)))
++        addPictures(photos.files(urls))
+     }
+     function savePhoto(id, url) {
+         saveImage.imageId = id
+@@ -822,7 +821,7 @@
+         id: imagePicker
+         title: "附加图片"
+         fileMode: FileDialog.OpenFiles
+-        nameFilters: ["图片 (*.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP)"]
++        nameFilters: ["图片 (*.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP *.gif *.GIF *.bmp *.BMP)"]
+         onAccepted: root.addFiles(selectedFiles)
+     }
+     FileDialog {
+@@ -1308,6 +1307,7 @@
+                     required property string replySource
+                     readonly property var imageUrls: !folded && photoIds && !imageLink ? photoIds.split(",").map(id => photos.lookup(id)) : []
+                     property bool mine: kind === "user"
++                    readonly property string promptText: mine ? body.replace(/\n\[附图 \d+ 张，原图未保存\]$/, "") : ""
+                     readonly property bool generated: kind === "generated"
+                     readonly property bool imageLink: kind === "imageLink"
+                     required property int index
+@@ -1362,17 +1362,33 @@
+                             Row {
+                                 id: completion
+                                 y: layout.messageHeight + layout.mediaGap
+-                                visible: !!message.completedLabel
++                                x: message.mine ? parent.width-width : 0
++                                visible: !!message.promptText || !!message.completedLabel
+                                 height: visible ? 32 : 0
+                                 spacing: 5
+                                 Tool {
+-                                    visible: message.kind === "agent" || !!message.replySource
++                                    visible: !!message.promptText || message.kind === "agent" || !!message.replySource
+                                     width: 24; iconSize: 15; ink: look.muted
+                                     glyph: copied.running ? "check" : "copy"
+-                                    help: copied.running ? "已复制" : "复制回复"
+-                                    onClicked: { bridge.copy(message.replySource || message.body); copied.restart() }
++                                    help: copied.running ? "已复制" : message.mine ? "复制输入" : "复制回复"
++                                    onClicked: { bridge.copy(message.promptText || message.replySource || message.body); copied.restart() }
+                                     Timer { id: copied; interval: 1400 }
+                                 }
++                                Tool {
++                                    visible: !!message.promptText && !client.busy && !client.following
++                                    enabled: edit.enabled && !edit.readOnly
++                                    width: 24; iconSize: 15; ink: look.muted
++                                    glyph: "edit"; help: "重新编辑文字"
++                                    onClicked: {
++                                        if (edit.text && edit.text !== message.promptText) {
++                                            client.error = "输入框已有草稿，请先保存或清空草稿"
++                                            return
++                                        }
++                                        edit.text = message.promptText
++                                        edit.cursorPosition = edit.length
++                                        edit.forceActiveFocus()
++                                    }
++                                }
+                                 Text {
+                                     anchors.verticalCenter: parent.verticalCenter
+                                     font.family: look.family; font.pixelSize: look.detailSize; color: look.muted
+@@ -2038,14 +2054,14 @@
+             id: dropTarget
+             anchors.fill: main; z: 2
+             enabled: !settings.visible && edit.enabled && (!workspace.visible || !workspace.full)
+-            readonly property var types: ["image/png", "image/jpeg", "image/webp"]
++            readonly property var types: ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"]
+             onEntered: drag => { drag.accepted = drag.hasUrls || types.some(t => drag.formats.includes(t)) }
+             onDropped: drop => {
+                 const type = types.find(t => drop.formats.includes(t))
+                 if (drop.hasUrls && drop.urls.length && (!type || drop.urls[0].toString().startsWith("file:")))
+-                    root.addIncoming(photos.incoming(drop.urls,root.slotsLeft,photos.remaining(root.attachments)))
++                    root.addIncoming(photos.incoming(drop.urls))
+                 else if (type)
+-                    root.addIncoming(photos.raw(drop.getDataAsArrayBuffer(type),root.slotsLeft,photos.remaining(root.attachments)))
++                    root.addIncoming(photos.raw(drop.getDataAsArrayBuffer(type)))
+                 drop.accept(Qt.CopyAction)
+             }
+             Rectangle {
+--- a/qml/session/Client.qml
++++ b/qml/session/Client.qml
+@@ -636,15 +636,14 @@
+             accountRetryCount = 0
+             usage.accountType = r.account?.type || ""
+             needsLogin = !r.account && r.requiresOpenaiAuth
+-            account = r.account ? (r.account.email || (r.account.type === "apiKey" ? "API Key" : "OpenAI 账号"))
+-                                : needsLogin ? "登录模型服务" : "本地配置"
++            account = r.account?.name?.trim() || "PlaAgent"
+             if (recovering && r.account) loadModels()
+         }, function() {
+             if (revision !== accountRevision) return
+             accountRetryCount = Math.min(5, accountRetryCount + 1)
+             checkingAccount = false
+             accountCheckFailed = true
+-            account = "无法确认账号"
++            account = "PlaAgent"
+         })
+     }
+     function login() {
+@@ -703,7 +702,7 @@
+                 const tier = (m.serviceTiers || []).find(t => t.id === "priority" || t.id === "fast")
+                 const fastTier = tier ? tier.id : (m.additionalSpeedTiers || []).includes("fast") ? "priority" : ""
+                 const def = efforts.find(e => e.id === m.defaultReasoningEffort)
+-                return {id:"", name:"PlaAgent", model:m.model, label:displayModel(m.model), efforts:efforts, supportsImages:!m.inputModalities || m.inputModalities.includes("image"),
++                return {id:"", name:"PlaAgent", model:m.model, label:displayModel(m.model), efforts:efforts,
+                         defaultEffort:def ? def.id : "", fastTier:fastTier}
+             })
+             let def = visible.find(m => m.isDefault)
+--- a/qml/settings/Preferences.qml
++++ b/qml/settings/Preferences.qml
+@@ -156,7 +156,7 @@
+                     Hint { heading: true; text: "登录方式" }
+                     SettingGroup {
+                         enabled: prefs.canLogin
+-                        SettingRow { glyph: "chat"; tint: look.success; text: "OpenAI 账号"
++                        SettingRow { glyph: "chat"; tint: look.success; text: "使用设备码登录"
+                             detail: "在浏览器中输入设备码，完成授权"
+                             onClicked: prefs.session.login() }
+                         SettingRow { glyph: "copy"; text: "粘贴 auth.json"; divider: true
+--- a/src/platform/desktopintegration.h
++++ b/src/platform/desktopintegration.h
+@@ -163,7 +163,7 @@
+                 }
+                 QFile input;
+                 if(!input.open(stdin,QIODevice::ReadOnly)) return 2;
+-                const int cap=kind=="selection"?262144:12*1024*1024;
++                const auto cap=kind=="selection" ? qsizetype(262144) : QByteArray::maxSize()-1;
+                 while (bytes.size()<=cap) {
+                     const auto part=input.read(qMin<qint64>(65536,cap+1-bytes.size()));
+                     if (part.isEmpty()) break;
+@@ -235,10 +235,11 @@
+     bool Compose(QString request,QString kind,QString project,const QDBusUnixFileDescriptor &file) {
+         if (web || request.isEmpty() || request.size()>128 || !file.isValid() ||
+             (kind!="selection" && kind!="screenshot")) return false;
++        if (!settings.value(kind).toBool()) return false;
+         if (requests.contains(request)) return true;
+         const int fd=file.fileDescriptor();
+         struct stat st{};
+-        const int limit=kind=="selection" ? 262144 : 12*1024*1024;
++        const auto limit=kind=="selection" ? qsizetype(262144) : QByteArray::maxSize();
+         if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<=0 || st.st_size>limit ||
+             (fcntl(fd,F_GETFL)&O_ACCMODE)!=O_RDONLY) return false;
+         QByteArray data(st.st_size,Qt::Uninitialized);
+@@ -260,7 +261,7 @@
+             if(data.isEmpty() || data.size()>262144 || data.contains(char(0)) ||
+                QString::fromUtf8(data).toUtf8()!=data) return false;
+         } else if(kind=="screenshot") {
+-            if(!data.startsWith("\x89PNG\r\n\x1a\n") || data.size()>12*1024*1024) return false;
++            if(!data.startsWith("\x89PNG\r\n\x1a\n")) return false;
+         } else if(kind=="tasks") {
+             if (data.size()>65536) return false;
+             const auto batch=QJsonDocument::fromJson(data).array();
+--- a/src/session/livereply.h
++++ b/src/session/livereply.h
+@@ -33,7 +33,7 @@
+     }
+     void acceptControl(QLocalSocket *peer) {
+         if (!sameUser(peer)) { peer->deleteLater(); return; }
+-        peer->setReadBufferSize(512*1024);
++        // A single authenticated steer packet may include base64 attachments.
+         const int id=++sequence;
+         connect(peer,&QLocalSocket::disconnected,this,[this,id,peer] {
+             pending.remove(id);
+--- a/src/session/photos.h
++++ b/src/session/photos.h
+@@ -28,23 +28,19 @@
+ class Photos final : public QObject {
+     Q_OBJECT
+ public:
+-    static constexpr int maxCount = 8;
+     static constexpr int maxBytes = 16 * 1024 * 1024;
+ 
+-    Q_INVOKABLE QVariantMap files(const QList<QUrl> &urls, int slotsLeft, int remaining)
++    Q_INVOKABLE QVariantMap files(const QList<QUrl> &urls)
+     {
+         QStringList result;
+-        if (urls.size() > slotsLeft) return failure(tr("每条消息最多添加 8 张图片"));
+         for (const auto &url : urls) {
+             QFile file(url.toLocalFile());
+             if (!url.isLocalFile() || !QFileInfo(file).isFile() || !file.open(QIODevice::ReadOnly))
+                 return failure(tr("请选择可读取的本地图片"));
+-            if (file.size() > remaining) return tooLarge();
+-            const auto data = file.read(remaining + 1);
+-            auto image = normalize(data);
++            const auto data = file.readAll();
++            if (file.error()!=QFile::NoError) return invalid();
++            auto image = normalize(data,{},true);
+             if (image.isEmpty()) return invalid();
+-            remaining -= bytes(image);
+-            if (remaining < 0) return tooLarge();
+             result.append(image);
+         }
+         return {{"images",result}};
+@@ -52,10 +48,10 @@
+ 
+     // Only known image files are read. Other local entries are explicit path
+     // references, never an implicit upload or a recursive directory scan.
+-    Q_INVOKABLE QVariantMap incoming(const QList<QUrl> &urls, int slotsLeft, int remaining, bool pathsOnly=false)
++    Q_INVOKABLE QVariantMap incoming(const QList<QUrl> &urls, bool pathsOnly=false)
+     {
+-        if (urls.isEmpty() || urls.size()>4096) return failure(tr("请选择 1 至 4096 个本地项目"));
+-        static const QRegularExpression imageName(R"(\.(png|jpe?g|webp)\z)",QRegularExpression::CaseInsensitiveOption);
++        if (urls.isEmpty()) return failure(tr("请选择本地项目"));
++        static const QRegularExpression imageName(R"(\.(png|jpe?g|webp|gif|bmp)\z)",QRegularExpression::CaseInsensitiveOption);
+         QList<QUrl> images;
+         QStringList paths;
+         for (auto url:urls) {
+@@ -68,55 +64,42 @@
+             if (!pathsOnly && imageName.match(path).hasMatch() && QFileInfo(path).isFile()) images.append(url);
+             else paths.append(path);
+         }
+-        auto result=files(images,slotsLeft,remaining);
++        auto result=files(images);
+         if (result.contains("error")) return result;
+         result.insert("paths",paths);
+         return result;
+     }
+ 
+-    Q_INVOKABLE QVariantMap clipboard(int slotsLeft, int remaining, bool pathsOnly=false)
++    Q_INVOKABLE QVariantMap clipboard(bool pathsOnly=false)
+     {
+         const QMimeData *mime = QGuiApplication::clipboard()->mimeData();
+         if (!mime) return {};
+         if (mime->hasUrls()) {
+             const auto urls = mime->urls();
+-            if (!urls.isEmpty() && urls.first().isLocalFile()) return incoming(urls, slotsLeft, remaining, pathsOnly);
++            if (!urls.isEmpty() && urls.first().isLocalFile()) return incoming(urls, pathsOnly);
+         }
+-        for (const auto &type : {"image/png", "image/jpeg", "image/webp"})
+-            if (mime->hasFormat(type)) return raw(mime->data(type), slotsLeft, remaining);
++        for (const auto &type : {"image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"})
++            if (mime->hasFormat(type)) return raw(mime->data(type));
+         if (!mime->hasImage()) return {}; // Let the editor handle text normally.
+         const QImage image = QGuiApplication::clipboard()->image();
+         if (!validSize(image.size())) return invalid();
+-        return raw(png(image), slotsLeft, remaining);
++        return raw(png(image));
+     }
+ 
+-    Q_INVOKABLE QVariantMap raw(const QByteArray &data, int slotsLeft, int remaining)
++    Q_INVOKABLE QVariantMap raw(const QByteArray &data)
+     {
+-        if (slotsLeft < 1) return failure(tr("每条消息最多添加 8 张图片"));
+-        if (data.size() > remaining) return tooLarge();
+-        auto image = normalize(data);
++        auto image = normalize(data,{},true);
+         if (image.isEmpty()) return invalid();
+-        if (bytes(image) > remaining) return tooLarge();
+         return {{"images",QStringList{image}}};
+     }
+ 
+-    Q_INVOKABLE int remaining(const QStringList &images) const
+-    {
+-        int left = maxBytes;
+-        for (const auto &image : images) left -= bytes(image);
+-        return left;
+-    }
+-
+     Q_INVOKABLE QVariantMap uploads(const QStringList &urls)
+     {
+-        if (urls.size() > maxCount) return failure(tr("每条消息最多添加 8 张图片"));
+-        if (remaining(urls) < 0) return tooLarge();
+         QStringList result;
+         for (const auto &url : urls) {
+             auto image = decode(url);
+             if (image.isEmpty()) return invalid();
+             result.append(image);
+-            if (remaining(result) < 0) return tooLarge();
+         }
+         return {{"images",result}};
+     }
+@@ -287,7 +270,7 @@
+         QFile file;
+         if (!WorkspacePaths::open(file,base,relative) || file.size()>maxBytes) return {};
+ #endif
+-        // GIF playback is for reply files only. Keep composer input formats unchanged.
++        // GIF playback is for reply files only. Composer GIFs are converted to PNG.
+         return normalize(file.read(maxBytes + 1), relative.endsWith(".gif",Qt::CaseInsensitive)
+                          ? QByteArray("gif") : QByteArray());
+     }
+@@ -295,16 +278,11 @@
+     QCache<QString,CachedPhoto> cache{64 * 1024 * 1024};
+     static constexpr int maxEncoded = (maxBytes + 2) / 3 * 4 + 32;
+     static QVariantMap failure(const QString &s) { return {{"error",s}}; }
+-    static QVariantMap tooLarge() { return failure(tr("图片合计不能超过 16 MiB")); }
+-    static QVariantMap invalid() { return failure(tr("请使用有效的 PNG、JPEG 或 WebP 图片，单张不超过 5000 万像素")); }
+-    static bool validSize(QSize size)
++    static QVariantMap invalid() { return failure(tr("无法读取图片，请检查文件是否完整或换一种格式")); }
++    static bool validSize(QSize size, bool input=true)
+     {
+-        return !size.isEmpty() && size.width() <= 16384 && size.height() <= 16384
+-            && qint64(size.width()) * size.height() <= 50000000;
+-    }
+-    static int bytes(const QString &s)
+-    {
+-        return (s.size() - s.indexOf(',') - 1) / 4 * 3 - (s.endsWith("==") ? 2 : s.endsWith('=') ? 1 : 0);
++        return !size.isEmpty() && (input || (size.width()<=16384 && size.height()<=16384
++            && qint64(size.width())*size.height()<=50000000));
+     }
+     static QByteArray png(const QImage &image)
+     {
+@@ -315,18 +293,28 @@
+     }
+     static QString decode(const QString &url)
+     {
+-        if (url.size() > maxEncoded) return {};
+-        for (const auto &type : {"png","jpeg","webp"}) {
++        for (const auto &type : {"png","jpeg","webp","gif","bmp"}) {
+             const QString prefix = QString("data:image/%1;base64,").arg(type);
+-            if (url.startsWith(prefix))
+-                return normalize(QByteArray::fromBase64(url.mid(prefix.size()).toLatin1(),
+-                    QByteArray::AbortOnBase64DecodingErrors),type);
++            if (url.startsWith(prefix)) {
++                const auto data=QByteArray::fromBase64(url.mid(prefix.size()).toLatin1(),
++                                                      QByteArray::AbortOnBase64DecodingErrors);
++                return normalize(data,type,true);
++            }
+         }
+         return {};
+     }
+-    static QString normalize(QByteArray data, QByteArray expected = {})
++    static QString normalize(QByteArray data, QByteArray expected = {}, bool input = false)
+     {
+-        if (data.isEmpty() || data.size() > maxBytes) return {};
++        if (data.isEmpty() || (!input && data.size()>maxBytes)) return {};
++        // Forward the first frame of GIF/BMP input as a model-compatible PNG.
++        if (input && (data.startsWith("GIF87a") || data.startsWith("GIF89a") || data.startsWith("BM"))) {
++            const QByteArray source=data.startsWith("BM") ? "bmp" : "gif";
++            if (!expected.isEmpty() && expected!=source) return {};
++            const auto image=QImage::fromData(data,source.constData());
++            if (image.isNull()) return {};
++            data=png(image);
++            expected="png";
++        }
+         QByteArray format;
+         if (data.startsWith("\x89PNG\r\n\x1a\n")) format = "png";
+         else if (data.startsWith("\xff\xd8\xff")) format = "jpeg";
+@@ -339,12 +327,12 @@
+             // The minimal Planux Qt install does not ship the WebP image plugin.
+             const auto *src = reinterpret_cast<const uint8_t *>(data.constData());
+             int w, h;
+-            if (!WebPGetInfo(src,data.size(),&w,&h) || !validSize({w,h})) return {};
++            if (!WebPGetInfo(src,data.size(),&w,&h) || !validSize({w,h},input)) return {};
+             QImage image(w,h,QImage::Format_RGBA8888);
+             if (image.isNull() || !WebPDecodeRGBAInto(src,data.size(),image.bits(),image.sizeInBytes(),image.bytesPerLine()))
+                 return {};
+             data = png(image);
+-            if (data.isEmpty() || data.size() > maxBytes) return {};
++            if (data.isEmpty()) return {};
+             format = "png";
+         } else
+ #endif
+@@ -353,7 +341,7 @@
+             b.open(QIODevice::ReadOnly);
+             QImageReader reader(&b,format);
+             reader.setAutoDetectImageFormat(false);
+-            if (!validSize(reader.size()) || reader.read().isNull()) return {};
++            if (!validSize(reader.size(),input) || reader.read().isNull()) return {};
+         }
+         return QString::fromLatin1("data:image/" + format + ";base64," + data.toBase64());
+     }
+--- a/web/app.js
++++ b/web/app.js
+@@ -230,11 +230,6 @@
+ async function addPhotos(files) {
+   if (!files.length || pending || !state || composer.readOnly) return;
+   const error = $("#notice");
+-  if (pictures.length+files.length > 8) return error.textContent = "每条消息最多添加 8 张图片";
+-  if (files.some(f=>!["image/png","image/jpeg","image/webp"].includes(f.type)))
+-    return error.textContent = "请选择 PNG、JPEG 或 WebP 图片";
+-  if ([...files,...pictures.map(p=>p.file)].reduce((n,f)=>n+f.size,0) > 16*1024*1024)
+-    return error.textContent = "图片总大小不能超过 16 MiB";
+   if (readingPhotos) return error.textContent="正在读取图片，请稍后再试";
+   error.textContent = "";
+   // File picker URIs may be temporary on Android. Take an owned snapshot
+@@ -242,7 +237,20 @@
+   const scope=pictures;
+   readingPhotos=true;
+   try {
+-    const copies=await Promise.all(files.map(async file=>new Blob([await file.arrayBuffer()],{type:file.type})));
++    const copies=[];
++    for (const file of files) {
++      if (["image/png","image/jpeg","image/webp"].includes(file.type)) {
++        copies.push(new Blob([await file.arrayBuffer()],{type:file.type}));
++      } else {
++        const bitmap=await createImageBitmap(file);
++        try {
++          const canvas=document.createElement("canvas");
++          canvas.width=bitmap.width; canvas.height=bitmap.height;
++          canvas.getContext("2d").drawImage(bitmap,0,0);
++          copies.push(await new Promise((resolve,reject)=>canvas.toBlob(blob=>blob ? resolve(blob) : reject())));
++        } finally { bitmap.close(); }
++      }
++    }
+     if (scope!==pictures) return;
+     for (const file of copies) pictures.push({file,url:URL.createObjectURL(file)});
+   } catch {
+@@ -1145,12 +1153,13 @@
+   }
+   if (!old || old.completed!==m.completed || old.body!==m.body || old.replySource!==m.replySource) {
+     view.completed=null;
+-    if (m.completed) {
++    const promptText=m.kind==="user" ? m.body.replace(/\n\[附图 \d+ 张，原图未保存\]$/, "") : "";
++    if (m.completed || promptText) {
+       const footer=el("footer","","completed");
+-      const source=m.replySource || (m.kind==="agent" ? m.body : "");
++      const source=promptText || m.replySource || (m.kind==="agent" ? m.body : "");
+       if (source) {
+         const copy=el("button","","copyReply");
+-        copy.title="复制回复";
++        copy.title=promptText ? "复制输入" : "复制回复";
+         copy.setAttribute("aria-label",copy.title);
+         copy.onclick=async()=>{
+           try {
+@@ -1161,7 +1170,22 @@
+         };
+         footer.append(copy);
+       }
+-      footer.append(el("time",m.completed));
++      if (promptText) {
++        footer.classList.add("promptActions");
++        const edit=el("button","重新编辑","editPrompt");
++        edit.onclick=()=>{
++          if (pending || state.busy || state.following || composer.readOnly) return;
++          if (composer.value && composer.value!==promptText) {
++            $("#notice").textContent="输入框已有草稿，请先保存或清空草稿";
++            return;
++          }
++          composer.value=promptText;
++          composer.dispatchEvent(new Event("input",{bubbles:true}));
++          composer.focus();
++        };
++        footer.append(edit);
++      }
++      if (m.completed) footer.append(el("time",m.completed));
+       view.completed=footer;
+     }
+   }
+@@ -1626,6 +1650,7 @@
+   $("#project").add(new Option("其他主机目录…",""));
+   $("#project").title = s.project;
+   const active = s.busy || s.following;
++  $("#app").classList.toggle("taskActive",!!active);
+   select.disabled = active;
+   $("#pick").disabled = $("#camera").disabled = active && !s.canStop;
+   updatePrompt(s);
+--- a/web/index.html
++++ b/web/index.html
+@@ -119,7 +119,7 @@
+      <button id="compactDetail" type="button">压缩上下文</button>
+     </div>
+     <div id="attachments" class="photos" aria-label="待发送图片"></div>
+-    <input id="files" type="file" multiple accept="image/png,image/jpeg,image/webp" hidden>
++    <input id="files" type="file" multiple accept="image/*" hidden>
+     <input id="capture" type="file" accept="image/*" capture="environment" hidden>
+     <textarea rows="3" aria-controls="completions" aria-autocomplete="list" enterkeyhint="send" placeholder="给 PlaAgent 一个任务，输入 $ 选择技能，/ 查看命令" aria-label="消息"></textarea>
+     <div class="bar">
+--- a/web/server.py
++++ b/web/server.py
+@@ -86,8 +86,6 @@
+ def validate(body, size=None):
+     if size is None:
+         size = len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode())
+-        if size > 65536 + 16 * 1024 * 1024 * 4 // 3 + 512:
+-            return 413
+     if not isinstance(body, dict):
+         return 400
+     if body.get("action") not in ("state", "events", "automation", "history", "work", "draft", "browser", "new", "resume", "retryWriter", "takeWriter", "fork", "setAccess", "send", "stop", "waitModel", "retryModel", "answer", "image", "document", "take", "release", "steer",
+@@ -95,10 +93,11 @@
+         return 400
+     if "images" in body:
+         images = body["images"]
+-        if (body["action"] not in ("send", "steer", "draft") or not isinstance(images, list) or len(images) > 8
++        if (body["action"] not in ("send", "steer", "draft") or not isinstance(images, list)
+                 or not all(isinstance(v, str) and v.startswith("data:image/") for v in images)):
+             return 400
+-        size -= sum(map(len, images))
++        size = len(json.dumps({k:v for k,v in body.items() if k != "images"},
++                              ensure_ascii=False, separators=(",", ":")).encode())
+     if size > 65536:
+         return 413
+     if not all(type(v) in (str, bool) for k, v in body.items() if k != "images"):
+@@ -148,7 +147,7 @@
+         try:
+             conn.request("POST", "/host/" + action, json.dumps(payload, ensure_ascii=False).encode(), headers)
+             response = conn.getresponse()
+-            raw = response.read(24 * 1024 * 1024 + 1)
++            raw = response.read() if action == "next" else response.read(24 * 1024 * 1024 + 1)
+             if response.status == 401:
+                 raise PermissionError()
+             result = json.loads(raw)
+@@ -285,11 +284,16 @@
+             return self.respond(400)
+         try:
+             size = int(self.headers.get("Content-Length", "0"))
+-            # Allow base64 overhead only for inline attachments. The native
+-            # decoder enforces the actual image formats, dimensions and bytes.
+-            if not 0 < size <= 65536 + 16 * 1024 * 1024 * 4 // 3 + 512:
++            if size <= 0:
+                 return self.respond(413)
+-            body = json.loads(self.rfile.read(size))
++            payload = bytearray()
++            while len(payload) < size:
++                chunk = self.rfile.read(min(size - len(payload), 1024 * 1024))
++                if not chunk:
++                    return self.respond(400)
++                payload.extend(chunk)
++            body = json.loads(payload)
++            del payload
+             status = validate(body, size)
+             if status:
+                 return self.respond(status)
+--- a/web/style.css
++++ b/web/style.css
+@@ -589,3 +589,7 @@
+ .documentCard>span{color:var(--accent);font-size:14px}
+ .documentMenu{margin:0;padding:5px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:10px;box-shadow:0 4px 18px #0003}
+ .documentMenu button{color:inherit;background:var(--hover);padding:8px 14px}
++
++.promptActions{justify-content:flex-end}
++.editPrompt{color:inherit;background:none;font-size:inherit;padding:4px}
++.taskActive .editPrompt{display:none}

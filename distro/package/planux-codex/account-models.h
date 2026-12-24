@@ -61,7 +61,7 @@ public:
             }
             if (efforts.isEmpty()) efforts.append(Object{{"reasoningEffort","medium"},{"description","medium"}});
             Array input{"text"};
-            if (Inputs::vision() && m["input_modalities"].toArray().contains("image")) input.append("image");
+            input.append("image");
             result.append(Object{{"id",id},{"model",id},{"displayName",label},{"description",label},
                 {"isDefault",result.isEmpty()},{"hidden",false},{"inputModalities",input},
                 {"defaultReasoningEffort",m["default_reasoning_level"].toString("medium")},

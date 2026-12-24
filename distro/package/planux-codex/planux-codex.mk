@@ -13,6 +13,7 @@ define PLANUX_CODEX_ACCOUNT_MODELS
 	patch -d "$(@D)" -p1 --forward --fuzz=0 < $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex/account-models.patch
 	patch -d "$(@D)" -p1 --forward --fuzz=0 < $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex/image-steer.patch
 	patch -d "$(@D)" -p1 --forward --fuzz=0 < $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex/model-progress.patch
+	patch -d "$(@D)" -p1 --forward --fuzz=0 < $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex/prompt-tools.patch
 endef
 PLANUX_CODEX_POST_RSYNC_HOOKS += PLANUX_CODEX_ACCOUNT_MODELS
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Headless PlaAgent model routing tests. Only the loopback fixture receives a turn."""
+import base64
 import hashlib
 import json
 import os
@@ -21,6 +22,9 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        pictures = [part["image_url"] for item in body["input"] if isinstance(item.get("content"), list)
+                    for part in item["content"] if part["type"] == "input_image"]
+        assert pictures == [png] * 10
         assert body["model"] == "custom-model"
         self.send_response(400)
         self.send_header("Content-Type", "application/json")
@@ -51,16 +55,19 @@ def start(**settings):
 
 with tempfile.TemporaryDirectory() as directory:
     home = Path(directory)
+    png = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1Pe"
+           "AAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC")
     with HTTPServer(("127.0.0.1", 0), Fixture) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         with start(PLAAGENT_CPP_URL=f"http://127.0.0.1:{server.server_port}/v1/responses",
                    PLAAGENT_CPP_MODEL="custom-model", PLAAGENT_CPP_API="responses",
                    PLAAGENT_CPP_API_KEY="fixture") as proc:
             assert "result" in rpc("initialize")
-            assert rpc("model/list")["result"]["data"][0]["model"] == "custom-model"
+            model = rpc("model/list")["result"]["data"][0]
+            assert model["model"] == "custom-model" and "image" in model["inputModalities"]
             row = rpc("thread/start", cwd=directory)["result"]["thread"]
             assert "result" in rpc("turn/start", threadId=row["id"], approvalPolicy="never",
-                                   input=[{"type": "text", "text": "test"}])
+                                   input=[{"type": "image", "url": png}] * 10)
             for line in proc.stdout:
                 event = json.loads(line)
                 if event.get("method") == "turn/completed":
@@ -86,8 +93,10 @@ with tempfile.TemporaryDirectory() as directory:
         key = hashlib.sha256(b"https://chatgpt.com/backend-api/codex/responses\0").hexdigest()
         credential = home / "state/credentials" / (key + ".key")
         credential.parent.mkdir(mode=0o700, exist_ok=True)
-        credential.write_bytes(b"device\nfixture-only")
+        claims = base64.urlsafe_b64encode(b'{"name":"Fixture User","email":"private@example.org"}').rstrip(b"=")
+        credential.write_bytes(b"device\nfixture." + claims + b".placeholder")
         credential.chmod(0o600)
+        assert rpc("account/read")["result"]["account"]["name"] == "Fixture User"
         response = rpc("thread/resume", threadId=row["id"])["result"]
         assert response["model"] != "gpt-5" and path.read_bytes() == before
         assert "error" in rpc("thread/start", cwd=directory, model="unlisted-fixture")

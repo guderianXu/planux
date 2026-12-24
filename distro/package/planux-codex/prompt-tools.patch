@@ -1,0 +1,167 @@
+--- a/account-lifecycle.h
++++ b/account-lifecycle.h
+@@ -37,7 +37,7 @@
+             return respond({{"account",nil},{"requiresOpenaiAuth",true},{"userId",nil},{"workspaceRouting",nil}});
+         const auto profile=claims(token),info=user(token);
+         if (identity!=digest(token)) return fail();
+-        Object account{{"type","chatgpt"},{"email",profile["email"].isString()?profile["email"]:QJsonValue(nil)},
++        Object account{{"type","chatgpt"},{"name",Credentials::displayName(profile)},{"email",profile["email"].isString()?profile["email"]:QJsonValue(nil)},
+             {"planType",info["chatgpt_plan_type"].toString("unknown")},{"workspaceName",name}};
+         respond({{"account",account},{"userId",info["chatgpt_user_id"]},{"requiresOpenaiAuth",true},{"workspaceRouting",routing}});
+     }
+--- a/credentials.h
++++ b/credentials.h
+@@ -107,6 +107,16 @@
+         auto data=QJsonDocument::fromJson(QByteArray::fromBase64(parts.at(1),QByteArray::Base64UrlEncoding)).object();
+         return data;
+     }
++    static QString displayName(const Object &claims) {
++        const auto profile=claims.value("https://api.openai.com/profile").toObject();
++        for (const auto &source : {claims,profile}) {
++            for (const auto key : {"name","preferred_username"}) {
++                const auto label=source.value(key).toString().simplified();
++                if (!label.isEmpty() && !label.contains('@')) return label;
++            }
++        }
++        return {};
++    }
+     static QString workspace(const QByteArray &credential) {
+         return claims(credential).value("https://api.openai.com/auth")["chatgpt_account_id"].toString();
+     }
+--- a/inputs.h
++++ b/inputs.h
+@@ -3,10 +3,7 @@
+ #include <QRegularExpression>
+ 
+ namespace Inputs {
+-constexpr int maxImages = 8;
+-constexpr int maxBytes = 16 * 1024 * 1024;
+-constexpr int maxLine = 24 * 1024 * 1024;
+-inline bool vision() { return qgetenv("PLAAGENT_CPP_VISION") == "1"; }
++inline bool vision() { return true; }
+ 
+ inline QByteArray mime(const QByteArray &data) {
+     if (data.size() >= 33 && data.startsWith("\x89PNG\r\n\x1a\n") && data.mid(12, 4) == "IHDR") return "image/png";
+@@ -20,8 +17,7 @@
+     Array skills, parts;
+     int count = 0;
+     bool parse(const Array &input) {
+-        if (input.isEmpty() || input.size() > maxImages + 4) return false;
+-        int left = maxBytes;
++        if (input.isEmpty()) return false;
+         skills.append(input.first());
+         for (int i = 0; i < input.size(); ++i) {
+             const auto item = input.at(i);
+@@ -32,14 +28,14 @@
+             } else if (i && input.first().toObject()["type"] == "text" && item["type"] == "skill") {
+                 if (skills.size() >= 4) return false;
+                 skills.append(item);
+-            } else if (item["type"] == "image" && vision() && ++count <= maxImages) {
++            } else if (item["type"] == "image") {
+                 const auto url = item["url"].toString();
+                 const auto pos = url.indexOf(',');
+-                if (pos < 0 || pos > 32 || url.size() - pos - 1 > (left + 2) / 3 * 4) return false;
++                if (pos < 0 || pos > 32) return false;
+                 const auto data = QByteArray::fromBase64(url.mid(pos + 1).toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+                 const auto type = mime(data);
+-                if (type.isEmpty() || data.size() > left || url.left(pos) != "data:" + type + ";base64") return false;
+-                left -= data.size();
++                if (type.isEmpty() || url.left(pos) != "data:" + type + ";base64") return false;
++                ++count;
+                 parts.append(Object{{"type", "image_url"}, {"image_url", Object{{"url", url}}}});
+             } else return false;
+         }
+@@ -75,7 +71,6 @@
+         qputenv("PLAAGENT_CPP_URL", url.toUtf8());
+         qputenv("PLAAGENT_CPP_PROFILE", name.toUtf8());
+         qputenv("PLAAGENT_CPP_MODEL", selected.toUtf8());
+-        qputenv("PLAAGENT_CPP_VISION", entry["vision"].toBool() ? "1" : "0");
+         const auto token = key.isEmpty() ? QByteArray{} : qgetenv(key.toLatin1());
+         qputenv("PLAAGENT_CPP_API_KEY", token);
+     } else if (!model.isEmpty()) qputenv("PLAAGENT_CPP_MODEL", model.toUtf8());
+--- a/main.cpp
++++ b/main.cpp
+@@ -740,7 +740,7 @@
+         if (current.isEmpty() || p["threadId"] != current) return error("请先恢复目标会话");
+         const auto input = p["input"].toArray();
+         Inputs::Prompt prompt;
+-        if (!prompt.parse(input)) return error("输入无效。图片需启用视觉模型，最多 8 张 PNG、JPEG 或 WebP，合计 16 MiB");
++        if (!prompt.parse(input)) return error("输入无效。请检查文字或图片数据是否有效");
+         const auto text = prompt.transcript();
+         auto guard = history.lock(current);
+         if (!guard) return error("会话已由其他任务占用");
+@@ -1183,7 +1183,8 @@
+             const auto token=Credentials(defaults.url).read(&device,&secret);
+             if (Credentials::deviceTarget(defaults.url) && (token.isEmpty() || (device && !secret.isEmpty())))
+                 return lifecycle.read(defaults.url,id,p["refreshToken"].toBool());
+-            if (!token.isEmpty()) account = Object{{"type", device ? "chatgpt" : "apiKey"}};
++            if (!token.isEmpty()) account = Object{{"type", device ? "chatgpt" : "apiKey"},
++                {"name", device ? Credentials::displayName(Credentials::claims("device\n"+token)) : QString{}}};
+             return result({{"account", account}, {"requiresOpenaiAuth", Credentials::deviceTarget(defaults.url)}});
+         }
+         if (method == "account/login/cancel") {
+@@ -1766,7 +1767,7 @@
+                 return error("登录、压缩上下文或执行排队任务期间无法补充指令");
+             Inputs::Prompt prompt;
+             if (!prompt.parse(input) || prompt.skills.size()>1 || prompt.text.size()>65536)
+-                return error("请输入最多 65536 个字符或附图。图片需启用视觉模型，最多 8 张 PNG、JPEG 或 WebP，合计 16 MiB");
++                return error("请输入最多 65536 个字符或附图。请检查文字或图片数据是否有效");
+             // Keep image bytes out of both the transcript and steer metadata.
+             const auto summary = prompt.count ? QJsonValue(Object{{"type","text"},{"text",prompt.transcript()}}) : input.first();
+             if (pendingInputs.size()>=32) return error("补充指令较多，请等待当前操作结束后再发送");
+@@ -1974,17 +1975,18 @@
+     std::unique_ptr<McpServer> mcp;
+     if (mcpMode) mcp = std::make_unique<McpServer>();
+     QByteArray input;
++    qsizetype scanFrom = 0;
+     auto consume = [&](const char *bytes, qint64 n) {
+         if (n <= 0) return app.quit();
+         input.append(bytes, n);
+         qsizetype end;
+-        while ((end = input.indexOf('\n')) >= 0) {
+-            if (end > Inputs::maxLine) return app.exit(2);
++        while ((end = input.indexOf('\n', scanFrom)) >= 0) {
++            scanFrom = 0;
+             if (mcp) mcp->request(input.left(end));
+             else server.request(input.left(end));
+             input.remove(0, end + 1);
+         }
+-        if (input.size() > Inputs::maxLine) app.exit(2);
++        scanFrom = input.size();
+     };
+ #ifdef Q_OS_WIN
+     const auto handle = GetStdHandle(STD_INPUT_HANDLE);
+--- a/terminal.h
++++ b/terminal.h
+@@ -115,27 +115,20 @@
+         if (resume) args.removeFirst();
+         if (!reviewing && !resume && !exec && args.value(0) == "chat") args.removeFirst();
+         if (parser.isSet("last") && !resume) return 2;
+-        if (parser.isSet("image") && !Inputs::vision()) {
+-            err << "请先启用视觉模型" << Qt::endl;
+-            return 2;
+-        }
+         const auto mode = parser.value("sandbox");
+         const bool full=mode=="danger-full-access" && parser.isSet("cd") && !reviewing && !resume;
+         if (mode != "read-only" && mode != "workspace-write" && !full) return 2;
+         Array images;
+-        int remaining = Inputs::maxBytes;
+         for (const auto &path : parser.values("image")) {
+             QFile file(path);
+             const QFileInfo info(path);
+-            if (!Inputs::vision() || !info.isFile() || info.isSymLink() || info.size() > remaining
+-                || images.size() >= Inputs::maxImages || !file.open(QIODevice::ReadOnly)) {
+-                err << "无法读取图片，请检查路径、大小和视觉配置" << Qt::endl;
++            if (!info.isFile() || info.isSymLink() || !file.open(QIODevice::ReadOnly)) {
++                err << "无法读取图片，请检查路径和文件权限" << Qt::endl;
+                 return 2;
+             }
+-            const auto data = file.read(remaining + 1);
++            const auto data = file.readAll();
+             const auto type = Inputs::mime(data);
+-            if (type.isEmpty() || data.size() > remaining) { err << "图片格式无效" << Qt::endl; return 2; }
+-            remaining -= data.size();
++            if (type.isEmpty() || file.error()!=QFile::NoError) { err << "图片格式无效" << Qt::endl; return 2; }
+             images.append(Object{{"type", "image"}, {"url", QString::fromLatin1("data:" + type + ";base64," + data.toBase64())}});
+         }
+         call("initialize");
