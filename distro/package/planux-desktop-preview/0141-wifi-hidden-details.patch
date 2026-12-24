@@ -1,0 +1,437 @@
+--- a/linux-desktop/src/linux_adapters/wifi_service.cpp
++++ b/linux-desktop/src/linux_adapters/wifi_service.cpp
+@@ -5,6 +5,9 @@
+
+ #include <QRegularExpression>
+ #include <QSet>
++#include <QNetworkInterface>
++#include <QFile>
++#include <QtEndian>
+
+ namespace {
+
+@@ -361,8 +364,33 @@
+         finishRefresh(current);
+         return;
+     }
++    case Operation::Connect:
++        if (planux_) {
++            // The worker returns success only after association and IPv4 DHCP.
++            // Publish it immediately without another blocking radio scan.
++            QVariantList rows;
++            bool matched = false;
++            for (const auto &item : networks_) {
++                auto row = item.toMap();
++                const bool current = row.value("ssid").toString() == target_
++                    && (targetSecurity_ == "open" ? !row.value("secure").toBool()
++                                                  : row.value("security").toString().toLower() == targetSecurity_);
++                row.insert("connected", current);
++                if (current) {
++                    matched = true;
++                    row.insert("planuxSaved", targetSecurity_ != "open");
++                }
++                rows.append(row);
++            }
++            if (!matched) rows.append(QVariantMap{{"ssid", target_}, {"connected", true},
++                {"security", targetSecurity_ == "open" ? QStringLiteral("开放网络") : targetSecurity_.toUpper()}, {"secure", targetSecurity_ != "open"},
++                {"signal", 0}, {"planuxSaved", targetSecurity_ != "open"}});
++            setNetworks(rows);
++            finishRefresh(target_);
++            return;
++        }
++        [[fallthrough]];
+     case Operation::Toggle:
+-    case Operation::Connect:
+     case Operation::Disconnect:
+         setErrorText(QString());
+         setState(completed == Operation::Connect ? QStringLiteral("connected") : QStringLiteral("scanning"));
+@@ -400,7 +428,47 @@
+                       enabled ? QStringLiteral("on") : QStringLiteral("off")});
+ }
+
+-void WifiService::connectToNetwork(const QString &ssid, const QString &password) {
++QVariantMap WifiService::connectionDetails(const QString &ssid) const {
++    if (ssid.isEmpty() || ssid != connectedSsid_ || state_ == QStringLiteral("connecting")) return {};
++    const auto iface = QNetworkInterface::interfaceFromName(deviceName_);
++    if (!iface.isValid() || !iface.flags().testFlag(QNetworkInterface::IsRunning)) return {};
++    QStringList v4, masks, v6, dns;
++    for (const auto &entry : iface.addressEntries()) {
++        const auto ip = entry.ip();
++        if (ip.protocol() == QAbstractSocket::IPv4Protocol) {
++            v4 << ip.toString();
++            masks << entry.netmask().toString();
++        } else if (ip.protocol() == QAbstractSocket::IPv6Protocol) {
++            v6 << ip.toString() + "/" + QString::number(entry.prefixLength());
++        }
++    }
++    QString gateway;
++    QFile routes(QStringLiteral("/proc/net/route"));
++    if (routes.open(QIODevice::ReadOnly)) {
++        int best = INT_MAX;
++        for (const auto &line : routes.readAll().split('\n')) {
++            const auto fields = line.simplified().split(' ');
++            if (fields.size() < 8 || fields[0] != deviceName_.toUtf8() || fields[1] != "00000000"
++                || fields[7] != "00000000" || (fields[3].toUInt(nullptr, 16) & 3) != 3) continue;
++            if (fields[6].toInt() >= best) continue;
++            best = fields[6].toInt();
++            // /proc/net/route prints the native integer holding network-order bytes.
++            gateway = QHostAddress(qFromBigEndian(fields[2].toUInt(nullptr, 16))).toString();
++        }
++    }
++    QFile resolver(QStringLiteral("/etc/resolv.conf"));
++    if (resolver.open(QIODevice::ReadOnly)) {
++        for (const auto &line : resolver.readAll().split('\n')) {
++            const auto fields = line.simplified().split(' ');
++            if (fields.size() > 1 && fields[0] == "nameserver")
++                dns << QString::fromUtf8(fields[1]);
++        }
++    }
++    return {{"ipv4", v4.join("\n")}, {"mask", masks.join("\n")}, {"gateway", gateway},
++            {"ipv6", v6.join("\n")}, {"dns", dns.join("\n")}, {"mac", iface.hardwareAddress()}};
++}
++
++void WifiService::connectToNetwork(const QString &ssid, const QString &password, const QString &hiddenMode) {
+     if (busy_) return;
+     if (!available_ || deviceName_.isEmpty()) {
+         failOperation(QStringLiteral("未检测到可用的 Wi‑Fi 硬件"), true);
+@@ -414,12 +482,23 @@
+         failOperation(QStringLiteral("网络名称不能为空"));
+         return;
+     }
++    if (planux_ && (ssid.toUtf8().size() > 32 || ssid.contains(QChar::Null))) {
++        failOperation(QStringLiteral("网络名称最多为 32 字节，不能含空字符"));
++        return;
++    }
++    target_ = ssid;
+     setBusy(true);
+     setState(QStringLiteral("connecting"));
+     setErrorText(QString());
+     if (planux_) {
+         QString security = password.isEmpty() ? QStringLiteral("open") : QStringLiteral("wpa2");
+-        for (const auto &value : networks_) {
++        if (!hiddenMode.isEmpty()) {
++            if (hiddenMode != "open" && hiddenMode != "wpa2" && hiddenMode != "wpa3") {
++                failOperation(QStringLiteral("不支持此安全性类型"));
++                return;
++            }
++            security = hiddenMode;
++        } else for (const auto &value : networks_) {
+             const auto row = value.toMap();
+             if (row.value(QStringLiteral("ssid")).toString() != ssid) continue;
+             const QString label = row.value(QStringLiteral("security")).toString();
+@@ -432,6 +511,8 @@
+             break;
+         }
+         QByteArray secret = security == QStringLiteral("open") ? QByteArray() : password.toUtf8();
++        targetSecurity_ = security;
++        if (!hiddenMode.isEmpty()) security.prepend(QStringLiteral("hidden-"));
+         startProcess(Operation::Connect, {planuxControl, QStringLiteral("wifi-connect"), deviceName_, ssid, security}, secret);
+         secret.fill('\0');
+         return;
+--- a/linux-desktop/src/linux_adapters/wifi_service.h
++++ b/linux-desktop/src/linux_adapters/wifi_service.h
+@@ -14,6 +14,7 @@
+     Q_PROPERTY(bool wifiEnabled READ wifiEnabled NOTIFY wifiEnabledChanged)
+     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+     Q_PROPERTY(QString state READ state NOTIFY stateChanged)
++    Q_PROPERTY(QString connectingSsid READ connectingSsid NOTIFY stateChanged)
+     Q_PROPERTY(QString connectedSsid READ connectedSsid NOTIFY connectedSsidChanged)
+     Q_PROPERTY(QString deviceName READ deviceName NOTIFY deviceNameChanged)
+     Q_PROPERTY(QVariantList networks READ networks NOTIFY networksChanged)
+@@ -30,6 +31,8 @@
+     bool wifiEnabled() const;
+     bool busy() const;
+     const QString &state() const;
++    QString connectingSsid() const { return state_ == QStringLiteral("connecting") ? target_ : QString(); }
++    Q_INVOKABLE QVariantMap connectionDetails(const QString &ssid) const;
+     const QString &connectedSsid() const;
+     const QString &deviceName() const;
+     const QVariantList &networks() const;
+@@ -37,7 +40,7 @@
+
+     Q_INVOKABLE void refresh();
+     Q_INVOKABLE void setWifiEnabled(bool enabled);
+-    Q_INVOKABLE void connectToNetwork(const QString &ssid, const QString &password);
++    Q_INVOKABLE void connectToNetwork(const QString &ssid, const QString &password, const QString &hiddenMode = QString());
+     Q_INVOKABLE void disconnectFromNetwork();
+
+ signals:
+@@ -82,6 +85,7 @@
+     bool wifiEnabled_ = false;
+     bool busy_ = false;
+     QString state_ = QStringLiteral("unknown");
++    QString target_, targetSecurity_;
+     QString connectedSsid_;
+     QString deviceName_;
+     QVariantList networks_;
+--- a/linux-desktop/qml/PlaosDesktop/WifiSettingsPane.qml
++++ b/linux-desktop/qml/PlaosDesktop/WifiSettingsPane.qml
+@@ -15,6 +15,12 @@
+     property string selectedSsid: ""
+     property bool passwordSheetOpen: false
+     property bool customNetworkSheetOpen: false
++    property string hiddenMode: "wpa2"
++    readonly property bool manualJoin: customNetworkSheetOpen && wifiService && wifiService.planuxBackend
++    readonly property bool openJoin: manualJoin && hiddenMode === "open"
++    readonly property bool canJoin: wifiService && !wifiService.busy && (openJoin || passwordInput.text.length > 0)
++        && (!customNetworkSheetOpen || ssidInput.text.trim().length > 0)
++    readonly property string joining: wifiService && wifiService.state === "connecting" ? wifiService.connectingSsid : ""
+     property bool detailsOpen: false
+     // Join policies are presentation-only until NetworkManager policy support exists.
+     readonly property string askJoinPolicy: "通知"
+@@ -115,18 +121,21 @@
+         selectedSsid = ""
+         ssidInput.clear()
+         passwordInput.clear()
++        hiddenMode = "wpa2"
+         customNetworkSheetOpen = true
+         ssidInput.forceActiveFocus()
+     }
+
+     function submitPassword() {
+-        var ssid = selectedSsid !== "" ? selectedSsid : ssidInput.text.trim()
+-        if (!wifiService || ssid === "" || passwordInput.text.length === 0) return
++        const ssid = customNetworkSheetOpen ? ssidInput.text : selectedSsid
++        const mode = manualJoin ? hiddenMode : ""
++        if (!canJoin || ssid === "") return
+         passwordSheetOpen = false
+         customNetworkSheetOpen = false
+         const secret = passwordInput.text
+         passwordInput.clear()
+-        wifiService.connectToNetwork(ssid, secret)
++        if (mode) wifiService.connectToNetwork(ssid, mode === "open" ? "" : secret, mode)
++        else wifiService.connectToNetwork(ssid, secret)
+     }
+
+     function primary(button) {
+@@ -295,7 +304,7 @@
+         Text {
+             x: 40; anchors.verticalCenter: parent.verticalCenter
+             width: Math.max(0, rowAccessories.x - x - 12)
+-            text: wifiPane.rowTitle(networkRow.network)
++            text: wifiPane.rowTitle(networkRow.network); textFormat: Text.PlainText
+             color: ThemeTokens.textStrong; font.family: typography.family
+             font.pixelSize: typography.settingsBodySize; elide: Text.ElideRight
+         }
+@@ -303,6 +312,11 @@
+             id: rowAccessories
+             anchors.right: parent.right; anchors.rightMargin: 20
+             anchors.verticalCenter: parent.verticalCenter; spacing: 10
++            Text {
++                visible: wifiPane.joining !== "" && wifiPane.joining === networkRow.network.ssid
++                text: "正在连接…"; color: ThemeTokens.accent; font.pixelSize: 12
++                anchors.verticalCenter: parent.verticalCenter
++            }
+             NetworkLock { visible: networkRow.network.secure === true; anchors.verticalCenter: parent.verticalCenter }
+             NetworkSignal { signal: Number(networkRow.network.signal || 0); anchors.verticalCenter: parent.verticalCenter }
+             WifiButton {
+@@ -444,21 +458,22 @@
+                 Item {
+                     id: currentConnection
+                     y: summaryHeader.height; width: parent.width; height: 54
+-                    visible: wifiPane.connected() && wifiService && wifiService.wifiEnabled
++                    visible: (wifiPane.connected() || wifiPane.joining !== "") && wifiService && wifiService.wifiEnabled
+                     Rectangle { x: 10; width: parent.width - 20; height: 1; color: SettingsLayout.groupDivider }
+                     Text {
+                         x: 10; y: 10; width: Math.max(20, currentAccessories.x - 20)
+-                        text: wifiPane.rowTitle(wifiPane.findCurrentNetwork())
++                        text: wifiPane.joining || wifiPane.rowTitle(wifiPane.findCurrentNetwork()); textFormat: Text.PlainText
+                         color: ThemeTokens.textStrong; font.family: typography.family; font.pixelSize: typography.settingsBodySize
+                         elide: Text.ElideRight
+                     }
+                     Row {
+                         x: 12; y: 31; spacing: 6
+-                        Rectangle { width: 9; height: 9; radius: 5; color: "#34c759"; anchors.verticalCenter: parent.verticalCenter }
++                        Rectangle { width: 9; height: 9; radius: 5; color: wifiPane.joining ? ThemeTokens.accent : "#34c759"; anchors.verticalCenter: parent.verticalCenter }
+                         Text { text: wifiPane.statusText(); color: ThemeTokens.mutedText; font.family: typography.family; font.pixelSize: typography.settingsDetailSize }
+                     }
+                     Row {
+                         id: currentAccessories
++                        visible: !wifiPane.joining
+                         anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 12
+                         NetworkLock { visible: wifiPane.currentNetwork && wifiPane.currentNetwork.secure === true; anchors.verticalCenter: parent.verticalCenter }
+                         NetworkSignal { signal: wifiPane.currentNetwork ? Number(wifiPane.currentNetwork.signal || 0) : 0; anchors.verticalCenter: parent.verticalCenter }
+@@ -517,7 +532,7 @@
+                     }
+                     Text {
+                         anchors.centerIn: parent; visible: wifiPane.findOtherNetworks().length === 0
+-                        text: wifiService && wifiService.busy ? "正在查找网络…" : "未找到其他网络"
++                        text: wifiPane.joining ? "正在连接…" : wifiService && wifiService.busy ? "正在查找网络…" : "未找到其他网络"
+                         color: ThemeTokens.mutedText; font.family: typography.family; font.pixelSize: typography.settingsDetailSize
+                     }
+                 }
+@@ -609,7 +624,7 @@
+     Rectangle {
+         anchors.centerIn: parent
+         width: Math.min(360, parent.width - 28)
+-        height: wifiPane.customNetworkSheetOpen ? 252 : 206
++        height: wifiPane.manualJoin ? 284 : wifiPane.customNetworkSheetOpen ? 252 : 206
+         radius: 14
+         color: ThemeTokens.surface
+         border.color: ThemeTokens.border
+@@ -622,7 +637,7 @@
+             anchors.margins: 20
+             spacing: 10
+             Text { text: "加入 Wi‑Fi 网络"; color: ThemeTokens.textStrong; font.pixelSize: 16; font.weight: Font.DemiBold }
+-            Text { text: wifiPane.customNetworkSheetOpen ? "输入网络名称和密码" : "输入“" + wifiPane.selectedSsid + "”的密码"; color: ThemeTokens.mutedText; font.pixelSize: 11; elide: Text.ElideRight; width: parent.width }
++            Text { text: wifiPane.manualJoin ? "加入隐藏网络，请准确输入网络名称并选择安全性" : wifiPane.customNetworkSheetOpen ? "输入网络名称和密码" : "输入“" + wifiPane.selectedSsid + "”的密码"; color: ThemeTokens.mutedText; font.pixelSize: 11; elide: Text.ElideRight; width: parent.width }
+             Rectangle {
+                 width: parent.width
+                 height: 36
+@@ -630,10 +645,27 @@
+                 color: ThemeTokens.surfaceElevated
+                 border.color: ssidInput.activeFocus ? ThemeTokens.accent : ThemeTokens.border
+                 visible: wifiPane.customNetworkSheetOpen
+-                TextInput { id: ssidInput; anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; verticalAlignment: TextInput.AlignVCenter; color: ThemeTokens.textStrong; font.pixelSize: 13; onAccepted: passwordInput.forceActiveFocus() }
++                TextInput { id: ssidInput; anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10; verticalAlignment: TextInput.AlignVCenter; color: ThemeTokens.textStrong; font.pixelSize: 13; onAccepted: wifiPane.openJoin ? wifiPane.submitPassword() : passwordInput.forceActiveFocus() }
+                 Text { anchors.left: parent.left; anchors.leftMargin: 10; anchors.verticalCenter: parent.verticalCenter; text: "网络名称"; color: ThemeTokens.tertiaryText; font.pixelSize: 13; visible: ssidInput.text === "" }
+             }
++            Row {
++                visible: wifiPane.manualJoin
++                spacing: 8
++                Repeater {
++                    model: ["wpa2", "wpa3", "open"]
++                    WifiButton {
++                        required property string modelData
++                        label: (wifiPane.hiddenMode === modelData ? "✓ " : "")
++                            + (modelData === "open" ? "开放" : modelData.toUpperCase())
++                        onActivated: {
++                            wifiPane.hiddenMode = modelData
++                            if (modelData === "open") passwordInput.clear()
++                        }
++                    }
++                }
++            }
+             Rectangle {
++                visible: !wifiPane.openJoin
+                 width: parent.width
+                 height: 36
+                 radius: 8
+@@ -646,15 +678,20 @@
+                 anchors.right: parent.right
+                 spacing: 18
+                 Text { text: "取消"; color: ThemeTokens.accent; font.pixelSize: 13; MouseArea { anchors.fill: parent; onClicked: { wifiPane.passwordSheetOpen = false; wifiPane.customNetworkSheetOpen = false; ssidInput.clear(); passwordInput.clear() } } }
+-                Text { text: "加入"; color: (passwordInput.text.length > 0 && (!wifiPane.customNetworkSheetOpen || ssidInput.text.length > 0)) ? ThemeTokens.accent : ThemeTokens.tertiaryText; font.pixelSize: 13; font.weight: Font.DemiBold; MouseArea { anchors.fill: parent; enabled: passwordInput.text.length > 0 && (!wifiPane.customNetworkSheetOpen || ssidInput.text.length > 0); onClicked: wifiPane.submitPassword() } }
++                Text { text: "加入"; color: (wifiPane.canJoin) ? ThemeTokens.accent : ThemeTokens.tertiaryText; font.pixelSize: 13; font.weight: Font.DemiBold; MouseArea { anchors.fill: parent; enabled: wifiPane.canJoin; onClicked: wifiPane.submitPassword() } }
+             }
+         }
+     }
+
+     Rectangle {
+         anchors.centerIn: parent
+-        width: Math.min(380, parent.width - 28)
+-        height: 258
++        id: connectionPanel
++        readonly property bool current: !!(wifiService && wifiPane.detailsNetwork && wifiPane.detailsNetwork.connected
++            && wifiPane.detailsNetwork.ssid === wifiService.connectedSsid && !wifiPane.joining)
++        readonly property var info: visible && current && wifiService.planuxBackend
++            ? wifiService.connectionDetails(wifiPane.detailsNetwork.ssid) : ({})
++        width: Math.min(440, parent.width - 28)
++        height: Math.min(parent.height - 24, current ? 396 : 208)
+         radius: 14
+         color: ThemeTokens.surface
+         border.color: ThemeTokens.border
+@@ -667,14 +704,43 @@
+             anchors.margins: 20
+             spacing: 10
+             Text { text: wifiPane.advancedDetails ? "高级" : "Wi‑Fi 详情"; color: ThemeTokens.textStrong; font.pixelSize: 17; font.weight: Font.DemiBold }
+-            Text { text: wifiPane.detailsNetwork ? wifiPane.rowTitle(wifiPane.detailsNetwork) : "未连接"; color: ThemeTokens.accent; font.pixelSize: 13; font.weight: Font.DemiBold }
++            Text { width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText; text: wifiPane.detailsNetwork ? wifiPane.rowTitle(wifiPane.detailsNetwork) : "未连接"; color: ThemeTokens.accent; font.pixelSize: 13; font.weight: Font.DemiBold }
+             Rectangle { width: parent.width; height: 1; color: ThemeTokens.divider }
+-            Row { width: parent.width; spacing: 10; Text { text: "Wi‑Fi 接口"; color: ThemeTokens.mutedText; font.pixelSize: 11; width: 95 } Text { text: wifiService ? wifiService.deviceName : "—"; color: ThemeTokens.textStrong; font.pixelSize: 11 } }
+-            Row { width: parent.width; spacing: 10; Text { text: "安全性"; color: ThemeTokens.mutedText; font.pixelSize: 11; width: 95 } Text { text: wifiPane.detailsNetwork ? (wifiPane.detailsNetwork.security || "—") : "—"; color: ThemeTokens.textStrong; font.pixelSize: 11 } }
++            Flickable {
++                width: parent.width; height: Math.max(40, connectionPanel.height - 152)
++                clip: true; contentHeight: detailRows.height
++                boundsBehavior: Flickable.StopAtBounds
++                onVisibleChanged: if (visible) contentY = 0
++                Column {
++                    id: detailRows
++                    width: parent.width; spacing: 9
++                    Repeater {
++                        model: {
++                            const info = connectionPanel.info
++                            const rows = [["Wi‑Fi 接口", wifiService ? wifiService.deviceName : ""],
++                                ["安全性", wifiPane.detailsNetwork ? wifiPane.detailsNetwork.security : ""]]
++                            return !connectionPanel.current ? rows : rows.concat([
++                                ["IPv4 地址", info.ipv4], ["子网掩码", info.mask],
++                                ["IPv4 网关", info.gateway], ["IPv6 地址", info.ipv6],
++                                ["系统 DNS", info.dns], ["MAC 地址", info.mac]])
++                        }
++                        Row {
++                            required property var modelData
++                            width: detailRows.width; spacing: 10
++                            Text { width: 92; text: parent.modelData[0]; color: ThemeTokens.mutedText; font.pixelSize: 12 }
++                            Text {
++                                width: parent.width - 102; text: parent.modelData[1] || "—"
++                                textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
++                                color: ThemeTokens.textStrong; font.pixelSize: 12
++                            }
++                        }
++                    }
++                }
++            }
+             Row {
+                 anchors.right: parent.right
+                 spacing: 18
+-                Text { text: wifiPane.detailsNetwork && wifiPane.detailsNetwork.connected === true ? "断开连接" : ""; color: "#ff453a"; font.pixelSize: 13; MouseArea { anchors.fill: parent; enabled: wifiPane.detailsNetwork && wifiPane.detailsNetwork.connected === true && wifiService && !wifiService.busy; onClicked: { wifiService.disconnectFromNetwork(); wifiPane.detailsOpen = false } } }
++                Text { text: connectionPanel.current ? "断开连接" : ""; color: "#ff453a"; font.pixelSize: 13; MouseArea { anchors.fill: parent; enabled: connectionPanel.current && wifiService && !wifiService.busy; onClicked: { wifiService.disconnectFromNetwork(); wifiPane.detailsOpen = false } } }
+                 Text { text: "完成"; color: ThemeTokens.accent; font.pixelSize: 13; font.weight: Font.DemiBold; MouseArea { anchors.fill: parent; onClicked: wifiPane.detailsOpen = false } }
+             }
+         }
+--- a/linux-desktop/qml/PlaosDesktop/WifiStatusPopup.qml
++++ b/linux-desktop/qml/PlaosDesktop/WifiStatusPopup.qml
+@@ -21,7 +21,7 @@
+         if (hostNetwork) return hostState.value || "正在检查…"
+         if (!wifiService || !wifiService.available) return "Wi‑Fi 不可用"
+         if (!wifiService.wifiEnabled) return "已关闭"
+-        if (wifiService.state === "connecting") return "正在连接…"
++        if (wifiService.state === "connecting") return "正在连接 " + wifiService.connectingSsid + "…"
+         if (wifiService.state === "scanning") return "正在搜索网络…"
+         return wifiService.connectedSsid ? "已连接到 " + wifiService.connectedSsid : "未连接"
+     }
+@@ -70,7 +70,7 @@
+             Column {
+                 anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; spacing: 1
+                 Text { text: popup.hostNetwork ? "WSL 网络" : "Wi‑Fi"; color: ThemeTokens.textStrong; font.pixelSize: 14; font.weight: Font.DemiBold }
+-                Text { text: popup.statusText(); color: ThemeTokens.mutedText; font.pixelSize: 11; elide: Text.ElideRight; width: 215 }
++                Text { text: popup.statusText(); textFormat: Text.PlainText; color: ThemeTokens.mutedText; font.pixelSize: 11; elide: Text.ElideRight; width: 215 }
+             }
+             Item {
+                 id: radioSwitch
+@@ -136,6 +136,8 @@
+                     delegate: Item {
+                         id: networkRow
+                         required property var modelData
++                        readonly property bool joining: !!wifiService && wifiService.state === "connecting"
++                            && wifiService.connectingSsid === modelData.ssid
+                         width: networkColumn.width; height: 42
+                         activeFocusOnTab: true
+                         Accessible.role: Accessible.Button
+@@ -145,7 +147,7 @@
+                         Column {
+                             x: 34; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 100; spacing: 1
+                             Text { width: parent.width; text: modelData.ssid || "隐藏网络"; color: ThemeTokens.textStrong; font.pixelSize: 13; elide: Text.ElideRight }
+-                            Text { width: parent.width; visible: modelData.connected === true; text: "已连接"; color: ThemeTokens.accent; font.pixelSize: 10 }
++                            Text { width: parent.width; visible: networkRow.joining || modelData.connected === true; text: networkRow.joining ? "正在连接…" : "已连接"; color: ThemeTokens.accent; font.pixelSize: 10 }
+                         }
+                         Row {
+                             anchors.right: lock.left; anchors.rightMargin: 8; anchors.bottom: parent.bottom; anchors.bottomMargin: 11; spacing: 2
+@@ -168,7 +170,7 @@
+                 Text {
+                     width: parent.width; height: 48; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignHCenter
+                     visible: wifiService && wifiService.networks.length === 0
+-                    text: wifiService && wifiService.busy ? "正在搜索…" : "没有发现附近的网络"
++                    text: wifiService && wifiService.state === "connecting" ? "正在连接…" : wifiService && wifiService.busy ? "正在搜索…" : "没有发现附近的网络"
+                     color: ThemeTokens.mutedText; font.pixelSize: 12
+                 }
+             }
+@@ -229,7 +231,7 @@
+             activeFocusOnTab: true
+             Accessible.role: Accessible.Button
+             Accessible.name: popup.hostNetwork ? "网络设置" : "Wi‑Fi 设置"
+-            Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; visible: !popup.hostNetwork && wifiService && wifiService.busy; text: "正在更新…"; color: ThemeTokens.mutedText; font.pixelSize: 11 }
++            Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; visible: !popup.hostNetwork && wifiService && wifiService.busy && wifiService.state !== "connecting"; text: "正在更新…"; color: ThemeTokens.mutedText; font.pixelSize: 11 }
+             Text { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; text: popup.hostNetwork ? "网络设置…" : "Wi‑Fi 设置…"; color: ThemeTokens.accent; font.pixelSize: 13 }
+             TapHandler {
+                 acceptedButtons: Qt.LeftButton

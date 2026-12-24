@@ -97,9 +97,26 @@ with tempfile.TemporaryDirectory() as tmp:
     commands.clear()
     wifi('auto')
     assert commands.count(b'ENABLE_NETWORK 1') == 1
+    assert b'SET_NETWORK 1 scan_ssid 1' not in commands
+    hidden = ' 隐藏 WiFi '
+    for mode in [('--wpa3',), ()]:
+        commands.clear()
+        wifi('connect', hidden, '--hidden', *mode, '--password-stdin', password=b'sample-123\n')
+        probe = b'SET_NETWORK 1 scan_ssid 1'
+        assert commands.index(probe) < commands.index(b'SELECT_NETWORK 1')
+        assert b'SET_NETWORK 1 ssid ' + hidden.encode().hex().encode() in commands
+        commands.clear()
+        wifi('connect', hidden, *mode, '--password-stdin', password=b'\n')
+        assert probe in commands
+    commands.clear()
+    wifi('auto')
+    assert commands.count(probe) == 2 and commands.count(b'ENABLE_NETWORK 1') == 3
+    wifi('connect', 'open', '--hidden', '--open')
+    assert commands.count(probe) == 3
+    wifi('connect', 'bad', '--hidden', '--bad', ok=False)
     (root / 'media').touch()
     wifi('connect', 'trial', '--password-stdin', password=b'trial-only\n')
-    assert len(list(profile.iterdir())) == 2
+    assert len(list(profile.iterdir())) == 4
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as end:
         end.sendto(b'quit', str(run / 'lo'))
     thread.join(timeout=1)

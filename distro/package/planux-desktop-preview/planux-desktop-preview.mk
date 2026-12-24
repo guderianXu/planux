@@ -70,7 +70,7 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 		0127-system-action-dialog.patch 0128-monitor-idle.patch 0129-idle-updates.patch \
 		0130-idle-sampling.patch 0131-core-trace.patch 0132-idle-refresh.patch 0133-frame-resize.patch 0134-live-battery.patch \
 		0135-finder-file-transfer.patch 0137-resize-front.patch \
-		0138-audio-mixer.patch 0139-finder-folder-name.patch 0140-xdg-client-geometry.patch
+		0138-audio-mixer.patch 0139-finder-folder-name.patch 0140-xdg-client-geometry.patch 0141-wifi-hidden-details.patch
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/audio/audio_mixer.* $(@D)/linux-desktop/src/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/audio/AudioMixerPane.qml $(@D)/linux-desktop/qml/PlaosDesktop/
 	$(INSTALL) -d $(@D)/linux-desktop/planux-storage

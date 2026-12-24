@@ -337,23 +337,30 @@ static int valid_profile(const char *name)
            hex_field(name + 5, 2, 64);
 }
 
-static int load_profile(int dir, const char *name, char key[129])
+static int load_profile(int dir, const char *name, char key[129], int *hidden)
 {
     if (dir < 0 || !valid_profile(name)) return -1;
     int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return -1;
     struct stat st;
     int ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
-             !(st.st_mode & 077) && st.st_size > 0 && st.st_size <= 126;
+             !(st.st_mode & 077) && st.st_size > 0 && st.st_size <= 127;
     ssize_t n = ok ? read(fd, key, 128) : -1;
     close(fd);
     if (n <= 0 || n != st.st_size) return -1;
     key[n] = 0;
+    /* A leading H is outside the legacy hex alphabet. Keep the flag and
+       credential in one atomic profile, without changing its lookup key. */
+    if (key[0] == 'H') {
+        *hidden = 1;
+        memmove(key, key + 1, (size_t)n);
+        --n;
+    }
     return strlen(key) == (size_t)n &&
            (name[3] == '3' ? hex_field(key, 2, 126) : hex_field(key, 64, 64)) ? 0 : -1;
 }
 
-static int store_profile(const char *name, const char *key)
+static int store_profile(const char *name, const char *key, int hidden)
 {
     if (!valid_profile(name)) return -1;
     int dir = profile_dir(1);
@@ -364,7 +371,7 @@ static int store_profile(const char *name, const char *key)
     int ok = 0;
     if (fd >= 0) {
         size_t len = strlen(key);
-        ok = write(fd, key, len) == (ssize_t)len && fsync(fd) == 0;
+        ok = (!hidden || write(fd, "H", 1) == 1) && write(fd, key, len) == (ssize_t)len && fsync(fd) == 0;
         if (close(fd) || !ok || renameat(dir, tmp, dir, name)) {
             unlinkat(dir, tmp, 0);
             ok = 0;
@@ -375,7 +382,7 @@ static int store_profile(const char *name, const char *key)
 }
 
 static int add_network(struct control *control, const char *ssid_hex,
-                       int open_network, int sae, const char *credential)
+                       int open_network, int sae, const char *credential, int hidden)
 {
     char reply[128], *end;
     if (request(control, "ADD_NETWORK", reply, sizeof(reply)) < 0) return -1;
@@ -383,6 +390,7 @@ static int add_network(struct control *control, const char *ssid_hex,
     if (end == reply || strcmp(end, "\n") || id < 0 || id > 1000000) return -1;
     int network = (int)id;
     if (send_command(control, "SET_NETWORK %d ssid %s", network, ssid_hex) < 0 ||
+        (hidden && send_command(control, "SET_NETWORK %d scan_ssid 1", network) < 0) ||
         send_command(control, "SET_NETWORK %d key_mgmt %s", network,
                      open_network ? "NONE" : sae ? "SAE" : "WPA-PSK") < 0 ||
         (!open_network && (send_command(control, "SET_NETWORK %d proto RSN", network) < 0 ||
@@ -411,9 +419,9 @@ static int saved_networks(struct control *control, char *device)
             continue;
         }
         char key[129] = {0};
-        int id = -1;
-        if (!load_profile(dir, name, key))
-            id = add_network(control, name + 5, 0, name[3] == '3', key);
+        int id = -1, hidden = 0;
+        if (!load_profile(dir, name, key, &hidden))
+            id = add_network(control, name + 5, 0, name[3] == '3', key, hidden);
         OPENSSL_cleanse(key, sizeof(key));
         if (id < 0) continue;
         if (!send_command(control, "ENABLE_NETWORK %d", id)) enabled++;
@@ -427,7 +435,7 @@ static int saved_networks(struct control *control, char *device)
 }
 
 static int connect_wifi(struct control *control, char *device,
-                        const char *ssid, const char *security, int password_stdin)
+                        const char *ssid, const char *security, int password_stdin, int hidden)
 {
     size_t ssid_size = strlen(ssid);
     if (!ssid_size || ssid_size > 32) return command_failed("SSID must be 1 to 32 bytes");
@@ -444,7 +452,7 @@ static int connect_wifi(struct control *control, char *device,
         int ok = count >= (sae ? 1 : 8) && count <= 63;
         if (count == 0 && password_stdin) {
             int dir = profile_dir(0);
-            ok = load_profile(dir, profile, credential) == 0;
+            ok = load_profile(dir, profile, credential, &hidden) == 0;
             if (dir >= 0) close(dir);
         } else if (ok && sae) hex(credential, password, (size_t)count);
         else if (ok) {
@@ -461,15 +469,15 @@ static int connect_wifi(struct control *control, char *device,
         }
     }
     int result = 1;
-    int network = add_network(control, ssid_hex, open_network, sae, credential);
+    int network = add_network(control, ssid_hex, open_network, sae, credential, hidden);
     if (network < 0) goto done;
     char *stop_dhcp[] = {"dhcpcd", "-4", "-k", device, NULL};
     run(stop_dhcp, 1);
     if (send_command(control, "SELECT_NETWORK %d", network) < 0) goto done;
-    for (int i = 0; i < 25; i++) {
+    for (int i = 0; i < 45; i++) {
         if (connected(control, network)) {
             if (!open_network && access("/usr/share/planux/install-kernel.efi", F_OK) != 0 &&
-                store_profile(profile, credential) < 0)
+                store_profile(profile, credential, hidden) < 0)
                 fprintf(stderr, "wifi: could not remember this network\n");
             OPENSSL_cleanse(credential, sizeof(credential));
             puts("Wi-Fi associated. Requesting IPv4 address...");
@@ -485,7 +493,9 @@ static int connect_wifi(struct control *control, char *device,
             }
             break;
         }
-        sleep(1);
+        /* Check quickly for the first five seconds, then back off. */
+        if (i < 25) usleep(200000);
+        else sleep(1);
     }
 done:
     OPENSSL_cleanse(credential, sizeof(credential));
@@ -498,7 +508,7 @@ done:
 
 static int usage(void)
 {
-    return command_failed("usage: wifi [-i interface] devices|scan|status|disconnect|connect SSID [--wpa3|--open] [--password-stdin]");
+    return command_failed("usage: wifi [-i interface] devices|scan|status|disconnect|connect SSID [--hidden] [--wpa3|--open] [--password-stdin]");
 }
 
 int main(int argc, char **argv)
@@ -521,7 +531,9 @@ int main(int argc, char **argv)
     int connecting = strcmp(cmd, "connect") == 0;
     int password_stdin = connecting && argc >= first + 3 &&
                          strcmp(argv[argc - 1], "--password-stdin") == 0;
-    const int argument_end = argc - password_stdin;
+    int hidden = connecting && argc - password_stdin > first + 2 &&
+                 !strcmp(argv[first + 2], "--hidden");
+    const int argument_end = argc - password_stdin - hidden;
     if (connecting ? (argument_end < first + 2 || argument_end > first + 3) : argc != first + 1)
         return usage();
     if (strcmp(cmd, "devices") == 0) {
@@ -531,7 +543,7 @@ int main(int argc, char **argv)
     if (!connecting && !automatic && strcmp(cmd, "scan-saved") && strcmp(cmd, "scan") && strcmp(cmd, "status") &&
         strcmp(cmd, "disconnect"))
         return usage();
-    const char *security = connecting && argument_end == first + 3 ? argv[first + 2] : "";
+    const char *security = connecting && argument_end == first + 3 ? argv[first + 2 + hidden] : "";
     if ((*security && strcmp(security, "--wpa3") && strcmp(security, "--open")) ||
         (password_stdin && strcmp(security, "--open") == 0))
         return usage();
@@ -573,7 +585,7 @@ int main(int argc, char **argv)
             !strstr(status, "wpa_state=COMPLETED") && !strstr(status, "wpa_state=ASSOCIATING"))
             result = saved_networks(&control, device);
     } else if (connecting) {
-        result = connect_wifi(&control, device, argv[first + 1], security, password_stdin);
+        result = connect_wifi(&control, device, argv[first + 1], security, password_stdin, hidden);
     } else if (!strcmp(cmd, "scan") || !strcmp(cmd, "scan-saved")) {
         if (scan(&control, device) < 0) result = command_failed("scan failed or timed out");
         else if (!strcmp(cmd, "scan-saved")) result = saved_networks(NULL, NULL);

@@ -174,12 +174,14 @@ static int valid_request(const struct request *request)
     if (request->operation != OP_WIFI_CONNECT)
         return 1;
     if (!*request->ssid) return 0;
+    const char *mode = request->mode;
+    if (!strncmp(mode, "hidden-", 7)) mode += 7;
     const size_t secret_length = strlen(request->secret);
-    if (strcmp(request->mode, "open") == 0) return secret_length == 0;
+    if (strcmp(mode, "open") == 0) return secret_length == 0;
     if (strchr(request->secret, '\n') || strchr(request->secret, '\r')) return 0;
     /* An empty secret requests an existing profile of the same security type. */
-    if (strcmp(request->mode, "wpa2") == 0) return !secret_length || secret_length >= 8;
-    if (strcmp(request->mode, "wpa3") == 0) return 1;
+    if (strcmp(mode, "wpa2") == 0) return !secret_length || secret_length >= 8;
+    if (strcmp(mode, "wpa3") == 0) return 1;
     return 0;
 }
 
@@ -249,12 +251,18 @@ static int dispatch(const struct request *request, char *output)
                         NULL, output);
     }
     case OP_WIFI_CONNECT: {
-        const int open = strcmp(request->mode, "open") == 0;
-        char *security = open ? "--open" :
-                         strcmp(request->mode, "wpa3") == 0 ? "--wpa3" : "--password-stdin";
-        char *password = !open && strcmp(security, "--password-stdin") != 0 ? "--password-stdin" : NULL;
-        return run_tool((char *const[]){WIFI_COMMAND, "-i", (char *)request->device, "connect",
-                            (char *)request->ssid, security, password, NULL},
+        const int hidden = !strncmp(request->mode, "hidden-", 7);
+        const char *mode = request->mode + (hidden ? 7 : 0);
+        const int open = !strcmp(mode, "open");
+        char *args[9] = {WIFI_COMMAND, "-i", (char *)request->device, "connect", (char *)request->ssid};
+        int n = 5;
+        if (hidden) args[n++] = "--hidden";
+        if (open) args[n++] = "--open";
+        else {
+            if (!strcmp(mode, "wpa3")) args[n++] = "--wpa3";
+            args[n++] = "--password-stdin";
+        }
+        return run_tool(args,
                         open ? NULL : request->secret, output);
     }
     case OP_PROFILE_LIST:
@@ -390,7 +398,7 @@ static int parse_command(int argc, char **argv, struct request *request)
                 return 0;
             strcpy(request->ssid, argv[3]);
             strcpy(request->mode, argv[4]);
-            if (strcmp(request->mode, "open") != 0) {
+            if (strcmp(request->mode, "open") && strcmp(request->mode, "hidden-open")) {
                 size_t count = fread(request->secret, 1, sizeof(request->secret), stdin);
                 if (ferror(stdin) || count >= sizeof(request->secret) ||
                     memchr(request->secret, '\0', count))
