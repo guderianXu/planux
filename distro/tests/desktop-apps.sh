@@ -23,6 +23,11 @@ INPUTRC=/dev/null /bin/bash --norc --noprofile -ic 'bind -q complete' 2>/dev/nul
 test -x /usr/libexec/plaagent-core
 test -x /usr/bin/plaagent
 test -x /usr/libexec/plaagent
+test -x /usr/bin/pladesk
+test -x /usr/libexec/pladesk
+test -r /usr/share/applications/io.remote.rdp.desktop
+test -r /usr/share/icons/hicolor/scalable/apps/io.remote.rdp.svg
+QT_QPA_PLATFORM=offscreen expect_output 'PlaDesk RDP client' pladesk --help
 test -x /usr/libexec/planux-qt-run
 test -x /usr/libexec/planux-app-run
 test -x /usr/libexec/planux-app-watch

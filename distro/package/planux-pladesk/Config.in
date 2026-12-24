@@ -1,0 +1,20 @@
+config BR2_PACKAGE_PLANUX_FREERDP3
+	bool
+	select BR2_PACKAGE_OPENSSL
+	select BR2_PACKAGE_ZLIB
+
+config BR2_PACKAGE_PLANUX_QTKEYCHAIN
+	bool
+	select BR2_PACKAGE_LIBSECRET
+
+config BR2_PACKAGE_PLANUX_PLADESK
+	bool "PlaDesk remote desktop client"
+	depends on BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW
+	depends on BR2_PACKAGE_QT6BASE_DBUS && BR2_PACKAGE_QT6BASE_NETWORK
+	depends on BR2_PACKAGE_FFMPEG_SWSCALE
+	select BR2_PACKAGE_PLANUX_FREERDP3
+	select BR2_PACKAGE_PLANUX_QTKEYCHAIN
+	select BR2_PACKAGE_QT6SVG
+	help
+	  Connect to a remote RDP host by name or IP address and port.
+	  Does not install a remote desktop server.

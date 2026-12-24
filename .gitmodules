@@ -26,3 +26,7 @@
 	path = 3rdparty/plafox
 	url = https://github.com/guderianXu/plafox.git
 	shallow = true
+[submodule "3rdparty/pladesk"]
+	path = 3rdparty/pladesk
+	url = https://github.com/guderianXu/pladesk.git
+	shallow = true

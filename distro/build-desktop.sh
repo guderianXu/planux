@@ -50,6 +50,14 @@ if ! placv_ref=$(git -C "${repo_dir}" rev-parse --verify ":${placv_submodule}" 2
   printf 'Initialize the pinned PlaCV source: git submodule update --init -- %s\n' "${placv_submodule}" >&2
   exit 1
 fi
+pladesk_submodule=3rdparty/pladesk
+pladesk_checkout="${repo_dir}/${pladesk_submodule}"
+if ! pladesk_ref=$(git -C "${repo_dir}" rev-parse --verify ":${pladesk_submodule}" 2>/dev/null) ||
+    [[ ! -e ${pladesk_checkout}/.git ]] ||
+    ! git -C "${pladesk_checkout}" cat-file -e "${pladesk_ref}:src/rdp/FreeRdpBackend.cpp" 2>/dev/null; then
+  printf 'Initialize PlaDesk: git submodule update --init -- %s\n' "${pladesk_submodule}" >&2
+  exit 1
+fi
 placode_submodule=3rdparty/placode
 placode_checkout="${repo_dir}/${placode_submodule}"
 if ! placode_ref=$(git -C "${repo_dir}" rev-parse --verify ":${placode_submodule}" 2>/dev/null) ||
@@ -93,6 +101,14 @@ if [[ ! -f ${PLANUX_PLAAGENT_SOURCE_DIR}/CMakeLists.txt ]]; then
   trap 'rm -rf -- "${snapshot}"' EXIT
   git -C "${plaagent_checkout}" archive "${plaagent_ref}" | tar -xf - -C "${snapshot}"
   mv -T -- "${snapshot}" "${PLANUX_PLAAGENT_SOURCE_DIR}"
+fi
+export PLANUX_PLADESK_SOURCE_REF="${pladesk_ref}"
+export PLANUX_PLADESK_SOURCE_DIR="${output_dir}/pladesk-source-${pladesk_ref}"
+if [[ ! -f ${PLANUX_PLADESK_SOURCE_DIR}/CMakeLists.txt ]]; then
+  snapshot=$(mktemp -d "${output_dir}/pladesk-source.XXXXXX")
+  trap 'rm -rf -- "${snapshot}"' EXIT
+  git -C "${pladesk_checkout}" archive "${pladesk_ref}" | tar -xf - -C "${snapshot}"
+  mv -T -- "${snapshot}" "${PLANUX_PLADESK_SOURCE_DIR}"
 fi
 export PLANUX_PLACODE_SOURCE_REF="${placode_ref}"
 export PLANUX_PLACV_SOURCE_REF="${placv_ref}"
@@ -139,6 +155,7 @@ required=(BR2_TOOLCHAIN_USES_GLIBC BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAG
     BR2_PACKAGE_PLANUX_GREETER BR2_PACKAGE_PLANUX_REFIND BR2_PACKAGE_PLANUX_DESKTOP_MENU
     BR2_PACKAGE_DOSFSTOOLS_MKFS_FAT BR2_PACKAGE_E2FSPROGS BR2_PACKAGE_EFIBOOTMGR
     BR2_PACKAGE_UTIL_LINUX_UNSHARE BR2_PACKAGE_UTIL_LINUX_BINARIES BR2_PACKAGE_TZDATA
+    BR2_PACKAGE_PLANUX_PLADESK BR2_PACKAGE_PLANUX_FREERDP3 BR2_PACKAGE_PLANUX_QTKEYCHAIN
     BR2_PACKAGE_PLANUX_PLACODE BR2_PACKAGE_PLANUX_CODEX BR2_PACKAGE_PLANUX_CODEX_DESKTOP BR2_PACKAGE_PLANUX_WEBENGINE BR2_PACKAGE_PLANUX_BTOP BR2_PACKAGE_PLANUX_CLASH_VERGE BR2_PACKAGE_PLANUX_PLAFOX
     BR2_PACKAGE_LIBGTK3_X11 BR2_PACKAGE_WEBKITGTK_WAYLAND
     BR2_PACKAGE_WEBKITGTK_HTTPS BR2_PACKAGE_WEBKITGTK_SANDBOX

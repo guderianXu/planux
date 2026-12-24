@@ -74,7 +74,7 @@ creating a bootable UEFI disk image.
 
 ```powershell
 git submodule update --init --recursive -- 3rdparty/plaagent
-git submodule update --init -- 3rdparty/placode 3rdparty/plafox 3rdparty/plaos 3rdparty/placv 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
+git submodule update --init -- 3rdparty/placode 3rdparty/pladesk 3rdparty/plafox 3rdparty/plaos 3rdparty/placv 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
 wsl.exe --exec bash /mnt/e/code/planux/distro/build-desktop.sh
 ```
 
@@ -446,6 +446,16 @@ current directory. The desktop build uses the [Placode source](https://github.co
 pinned at `3rdparty/placode`, including Simplified Chinese and file icons.
 The Linux x86-64 build host needs Python 3, a C++ compiler, pkg-config and
 development headers for X11, libxkbfile, libsecret and Kerberos.
+
+Open **PlaDesk** from the application launcher or run `pladesk`. The
+[pinned client](../3rdparty/pladesk/) connects to an authorized Windows
+or Linux desktop with RDP enabled. Enter the host and port separately
+(default 3389), or use `192.168.1.10:3390` or `[2001:db8::10]:3390`.
+Use the remote account and verify the certificate fingerprint with the
+host owner before accepting it. Press Ctrl+Alt+Shift to release keyboard
+capture. Saving passwords requires an unlocked Secret Service or KWallet.
+The Planux launcher starts only the RDP client. It does not start an Agent
+or open a listening port.
 
 Open **Plafox** from the application launcher or run `plafox`. Plafox
 is the desktop default for web links and HTML files. The private [Plafox repository](https://github.com/guderianXu/plafox)

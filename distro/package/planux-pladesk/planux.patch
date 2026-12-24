@@ -1,0 +1,112 @@
+Subject: [PATCH] Start the Planux RDP client with native window decorations
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -177,6 +177,7 @@
+
+ if(UNIX AND NOT APPLE AND NOT ANDROID)
+     find_package(Qt6 6.4 REQUIRED COMPONENTS DBus)
++    find_package(Qt6GuiPrivate REQUIRED)
+     find_package(X11 QUIET)
+     find_path(REMOTE_XTEST_INCLUDE_DIR NAMES X11/extensions/XTest.h)
+     find_library(REMOTE_XTEST_LIBRARY NAMES Xtst)
+@@ -348,7 +349,7 @@
+ )
+
+ set(REMOTE_APP_SOURCES
+-    src/main.cpp
++    src/planux-main.cpp
+     src/config/ServerConfiguration.cpp
+     src/config/ServerConfiguration.h
+     src/update/UpdateController.cpp
+@@ -439,6 +440,8 @@
+     # a source directory that cannot contain build trees or old release files.
+     add_subdirectory(cmake/pladesk-app)
+     target_sources(pladesk PRIVATE ${REMOTE_APP_SOURCES})
++    add_subdirectory("${PLANUX_QT_COMMON_DIR}" planux-qt-common EXCLUDE_FROM_ALL)
++    target_link_libraries(pladesk PRIVATE Planux::FileDialogs)
+     # The PlaDesk module itself is still generated at the top-level build
+     # directory, so qmllint needs that explicit import root after isolation.
+     set(REMOTE_QML_IMPORT_PATH_OPTION IMPORT_PATH "${CMAKE_BINARY_DIR}")
+--- a/qml/Main.qml
++++ b/qml/Main.qml
+@@ -61,9 +61,6 @@
+     property var updater: typeof updateController === "undefined" ? null : updateController
+     readonly property string appVersion: typeof remoteAppVersion === "undefined"
+                                          ? "" : String(remoteAppVersion)
+-    // The account device center is the primary product experience. Keep RDP
+-    // available as an explicit compatibility mode instead of opening on it.
+-    property int connectionMode: 1
+     readonly property bool agentSessionVisible: !!deviceSessionController
+                                               && !!agentRuntime
+                                               && !!deviceSessionController.active
+@@ -765,8 +762,7 @@
+
+     StackLayout {
+         anchors.fill: parent
+-        currentIndex: sessionController.sessionVisible ? 2
+-                      : window.agentSessionVisible ? 3 : window.connectionMode
++        currentIndex: sessionController.sessionVisible ? 1 : 0
+
+         Item {
+             Flickable {
+@@ -816,13 +812,6 @@
+                         }
+                     }
+
+-                    ConnectionModeSwitch {
+-                        Layout.alignment: Qt.AlignHCenter
+-                        currentMode: window.connectionMode
+-                        compact: window.compactConnectionLayout
+-                        onModeRequested: function(mode) { window.connectionMode = mode }
+-                    }
+-
+                     Rectangle {
+                         Layout.fillWidth: true
+                         implicitHeight: form.implicitHeight
+@@ -847,7 +836,7 @@
+                                     anchors.fill: parent
+                                     dense: window.compactConnectionLayout
+                                     label: "主机"
+-                                    placeholderText: qsTr("192.168.1.10 或 desktop.example.com")
++                                    placeholderText: qsTr("192.168.1.10 或 desktop.example.com:3390")
+                                     field.onAccepted: usernameField.field.forceActiveFocus()
+                                     field.onTextEdited: window.clearSelectedProfile()
+                                 }
+@@ -1248,16 +1237,6 @@
+             }
+         }
+
+-        AgentDashboard {
+-            account: window.accountController
+-            agentSession: window.deviceSessionController
+-            updater: window.updater
+-            appVersion: window.appVersion
+-            compact: window.compactConnectionLayout
+-            mobile: false
+-            onRdpRequested: window.connectionMode = 0
+-        }
+-
+         Item {
+             id: sessionPage
+
+@@ -1527,7 +1506,9 @@
+             }
+         }
+
+-        Item {
++        Loader {
++            active: window.agentSessionVisible
++            sourceComponent: Item {
+             id: agentSessionPage
+             visible: window.agentSessionVisible
+
+@@ -1812,7 +1793,8 @@
+                     }
+                 }
+             }
++        }
+         }
+     }
+
+     Loader {

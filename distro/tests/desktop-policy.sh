@@ -112,6 +112,7 @@ printf '%s\n' BR2_PACKAGE_VULKAN_LOADER=y BR2_PACKAGE_LIBOPENSSL=y \
     BR2_PACKAGE_PYTHON3_CURSES=y BR2_PACKAGE_PYTHON3_ZLIB=y >> "$output_dir/.config"
 placv_ref=placv
 placode_ref=placode
+pladesk_ref=pladesk
 clash_ref=clash
 desktop_ref=plaos
 plaagent_ref=plaagent
@@ -212,6 +213,13 @@ echo changed >> "$source_dir/package/planux-codex-desktop/planux-codex-desktop.m
 check_clean planux-codex-desktop-dirclean
 plaagent_ref=next
 check_clean planux-codex-desktop-dirclean
+pladesk_ref=updated
+check_clean planux-pladesk-dirclean
+echo changed >> "$source_dir/package/planux-freerdp3/planux-freerdp3.mk"
+check_clean planux-freerdp3-dirclean planux-pladesk-dirclean
+echo changed >> "$source_dir/package/planux-qtkeychain/planux-qtkeychain.mk"
+check_clean planux-qtkeychain-dirclean planux-pladesk-dirclean
+check_clean
 placode_ref=updated
 check_clean planux-placode-dirclean
 echo changed >> "$source_dir/package/planux-placode/placode.desktop"

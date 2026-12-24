@@ -117,6 +117,13 @@ refresh_desktop() {
     features=$(grep "^BR2_PACKAGE_${symbol//-/_}" "$output_dir/.config")
     refresh_package "$package" "$features"
   done
+  local freerdp_inputs keychain_inputs
+  freerdp_inputs=$(input_digest "$source_dir/package/planux-freerdp3")
+  keychain_inputs=$(input_digest "$source_dir/package/planux-qtkeychain")
+  refresh_package planux-freerdp3 "$freerdp_inputs"
+  refresh_package planux-qtkeychain "$keychain_inputs" "$qt"
+  refresh_package planux-pladesk "$(input_digest "$source_dir/package/planux-pladesk")" \
+    "$pladesk_ref" "$freerdp_inputs" "$keychain_inputs" "$qt" "$(input_digest "$source_dir/qt-common")"
   local placv_inputs
   placv_inputs=$(input_digest "$source_dir/package/planux-placv")
   refresh_package planux-placv "$placv_inputs" "$placv_ref"

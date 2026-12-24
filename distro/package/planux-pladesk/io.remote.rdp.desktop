@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=PlaDesk
+Name[zh_CN]=PlaDesk 远程桌面
+Comment=Connect to an RDP host by address and port
+Comment[zh_CN]=通过主机地址和端口连接 RDP 远程桌面
+Exec=/usr/bin/pladesk
+TryExec=/usr/bin/pladesk
+Icon=io.remote.rdp
+StartupWMClass=PlaDesk
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=RDP;Remote Desktop;远程桌面;远控;

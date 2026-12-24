@@ -94,6 +94,10 @@ def main():
             "/usr/lib/placode/resources/app/extensions/vscode-language-pack-zh-hans/translations/main.i18n.json": False,
             "/usr/share/applications/placode.desktop": False,
             "/usr/share/pixmaps/placode.png": False,
+            "/usr/bin/pladesk": True,
+            "/usr/libexec/pladesk": True,
+            "/usr/share/applications/io.remote.rdp.desktop": False,
+            "/usr/share/icons/hicolor/scalable/apps/io.remote.rdp.svg": False,
             "/usr/bin/plaagent": True,
             "/usr/libexec/plaagent": True,
             "/usr/libexec/planux-qt-run": True,
@@ -241,10 +245,11 @@ def main():
             return subprocess.run(["debugfs", "-R", f'cat "{path}"', args.image],
                                   capture_output=True, text=True, check=True).stdout
 
-        desktop = read_text("/usr/share/applications/plaagent.desktop").splitlines()
-        for key in ("Exec", "TryExec"):
-            if [line for line in desktop if line.startswith(key + "=")] != [key + "=/usr/bin/plaagent"]:
-                failures.append(f"incorrect PlaAgent desktop {key}")
+        for desktop_id, command in (("plaagent", "plaagent"), ("io.remote.rdp", "pladesk")):
+            desktop = read_text(f"/usr/share/applications/{desktop_id}.desktop").splitlines()
+            for key in ("Exec", "TryExec"):
+                if [line for line in desktop if line.startswith(key + "=")] != [f"{key}=/usr/bin/{command}"]:
+                    failures.append(f"incorrect {command} desktop {key}")
     for path in excluded:
         result = subprocess.run(
             ["debugfs", "-R", f'stat "{path}"', args.image],
@@ -274,7 +279,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="planux-elf-") as directory:
         elf_paths = ["/sbin/init", "/bin/planux-sh", "/bin/dash", "/usr/libexec/plaagent-core", "/usr/bin/bwrap", "/usr/bin/btop"]
         if not args.codex_only:
-            elf_paths.extend(["/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/libexec/plaagent"])
+            elf_paths.extend(["/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/libexec/plaagent",
+                              "/usr/libexec/pladesk"])
             elf_paths.extend(["/opt/planux-gcc/bin/gcc", "/opt/planux-gcc/bin/g++"])
             elf_paths.extend(["/usr/lib/placode/placode", "/usr/lib/plafox/plafox", "/usr/bin/clash-verge", "/usr/bin/jq"])
         for path in elf_paths:
@@ -292,7 +298,7 @@ def main():
         raise SystemExit("Built-in applications check failed:\n" + "\n".join(failures))
     applications = ["PlaAgent C++ CLI", "btop", "GitHub CLI"]
     if not args.codex_only:
-        applications.extend(["Placode", "PlaAgent", "Plafox", "plaverge", "Mihomo", "nvitop"])
+        applications.extend(["Placode", "PlaAgent", "PlaDesk", "Plafox", "plaverge", "Mihomo", "nvitop"])
     print("Built-in applications present: " + ", ".join(applications))
 
 
