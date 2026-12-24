@@ -12,6 +12,21 @@
 namespace {
 constexpr char socketPath[] = "/run/planux-session/sleep-lock.sock";
 constexpr int maxBytes = 511;
+
+// Never block screen protection on a user service. No unlock secret crosses this socket.
+void revokeKeychain()
+{
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    const QByteArray path = qgetenv("XDG_RUNTIME_DIR") + "/planux-keychain.sock";
+    if (!path.startsWith('/') || path.size() >= qsizetype(sizeof(address.sun_path))) return;
+    memcpy(address.sun_path, path.constData(), path.size()+1);
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return;
+    if (!connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)))
+        send(fd, "L", 1, MSG_NOSIGNAL);
+    close(fd);
+}
 }
 
 PlanuxNativeLock::PlanuxNativeLock(Display display) : m_display(std::move(display))
@@ -99,6 +114,7 @@ void PlanuxNativeLock::discardInput()
 bool PlanuxNativeLock::request(int lease)
 {
     if (!m_active || m_lease >= 0) return false;
+    revokeKeychain();
     if (!m_locked) {
         m_locked = true;
         m_access(true);
@@ -127,6 +143,7 @@ bool PlanuxNativeLock::request(int lease)
 
 void PlanuxNativeLock::seatLost()
 {
+    revokeKeychain();
     m_active = m_confirmed = false;
     releaseLease();
     discardInput();

@@ -119,6 +119,7 @@ plaagent_ref=plaagent
 br=(record_clean)
 record_clean() { echo "$1" >> "$tmp/clean"; }
 core="$tmp/3rdparty/plaagent/plaagent-core"
+PLANUX_PLAAGENT_SOURCE_DIR=${core%/*}
 mkdir -p "$core"
 echo 'int main() {}' > "$core/main.cpp"
 touch "$core/CMakeLists.txt"
@@ -205,10 +206,10 @@ echo changed >> "$source_dir/package/planux-codex/planux-codex.mk"
 check_clean planux-codex-dirclean
 echo '// local edit' >> "$core/main.cpp"
 echo '#pragma once' > "$core/new file.h"
-check_clean planux-codex-dirclean
+check_clean planux-codex-dirclean planux-codex-desktop-dirclean
 check_clean
 rm "$core/new file.h"
-check_clean planux-codex-dirclean
+check_clean planux-codex-dirclean planux-codex-desktop-dirclean
 echo changed >> "$source_dir/package/planux-codex-desktop/planux-codex-desktop.mk"
 check_clean planux-codex-desktop-dirclean
 plaagent_ref=next
@@ -218,7 +219,7 @@ check_clean planux-pladesk-dirclean
 echo changed >> "$source_dir/package/planux-freerdp3/planux-freerdp3.mk"
 check_clean planux-freerdp3-dirclean planux-pladesk-dirclean
 echo changed >> "$source_dir/package/planux-qtkeychain/planux-qtkeychain.mk"
-check_clean planux-qtkeychain-dirclean planux-pladesk-dirclean
+check_clean planux-qtkeychain-dirclean
 check_clean
 placode_ref=updated
 check_clean planux-placode-dirclean

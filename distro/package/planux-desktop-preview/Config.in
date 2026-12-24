@@ -47,11 +47,15 @@ config BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW
 	select BR2_PACKAGE_SEATD_DAEMON
 	select BR2_PACKAGE_JQ
 	select BR2_PACKAGE_PLANUX_VTERM
+	select BR2_PACKAGE_PLANUX_OCR if BR2_x86_64 && BR2_TOOLCHAIN_USES_GLIBC
 	select BR2_PACKAGE_PLANUX_CJK_FONT
 	select BR2_PACKAGE_PLANUX_INTER
 	help
 	  Build the pinned Plaos Shell, native Qt Wayland compositor and
 	  DRM platform plugin. Enable the Planux session for graphical login.
+
+config BR2_PACKAGE_PLANUX_OCR
+	bool
 
 config BR2_PACKAGE_PLANUX_VTERM
 	bool

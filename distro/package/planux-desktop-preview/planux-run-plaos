@@ -107,6 +107,18 @@ ready() {
     ' "$@" >/dev/null 2>&1
 }
 
+session_cleanup() {
+    if [ -x /usr/bin/planux-keychain ]; then
+        /usr/bin/planux-keychain lock || echo 'Planux: keychain lock not confirmed' >&2
+    fi
+    if [ -n "$audio_pid" ]; then
+        kill "$audio_pid" 2>/dev/null || :
+        wait "$audio_pid" || :
+    fi
+}
+audio_pid=
+trap session_cleanup EXIT
+
 # One audio session per login, shared across renderer retries. An inherited
 # server (e.g. a nested session) belongs to its host.
 if [ -z "${PULSE_SERVER:-}" ] && [ -x /usr/libexec/planux-audio ]; then
@@ -116,7 +128,6 @@ if [ -z "${PULSE_SERVER:-}" ] && [ -x /usr/libexec/planux-audio ]; then
     fi
     /usr/libexec/planux-audio &
     audio_pid=$!
-    trap 'kill "$audio_pid" 2>/dev/null || :; wait "$audio_pid" || :' EXIT
 fi
 
 for mode in $modes; do

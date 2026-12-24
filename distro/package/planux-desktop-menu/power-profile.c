@@ -34,7 +34,7 @@ static int read_value(const char *path, char *buffer, size_t size)
 
 static int set_value(const char *path, const char *value)
 {
-    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    int fd = open(path, O_WRONLY | O_CLOEXEC | O_TRUNC);
     if (fd < 0) return -1;
     char line[POLICY_VALUE + 1];
     int count = snprintf(line, sizeof(line), "%s\n", value);
@@ -56,7 +56,7 @@ static int contains_word(const char *text, const char *value)
 }
 
 static int load_knob(struct knob *knob, const char *path, const char *choices_path,
-                     const char *const targets[3])
+                     const char *const targets[3], const char *saver_alias)
 {
     char choices[256];
     if (read_value(path, knob->before, sizeof(knob->before)) < 0 ||
@@ -66,6 +66,9 @@ static int load_knob(struct knob *knob, const char *path, const char *choices_pa
     knob->path = path;
     for (size_t i = 0; i < 3; ++i)
         knob->target[i] = contains_word(choices, targets[i]) ? targets[i] : NULL;
+    // Some firmware (including ASUS WMI) offers quiet instead of low-power.
+    if (saver_alias && !knob->target[0] && contains_word(choices, saver_alias))
+        knob->target[0] = saver_alias;
     return 0;
 }
 
@@ -98,22 +101,47 @@ int desktop_power_profile(const char *operation, const char *profile, char *outp
     glob_t policies = {0};
     size_t count = 1;
     int result = -1;
-    if (load_knob(&platform, "/sys/firmware/acpi/platform_profile",
-                  "/sys/firmware/acpi/platform_profile_choices", platform_targets) < 0 ||
-        !platform.target[0] || !platform.target[2]) {
-        if (glob("/sys/devices/system/cpu/cpufreq/policy*/scaling_governor", 0, NULL, &policies) != 0)
-            goto out;
-        count = policies.gl_pathc;
-        knobs = calloc(count, sizeof(*knobs));
+    int mode = -1;
+    if (!strcmp(operation, "set")) {
+        for (int i = 0; i < 3; ++i)
+            if (!strcmp(profile, names[i])) mode = i;
+        if (mode < 0) return -1;
+    }
+    int have_platform = load_knob(&platform, "/sys/firmware/acpi/platform_profile",
+        "/sys/firmware/acpi/platform_profile_choices", platform_targets, "quiet") == 0 &&
+        platform.target[0] && platform.target[2];
+    // Keep the CPU changes previously made on quiet-only laptops. Firmware
+    // is authoritative for readback (the initial governor can differ).
+    int combine = have_platform && !strcmp(platform.target[0], "quiet") && mode >= 0;
+    if (!have_platform || combine) {
+        int status = glob("/sys/devices/system/cpu/cpufreq/policy*/scaling_governor", 0, NULL, &policies);
+        if (status && !(combine && status == GLOB_NOMATCH)) goto out;
+        knobs = calloc(policies.gl_pathc + combine, sizeof(*knobs));
         if (!knobs) goto out;
-        for (size_t n = 0; n < count; ++n) {
+        count = combine;
+        if (combine) knobs[0] = platform;
+        for (size_t n = 0; n < policies.gl_pathc; ++n) {
+            struct knob *cpu = &knobs[count];
             const char *path = policies.gl_pathv[n];
             const char *leaf = strrchr(path, '/');
             char choices[256];
             if (!leaf || snprintf(choices, sizeof(choices), "%.*s/scaling_available_governors",
                                   (int)(leaf - path), path) >= (int)sizeof(choices) ||
-                load_knob(&knobs[n], path, choices, governor_targets) < 0)
+                load_knob(cpu, path, choices, governor_targets, NULL) < 0)
                 goto out;
+            if (combine) {
+                // Active pstate drivers use powersave for dynamic scaling.
+                if (!cpu->target[1] && cpu->target[0] && cpu->target[2]) {
+                    char driver[POLICY_VALUE];
+                    snprintf(choices, sizeof(choices), "%.*s/scaling_driver", (int)(leaf - path), path);
+                    if (!read_value(choices, driver, sizeof(driver)) &&
+                        (!strcmp(driver, "intel_pstate") || !strcmp(driver, "amd-pstate-epp")))
+                        cpu->target[1] = cpu->target[0];
+                }
+                // Don't block firmware modes on unsupported governors.
+                if (!cpu->target[mode]) continue;
+            }
+            count++;
         }
     }
 
@@ -128,7 +156,7 @@ int desktop_power_profile(const char *operation, const char *profile, char *outp
         if (!supported) continue;
         available++;
         if (selected) current = i;
-        if (strcmp(names[i], profile) == 0) requested = i;
+        if (mode == i) requested = i;
         if (strcmp(operation, "list") == 0) {
             int written = snprintf(output + used, size - used, "%s:\n", names[i]);
             if (written < 0 || (size_t)written >= size - used) goto out;
@@ -140,7 +168,7 @@ int desktop_power_profile(const char *operation, const char *profile, char *outp
         snprintf(output, size, "%s\n", names[current]);
         result = 0;
     }
-    if (strcmp(operation, "set") == 0 && requested >= 0)
+    if (requested >= 0)
         result = apply_profile(knobs, count, requested);
 out:
     if (knobs != &platform) free(knobs);

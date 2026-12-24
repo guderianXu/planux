@@ -6,20 +6,26 @@ Use the shared Plaos controls and menu model when the application can use them.
 For other toolkits, prefer the session theme or a supported window and menu
 protocol. Adapt self-drawn controls at the integration boundary when necessary.
 
+## Pla 系列软件：直接修改源码再编译
+
+- 适用于所有 Pla 系列项目（包括 PlaAgent、PlaCode、PlaDesk、PlaFox、PlaOS 等），也适用于 `3rdparty/` 下的独立仓库和子模块。先确认实际源码目录、版本和已有改动，直接在对应项目的正式源码中修改。
+- 禁止通过新增、修改或套用 `.patch`、补丁链、构建时文本替换或修改编译缓存、二进制来实现功能。遇到旧补丁依赖，先将需要保留的行为整合进源码，移除对应构建注入，避免重复应用或丢失现有功能。构建脚本只负责配置、生成资源、编译和安装。
+- 从修改后的源码重新编译并验证，核对构建输入和安装产物。发布时先提交子项目源码，再同步父仓库的子模块引用；不得只提交打包脚本。分别说明编译、测试、安装和实机验收情况。
+
 ## Planux 测试环境
 
-使用 `ssh planux@192.168.31.172` 登录指定的 Planux 实机，在该机上编译测试目标、运行测试并验收桌面功能。不要用 WSL 或 WSLg 代替实机测试。需要连接当前用户的桌面服务时，先核对登录会话和 `XDG_RUNTIME_DIR`。测试优先使用独立临时目录，保留实机上的已有改动和运行中的会话。实机不可达或设备权限不足时，说明受阻项目，区分自动化测试、部署和实际硬件验收。
+当前运行 Planux 的华硕笔记本（FX507VV）就是默认测试机。直接在本机编译测试目标、运行测试并验收桌面功能。不要用 WSL 或 WSLg 代替实机测试。需要连接当前用户的桌面服务时，先核对登录会话和 `XDG_RUNTIME_DIR`。测试优先使用独立临时目录，保留实机上的已有改动和运行中的会话。实机不可达或设备权限不足时，说明受阻项目，区分自动化测试、部署和实际硬件验收。
 
 ## Plaos 统一窗口管理
 
 新建、移植或修改应用窗口时，先确定由合成器、工具包还是应用绘制外框。每个窗口只保留一套装饰。具体尺寸、交互和接入示例见[桌面规范](docs/desktop-conventions.md)。
 
-- **实现入口**　系统级窗口行为在 Plaos 合成器统一实现。Planux 的适配沿用 [桌面包补丁链](distro/package/planux-desktop-preview/planux-desktop-preview.mk)，参考 [0107-unified-windows.patch](distro/package/planux-desktop-preview/0107-unified-windows.patch)。不要只改构建缓存，也不要为单个应用复制吸附、缩放或全屏逻辑。
+- **实现入口**　系统级窗口行为在 Plaos 合成器统一实现。Planux 的适配直接修改 `3rdparty/plaos/linux-desktop/` 源码。不要只改构建缓存，也不要为单个应用复制吸附、缩放或全屏逻辑。
 - **外框与焦点**　共用 [metrics.json](distro/window-style/metrics.json) 生成的样式参数。浮窗使用统一圆角、边框和焦点阴影，失焦不改变几何。最大化和全屏时去掉外部留白、阴影及圆角。只裁剪主窗口内容，不截断菜单和弹出层。仅自绘标题栏、没有外框和阴影留白的 Wayland 主窗口可通过 `PLANUX_CLIENT_TITLE_APPS` 接入；不要对完整自绘外框重复装饰。
 - **窗口控件**　优先复用 `SystemTitleBar` 和 `WindowControls`，其他工具包通过主题或适配层对齐尺寸、位置及命中区。普通应用左上角红、黄、绿依次关闭、最小化、切换全屏，Alt 点击绿键或双击标题栏切换最大化。保留键盘操作、无障碍名称和可拖动空白区。
 - **拖动与缩放**　应用发起系统移动或缩放请求，由合成器处理四边、四角和拖动阈值。仅在有效窗口移动中预览吸附，左右半屏、四角四分屏、顶部中段最大化。预览与松开落点按指针所在显示器的工作区计算，避开菜单栏和 Dock，遵守窗口尺寸限制。点击、内容拖拽、边缘缩放和取消操作不得触发吸附。
 - **全屏与还原**　区分最大化和独立全屏桌面。顶部最大化应可还原到拖动前的几何；退出全屏应恢复原桌面和窗口状态。过渡遵循减少动态效果设置，不由应用模拟桌面切换。
-- **验收**　修改公共窗口行为后运行 `bash distro/tests/window-style.sh` 和 `bash distro/tests/plaos-minimize.sh`。涉及合成器补丁时核对补丁顺序并编译合成器。实机检查系统标题栏和自绘标题栏、焦点切换、八向缩放、跨屏吸附与取消、最大化还原、全屏返回和弹出菜单。明确区分编译通过、自动化测试、已部署和实机验收。
+- **验收**　修改公共窗口行为后运行 `bash distro/tests/window-style.sh` 和 `bash distro/tests/plaos-minimize.sh`。涉及合成器时从修改后的源码重新编译合成器。实机检查系统标题栏和自绘标题栏、焦点切换、八向缩放、跨屏吸附与取消、最大化还原、全屏返回和弹出菜单。明确区分编译通过、自动化测试、已部署和实机验收。
 
 ## Plaos 统一动效
 
@@ -29,7 +35,7 @@ protocol. Adapt self-drawn controls at the integration boundary when necessary.
 
 ## Plaos 应用生命周期
 
-- **统一入口**　桌面应用的启动、窗口映射、响应、退出与恢复统一接入 [ApplicationModel](distro/package/planux-desktop-preview/0109-application-lifecycle.patch)。Dock 和启动器使用同一份状态，不按标题、计时器或单一 PID 自行判断。详见[生命周期约定](docs/application-lifecycle.md)。
+- **统一入口**　桌面应用的启动、窗口映射、响应、退出与恢复统一接入 Plaos 源码中的 `ApplicationModel`。Dock 和启动器使用同一份状态，不按标题、计时器或单一 PID 自行判断。详见[生命周期约定](docs/application-lifecycle.md)。
 - **身份与证据**　主进程、渲染器、图形进程与后台服务分开跟踪，复核 PID、启动时刻及父子关系。未显示窗口、窗口隐藏、未响应和崩溃是不同事件。无退出证据不得报崩溃，未知身份不得用于结束进程或自动重启。
 - **恢复与验收**　恢复操作绑定应用和启动请求，等待旧实例正常退出；兼容模式只改变本次启动的子进程环境。不记录完整命令行。修改后运行 `bash distro/tests/plaos-lifecycle.sh --with-model`，说明哪些行为仍需桌面实测。
 

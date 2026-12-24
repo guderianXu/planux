@@ -9,6 +9,7 @@
 #include <cstring>
 #include <security/pam_appl.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 static pam_conv conversation;
@@ -86,7 +87,19 @@ public:
         assert(status.open(QIODevice::WriteOnly));
         status.write("desktop=plaos\nreason=native-ready\n");
         status.close();
+        int vault = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        strcpy(addr.sun_path, "run/planux-keychain.sock");
+        assert(vault >= 0 && bind(vault, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0);
+        assert(listen(vault, 1) == 0);
         assert(shortcut() && lock.locked() && blocked && protectedOutput);
+        int peer = accept(vault, nullptr, nullptr);
+        char message[2];
+        assert(peer >= 0 && recv(peer, message, sizeof(message), MSG_DONTWAIT) == 1 && message[0] == 'L');
+        close(peer);
+        close(vault);
+        unlink(addr.sun_path);
         key(Qt::Key_Return);
         assert(!lock.m_worker && !attempts);
         enter("incorrect");

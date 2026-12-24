@@ -14,7 +14,12 @@ python3 "$root/distro/window-style/generate.py" cpp > linux-desktop/planuxwindow
 cd linux-desktop/compositor
 cp "$root/distro/tests/plaos-screenshot.cpp" .
 "$(qmake6 -query QT_INSTALL_LIBEXECS)/moc" plaos-screenshot.cpp -o plaos-screenshot.moc
-g++ -std=c++20 -fPIC plaos-screenshot.cpp screenshot_{file_writer,selection_geometry,selection_overlay,ui}.cpp \
+flags=()
+if [[ -n ${PLANUX_TEST_OCR_WORKER:-} ]]; then
+    [[ -x $PLANUX_TEST_OCR_WORKER && $PLANUX_TEST_OCR_WORKER == /* ]]
+    flags+=("-DPLANUX_OCR_WORKER=\"$PLANUX_TEST_OCR_WORKER\"")
+fi
+g++ -std=c++20 -fPIC "${flags[@]}" plaos-screenshot.cpp screenshot_{file_writer,selection_geometry,selection_overlay,ui}.cpp \
     $(pkg-config --cflags --libs Qt6Test Qt6Quick Qt6Concurrent) -o test
 mkdir -p "$work/home"
 export HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_RUNTIME_DIR="$work"

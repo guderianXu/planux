@@ -1,7 +1,10 @@
 --- /dev/null
 +++ b/linux-desktop/compositor/screenshot_processing.h
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,160 @@
 +#pragma once
++#include <QBuffer>
++#include <QFileInfo>
++#include <QRegularExpression>
 +#include <QImage>
 +#include <QColorSpace>
 +#include <cstring>
@@ -68,16 +71,16 @@
 +    return result;
 +}
 +
-+inline QByteArray recognize(const QByteArray &png)
++inline QByteArray runReader(const QString &program, const QStringList &args, const QByteArray &png, int timeout)
 +{
 +    QProcess reader;
-+    reader.setProgram(QStringLiteral("tesseract"));
-+    reader.setArguments({ "stdin", "stdout", "-l", "chi_sim+eng" });
++    reader.setProgram(program);
++    reader.setArguments(args);
 +    reader.start();
 +    if (!reader.waitForStarted(3000) || reader.write(png) != png.size())
 +        return { };
 +    reader.closeWriteChannel();
-+    if (!reader.waitForFinished(30000)) {
++    if (!reader.waitForFinished(timeout)) {
 +        reader.kill();
 +        reader.waitForFinished();
 +        return { };
@@ -85,6 +88,63 @@
 +    if (reader.exitStatus() != QProcess::NormalExit || reader.exitCode())
 +        return { };
 +    return reader.readAllStandardOutput().trimmed();
++}
++
++#ifndef PLANUX_OCR_WORKER
++#define PLANUX_OCR_WORKER "/usr/libexec/planux-ocr/planux-ocr"
++#endif
++inline QByteArray paddleOcr(const QImage &image)
++{
++    if (image.isNull() || qint64(image.width()) * image.height() > 10000000
++        || !QFileInfo(QStringLiteral(PLANUX_OCR_WORKER)).isExecutable())
++        return {};
++    QByteArray png;
++    QBuffer buffer(&png);
++    if (!image.save(&buffer, "PNG"))
++        return {};
++    return runReader(QStringLiteral(PLANUX_OCR_WORKER), {}, png, 12000);
++}
++
++inline QByteArray recognize(const QImage &image)
++{
++    const auto result = paddleOcr(image);
++    if (!result.isEmpty())
++        return result;
++    // Target ~32 px glyphs for typical desktop text. Bound the extra
++    // working set and leave large captures at native resolution.
++    QByteArray png;
++    QBuffer buffer(&png);
++    if (qint64(image.width()) * image.height() <= 1600000 &&
++        std::max(image.width(), image.height()) <= 12000) {
++        auto gray = image.convertToFormat(QImage::Format_Grayscale8);
++        if (gray.isNull())
++            return {};
++        qint64 sum = 0;
++        for (int y = 0; y < gray.height(); ++y) {
++            const auto row = gray.constScanLine(y);
++            for (int x = 0; x < gray.width(); ++x)
++                sum += row[x];
++        }
++        if (sum < qint64(128) * gray.width() * gray.height())
++            gray.invertPixels();
++        const auto enlarged = gray.scaled(gray.size() * 2.5, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
++        QImage padded(enlarged.size() + QSize(20, 20), QImage::Format_Grayscale8);
++        if (enlarged.isNull() || padded.isNull())
++            return {};
++        padded.fill(Qt::white);
++        for (int y = 0; y < enlarged.height(); ++y)
++            memcpy(padded.scanLine(y + 10) + 10, enlarged.constScanLine(y), enlarged.width());
++        if (!padded.save(&buffer, "PNG"))
++            return {};
++    } else if (!image.save(&buffer, "PNG")) {
++        return {};
++    }
++
++    auto text = QString::fromUtf8(runReader(QStringLiteral("tesseract"),
++        { "stdin", "stdout", "-l", "chi_sim+eng", "--psm", image.height() <= 120 ? "6" : "3" }, png, 18000));
++    // Remove segmentation spaces only between adjacent Han characters.
++    text.remove(QRegularExpression(QStringLiteral("(?<=\\p{Han}) +(?=\\p{Han})")));
++    return text.toUtf8();
 +}
 +
 +// The worker owns file I/O. The GUI checks the session again before spawning.
@@ -1225,15 +1285,15 @@
 -        if (encode && !image.isNull()) {
 -            RetainedClipboard::PngSink sink(RetainedClipboard::formatLimit);
 -            if (image.save(&sink, "PNG")) return PreparedScreenshot{std::move(sink.bytes), {}};
-+        if (output == Output::Pin)
++        if (output == Output::Ocr)
++            result.text = ScreenshotProcessing::recognize(image);
++        if (output == Output::Pin || output == Output::Ocr)
 +            return result;
 +        const auto limit = output == Output::Agent ? 12 * 1024 * 1024 : RetainedClipboard::formatLimit;
 +        RetainedClipboard::PngSink sink(limit);
 +        if (image.save(&sink, "PNG", image.sizeInBytes() >= 8 * 1024 * 1024 ? 90 : -1))
 +            result.png = std::move(sink.bytes);
 +        if (!result.png.isEmpty()) {
-+            if (output == Output::Ocr)
-+                result.text = ScreenshotProcessing::recognize(result.png);
 +            if (output == Output::Agent)
 +                result.input = ScreenshotProcessing::agentInput(result.png);
          }

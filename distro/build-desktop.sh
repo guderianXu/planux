@@ -95,13 +95,9 @@ if [[ ! -f ${PLANUX_DESKTOP_SOURCE_DIR}/linux-desktop/CMakeLists.txt ]]; then
   git -C "${desktop_checkout}" archive "${desktop_ref}" linux-desktop | tar -xf - -C "${snapshot}"
   mv -T -- "${snapshot}" "${PLANUX_DESKTOP_SOURCE_DIR}"
 fi
-export PLANUX_PLAAGENT_SOURCE_DIR="${output_dir}/plaagent-source-${plaagent_ref}"
-if [[ ! -f ${PLANUX_PLAAGENT_SOURCE_DIR}/CMakeLists.txt ]]; then
-  snapshot=$(mktemp -d "${output_dir}/plaagent-source.XXXXXX")
-  trap 'rm -rf -- "${snapshot}"' EXIT
-  git -C "${plaagent_checkout}" archive "${plaagent_ref}" | tar -xf - -C "${snapshot}"
-  mv -T -- "${snapshot}" "${PLANUX_PLAAGENT_SOURCE_DIR}"
-fi
+# Build the actual checkout, including local PlaAgent edits. In a clean
+# release checkout the submodule is already at the pinned revision.
+export PLANUX_PLAAGENT_SOURCE_DIR="${plaagent_checkout}"
 export PLANUX_PLADESK_SOURCE_REF="${pladesk_ref}"
 export PLANUX_PLADESK_SOURCE_DIR="${output_dir}/pladesk-source-${pladesk_ref}"
 if [[ ! -f ${PLANUX_PLADESK_SOURCE_DIR}/CMakeLists.txt ]]; then
@@ -155,7 +151,7 @@ required=(BR2_TOOLCHAIN_USES_GLIBC BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAG
     BR2_PACKAGE_PLANUX_GREETER BR2_PACKAGE_PLANUX_REFIND BR2_PACKAGE_PLANUX_DESKTOP_MENU
     BR2_PACKAGE_DOSFSTOOLS_MKFS_FAT BR2_PACKAGE_E2FSPROGS BR2_PACKAGE_EFIBOOTMGR
     BR2_PACKAGE_UTIL_LINUX_UNSHARE BR2_PACKAGE_UTIL_LINUX_BINARIES BR2_PACKAGE_TZDATA
-    BR2_PACKAGE_PLANUX_PLADESK BR2_PACKAGE_PLANUX_FREERDP3 BR2_PACKAGE_PLANUX_QTKEYCHAIN
+    BR2_PACKAGE_PLANUX_PLADESK BR2_PACKAGE_PLANUX_FREERDP3 BR2_PACKAGE_LIBSECRET
     BR2_PACKAGE_PLANUX_PLACODE BR2_PACKAGE_PLANUX_CODEX BR2_PACKAGE_PLANUX_CODEX_DESKTOP BR2_PACKAGE_PLANUX_WEBENGINE BR2_PACKAGE_PLANUX_BTOP BR2_PACKAGE_PLANUX_CLASH_VERGE BR2_PACKAGE_PLANUX_PLAFOX
     BR2_PACKAGE_LIBGTK3_X11 BR2_PACKAGE_WEBKITGTK_WAYLAND
     BR2_PACKAGE_WEBKITGTK_HTTPS BR2_PACKAGE_WEBKITGTK_SANDBOX

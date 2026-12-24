@@ -289,36 +289,6 @@ Share the window metrics for Plaos frames, controls and server decorations.
                      }
                  }
              }
---- a/linux-desktop/qml/PlaosDesktop/TerminalWindow.qml
-+++ b/linux-desktop/qml/PlaosDesktop/TerminalWindow.qml
-@@ -3,6 +3,7 @@
- import QtQuick.Window
- import QtQuick.Controls
- import PlaosDesktop 1.0
-+import PlaosDesktop.WindowControls
- import PlaosTerminal 1.0
- 
- AppWindow {
-@@ -155,10 +156,6 @@
- 
-     WindowFrame {
-         anchors.fill:parent
--        titleBarHeight:38
--        trafficLightsCenterY:19
--        titleBarHorizontalPadding:15
--        cornerRadius:12
-         showTitle:false
-         frameActive:terminal.active&&!terminal.modalDimmed
-         onCloseRequested:terminal.closeTerminal()
-@@ -172,7 +169,7 @@
-                     objectName:"terminalWindowTitle"
-                     x:110;width:parent.width-210;anchors.verticalCenter:parent.verticalCenter
-                     text:terminal.sessionTitle+(terminal.currentSurface?" — "+terminal.currentSurface.columns+" × "+terminal.currentSurface.rows:"")
--                    textFormat:Text.PlainText;color:ThemeTokens.textStrong;font.pixelSize:12;font.weight:Font.DemiBold
-+                    textFormat:Text.PlainText;color:ThemeTokens.textStrong;font.pixelSize:WindowStyle.titleSize;font.weight:WindowStyle.titleWeight
-                     horizontalAlignment:Text.AlignHCenter;elide:Text.ElideMiddle
-                 }
-                 TerminalButton {objectName:"terminalNewTab";anchors.right:parent.right;anchors.rightMargin:12;anchors.verticalCenter:parent.verticalCenter;text:"+";helpText:"新建标签页";onClicked:terminal.newTab()}
 --- a/linux-desktop/qml/PlaosDesktop/TextEditorWindow.qml
 +++ b/linux-desktop/qml/PlaosDesktop/TextEditorWindow.qml
 @@ -4,6 +4,7 @@

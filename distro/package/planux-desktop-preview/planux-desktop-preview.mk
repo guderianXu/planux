@@ -19,6 +19,9 @@ PLANUX_DESKTOP_PREVIEW_DEPENDENCIES = cups libegl libgles sqlite qt6base qt6decl
 	host-wayland qt6shadertools wayland libdrm libgbm libinput libxkbcommon \
 	udev seatd lcms2 libxcb xcb-util-wm libarchive ntfs-3g zlib python3 planux-portal \
 	libpng libexif webp poppler tesseract-ocr planux-placv pulseaudio
+ifeq ($(BR2_PACKAGE_PLANUX_OCR),y)
+PLANUX_DESKTOP_PREVIEW_DEPENDENCIES += planux-ocr
+endif
 ifeq ($(BR2_PACKAGE_FFMPEG),y)
 PLANUX_DESKTOP_PREVIEW_DEPENDENCIES += ffmpeg
 endif
@@ -59,7 +62,7 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 		0091-output-bindings.patch 0092-yuv-overlay.patch 0093-computer.patch \
 		0094-video-modifiers.patch 0095-cleaner.patch 0096-dock-minimize.patch \
 		0097-wsl-vulkan.patch 0098-wsl-vulkan-frame.patch 0099-dock-recents.patch \
-		0100-wsl-clipboard.patch 0101-dock-exit.patch 0102-terminal-ui.patch 0103-dock-dismiss.patch \
+		0100-wsl-clipboard.patch 0101-dock-exit.patch 0103-dock-dismiss.patch \
 		0104-printing.patch 0105-placode-menu.patch 0106-client-title-frame.patch \
 		0107-unified-windows.patch 0108-shared-motion.patch 0109-application-lifecycle.patch 0110-plaagent.patch \
 		0111-screenshot-tools.patch 0112-screenshot-interface.patch 0113-finder-screenshots.patch \

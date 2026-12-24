@@ -383,10 +383,24 @@ private slots:
     void terminal() {
         TerminalSurface pane;
         pane.setSize({800, 400});
+        QVERIFY(!pane.connectHost("-oProxyCommand=bad"));
+        QVERIFY(!pane.connectHost("host; false"));
+        QVERIFY(!pane.composeAgent(""));
         QVERIFY(pane.start(home));
         pane.sendText("printf 'Planux%s\\n' 'SearchResult'\r");
         QTRY_VERIFY_WITH_TIMEOUT(pane.findText("planuxsearchresult", false), 5000);
         QCOMPARE(pane.selectedText(), "PlanuxSearchResult");
+        if (QFileInfo(qEnvironmentVariable("SHELL")).fileName()=="bash" && !qEnvironmentVariableIsSet("PLANUX_PLAIN_SHELL")) {
+            QTRY_VERIFY_WITH_TIMEOUT(!pane.commandBlocks().isEmpty(), 5000);
+            auto block=pane.commandBlocks().first().toMap();
+            QVERIFY(block["command"].toString().startsWith("printf"));
+            QCOMPARE(block["output"].toString(), "PlanuxSearchResult");
+            pane.sendText("false\r");
+            QTRY_COMPARE(pane.commandBlocks().size(), 2);
+            QCOMPARE(pane.commandBlocks().first().toMap()["status"].toInt(), 1);
+            pane.clearScrollback();
+            QVERIFY(pane.commandBlocks().isEmpty());
+        }
         QVERIFY(pane.findText("PLANUXSEARCHRESULT", true));
         QVERIFY(!pane.pastePaths({QUrl::fromLocalFile("/tmp/a\nb")}));
         QVERIFY(pane.pastePaths({QUrl::fromLocalFile("/tmp/a'b")}));
@@ -593,6 +607,8 @@ Window {
     function restorePhoto() { viewer.openImage(imagePath) }
     property bool opened: picker.visible && !!picker.browser
     property bool splitOK: terminal.split && terminal.sessionCount === 2
+    property bool nightOK: terminal.currentSurface !== null && terminal.currentSurface.backgroundColor.toString() === "#09111e"
+        && terminal.currentSurface.cursorColor.toString() === "#54ebde"
     property int routes: sidebar.allRoutes().length
     SettingsSidebar { id: sidebar; entries: settingsFixture.sections; width: 230; height: parent.height }
     TerminalWindow { id: terminal; parentWindow: root }
@@ -608,6 +624,7 @@ Window {
         picker.choose(false, "")
         terminal.showTerminal("")
         terminal.toggleSplit()
+        terminal.openTools()
     }
     function testRotate() { viewer.command("rotate"); return viewer.rotated }
     function testPhoto() {
@@ -653,6 +670,15 @@ Window {
         QVERIFY(qAbs(anchor - (60 + (123 - viewportWidth / 2) / 16)) < 0.5);
         QVERIFY(root->property("opened").toBool());
         QVERIFY(root->property("splitOK").toBool());
+        QVERIFY(root->property("nightOK").toBool());
+        auto *panel=root->findChild<QObject *>("terminalTools");
+        QVERIFY(panel);
+        QTRY_VERIFY(panel->property("visible").toBool());
+        for(int page=1;page<=4;page++) {
+            QVERIFY(panel->setProperty("page",page));
+            QCoreApplication::processEvents();
+        }
+        QVERIFY(QMetaObject::invokeMethod(panel,"close"));
         QVERIFY(root->property("routes").toInt() >= 20);
         QVariant checked;
         QVERIFY(QMetaObject::invokeMethod(root.data(), "testEditor", Q_RETURN_ARG(QVariant, checked)));

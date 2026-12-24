@@ -273,6 +273,45 @@ private slots:
         f.overlay.resetSession();
         QVERIFY(!pin->isVisible());
     }
+    void paddleMultiline()
+    {
+        if (!qEnvironmentVariableIsSet("PLANUX_TEST_OCR_WORKER"))
+            QSKIP("Set PLANUX_TEST_OCR_WORKER to the absolute path of the local worker");
+        for (bool dark : {false, true}) {
+            QImage image(260, 64, QImage::Format_RGB32);
+            image.fill(dark ? Qt::black : Qt::white);
+            QPainter painter(&image);
+            QFont font("Noto Sans CJK SC");
+            font.setPixelSize(13);
+            painter.setFont(font);
+            painter.setPen(dark ? Qt::white : Qt::black);
+            painter.drawText(2, 17, "截图文字识别测试 12345");
+            painter.drawText(2, 41, "终端设置 Planux 2026");
+            painter.end();
+            auto text = ScreenshotProcessing::paddleOcr(image);
+            QCOMPARE(text.replace(" ", ""), QByteArray("截图文字识别测试12345\n终端设置Planux2026"));
+        }
+    }
+
+    void smallChineseOcr()
+    {
+        if (!qEnvironmentVariableIsSet("PLANUX_TEST_OCR"))
+            QSKIP("Requires local chi_sim+eng Tesseract");
+        for (bool dark : { false, true }) {
+            QImage image(260, 24, QImage::Format_RGB32);
+            image.fill(dark ? Qt::black : Qt::white);
+            QPainter painter(&image);
+            QFont font("Noto Sans CJK SC");
+            font.setPixelSize(13);
+            painter.setFont(font);
+            painter.setPen(dark ? Qt::white : Qt::black);
+            painter.drawText(2, 17, "截图文字识别测试 12345");
+            painter.end();
+            const auto text = ScreenshotProcessing::recognize(image);
+            QVERIFY2(text.contains("识别测试") && text.contains("12345"), text.constData());
+        }
+    }
+
     void ocr()
     {
         if (!qEnvironmentVariableIsSet("PLANUX_TEST_OCR"))

@@ -123,7 +123,7 @@ refresh_desktop() {
   refresh_package planux-freerdp3 "$freerdp_inputs"
   refresh_package planux-qtkeychain "$keychain_inputs" "$qt"
   refresh_package planux-pladesk "$(input_digest "$source_dir/package/planux-pladesk")" \
-    "$pladesk_ref" "$freerdp_inputs" "$keychain_inputs" "$qt" "$(input_digest "$source_dir/qt-common")"
+    "$pladesk_ref" "$freerdp_inputs" "$qt" "$(input_digest "$source_dir/qt-common")"
   local placv_inputs
   placv_inputs=$(input_digest "$source_dir/package/planux-placv")
   refresh_package planux-placv "$placv_inputs" "$placv_ref"
@@ -137,7 +137,7 @@ refresh_desktop() {
       planux-clash-verge) refresh_package "$package" "$recipe" "$clash_ref" "$style" ;;
       planux-desktop-preview) refresh_package "$package" "$recipe" "$desktop_ref" "$style" "$qt" "$placv_ref" "$placv_inputs" \
         "$(input_digest "$source_dir/qt-common")" "$(input_digest "$source_dir/package/planux-portal/plaos-portals.conf")" ;;
-      planux-codex-desktop) refresh_package "$package" "$recipe" "$plaagent_ref" "$desktop_ref" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
+      planux-codex-desktop) refresh_package "$package" "$recipe" "$plaagent_ref" "$(input_digest "$PLANUX_PLAAGENT_SOURCE_DIR")" "$desktop_ref" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-player) refresh_package "$package" "$recipe" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-refind) refresh_package "$package" "$recipe" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-OnDark.svg")" ;;
