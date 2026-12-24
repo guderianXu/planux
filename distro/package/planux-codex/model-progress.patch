@@ -1,0 +1,198 @@
+--- a/chat.h
++++ b/chat.h
+@@ -6,6 +6,7 @@
+ #include <QNetworkAccessManager>
+ #include <QNetworkReply>
+ #include <QTimer>
++#include <QElapsedTimer>
+ #include <functional>
+ 
+ class Chat : public QObject {
+@@ -20,7 +21,33 @@
+     QByteArray requestBody;
+     bool retried = false, toolStarted = false;
+     bool paused=false;
+-    int leftMs=90000;
++    enum Stage { Connecting, Headers, Waiting, Thinking, Writing, Calling };
++    Stage stage = Connecting;
++    bool stalled = false;
++    int leftMs = 0;
++    QElapsedTimer networkActivity, lastNotice;
++    bool canRepeat() const {
++        return reply && stalled && text.isEmpty() && !toolStarted && call.isEmpty();
++    }
++    void mark(Stage next, bool force=false) {
++        static const char *labels[] = {"正在连接模型服务", "等待服务器响应", "等待模型开始生成",
++                                       "模型正在思考", "正在生成正文", "正在生成工具调用"};
++        const bool announce = force || stalled || stage != next || !lastNotice.isValid() || lastNotice.elapsed() >= 5000;
++        stage = next;
++        stalled = false;
++        leftMs = stage == Connecting ? 15000 : stage == Headers ? 60000 : stage == Waiting ? 180000 : 120000;
++        if (!paused) timeout.start(leftMs);
++        if (announce && progress) {
++            lastNotice.start();
++            progress(QString::fromUtf8(labels[stage]), false, false);
++        }
++    }
++    void headersReceived() {
++        if (reply && stage < Waiting && reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200) {
++            networkActivity.start();
++            mark(Waiting);
++        }
++    }
+     qsizetype received = 0;
+     QString toolId, toolName, arguments;
+     bool toolsEnabled = false;
+@@ -30,6 +57,8 @@
+     void releaseReply() {
+         auto *old = std::exchange(reply, nullptr);
+         timeout.stop();
++        if (stalled && progress) progress("等待模型响应", false, false);
++        stalled = false;
+         old->disconnect(this);
+         if (!old->isFinished()) old->abort();
+         old->deleteLater();
+@@ -64,12 +93,23 @@
+         if (type.isEmpty()) return fail("Responses 事件缺少类型，请检查模型服务的响应格式。");
+         if (type == "response.output_item.added" || type == "response.output_item.done") {
+             const auto kind = packet["item"]["type"].toString();
+-            if (kind == "function_call" || kind == "custom_tool_call") toolStarted = true;
++            if (kind == "reasoning") mark(Thinking);
++            if (kind == "function_call" || kind == "custom_tool_call") {
++                toolStarted = true;
++                mark(Calling);
++            }
+         }
+         if (type.startsWith("response.function_call_arguments.") || type.startsWith("response.custom_tool_call_input."))
++        {
+             toolStarted = true;
++            if (!packet["delta"].toString().isEmpty()) mark(Calling);
++        }
++        if ((type == "response.reasoning_text.delta" || type == "response.reasoning_summary_text.delta"
++             || type == "response.reasoning.delta") && !packet["delta"].toString().isEmpty()) mark(Thinking);
+         if (type == "response.output_text.delta" || type == "response.refusal.delta") {
+             const auto chunk = packet["delta"].toString();
++            if (chunk.isEmpty()) return;
++            mark(Writing);
+             text += chunk;
+             delta(chunk);
+             return;
+@@ -147,6 +187,7 @@
+         if (choices.isEmpty()) return; // optional usage event
+         const auto choice = choices.first().toObject();
+         const auto part = choice["delta"].toObject();
++        if (!part["reasoning_content"].toString().isEmpty() || !part["reasoning"].toString().isEmpty()) mark(Thinking);
+         if (part.contains("function_call")) return fail("不支持旧版工具协议");
+         if (part.contains("tool_calls")) {
+             const auto calls = part["tool_calls"].toArray();
+@@ -155,6 +196,9 @@
+             const auto chunk = calls.first().toObject();
+             if (chunk["index"].toInt(-1) != 0) return fail("无效的工具调用序号");
+             const auto fn = chunk["function"].toObject();
++            toolStarted = true;
++            if (!chunk["id"].toString().isEmpty() || !fn["name"].toString().isEmpty()
++                || !fn["arguments"].toString().isEmpty()) mark(Calling);
+             toolId += chunk["id"].toString();
+             toolName += fn["name"].toString();
+             arguments += fn["arguments"].toString();
+@@ -163,6 +207,7 @@
+         }
+         const auto chunk = part["content"].toString();
+         if (!chunk.isEmpty()) {
++            mark(Writing);
+             text += chunk;
+             delta(chunk);
+         }
+@@ -193,7 +238,8 @@
+         const auto bytes = reply->readAll();
+         received += bytes.size();
+         if (received > 8 * 1024 * 1024) return fail("模型响应过大");
+-        if (!bytes.isEmpty()) { leftMs=90000; if (!paused) timeout.start(90000); }
++        headersReceived();
++        if (!bytes.isEmpty()) networkActivity.start();
+         buffer += bytes;
+         auto *source = reply;
+         while (reply == source) {
+@@ -217,6 +263,16 @@
+     std::function<void(const QString &)> delta;
+     std::function<void(const QString &, const QString &)> completed;
+ 
++    std::function<void(const QString &, bool, bool)> progress;
++    bool resolveStall(bool repeat) {
++        if (!reply || paused || !stalled || (repeat && !canRepeat())) return false;
++        if (repeat) {
++            const auto request = reply->request();
++            releaseReply();
++            sendRequest(request);
++        } else mark(stage);
++        return true;
++    }
+     Chat() {
+         retry.setSingleShot(true);
+         connect(&retry, &QTimer::timeout, this, [this] {
+@@ -230,8 +286,16 @@
+             post(body,token);
+         };
+         timeout.setSingleShot(true);
+-        timeout.setInterval(90000);
+-        connect(&timeout, &QTimer::timeout, this, [this] { fail("模型服务响应超时"); });
++        timeout.setTimerType(Qt::PreciseTimer);
++        connect(&timeout, &QTimer::timeout, this, [this] {
++            if (!reply || paused) return;
++            if (stage == Connecting) return fail("连接模型服务超时（15 秒）");
++            if (stage == Headers) return fail("等待服务器响应头超时（60 秒）");
++            stalled = true;
++            const auto label = stage == Waiting ? QStringLiteral("180 秒未开始生成") : QStringLiteral("120 秒无生成进展");
++            if (progress) progress(label + (networkActivity.elapsed() < 15000 ? "，近期仍有数据" : "，等待中"), true, canRepeat());
++            else fail(label);
++        });
+         url = QUrl(qEnvironmentVariable("PLAAGENT_CPP_URL"), QUrl::StrictMode);
+         model = qEnvironmentVariable("PLAAGENT_CPP_MODEL").trimmed();
+         key = qgetenv("PLAAGENT_CPP_API_KEY");
+@@ -250,7 +314,7 @@
+         if (pause && timeout.isActive()) {
+             leftMs=std::max(1,timeout.remainingTime());
+             timeout.stop();
+-        } else if (!pause && reply) timeout.start(leftMs);
++        } else if (!pause && reply && !stalled) timeout.start(leftMs);
+     }
+     void interrupt() { finish("interrupted"); }
+     void copyRoute(const Chat &source) {
+@@ -361,8 +425,11 @@
+         eventName.clear();
+         received = 0;
+         reply = network.post(request, requestBody);
+-        leftMs=90000;
+-        if (!paused) timeout.start(leftMs);
++        mark(Connecting, true);
++        connect(reply, &QNetworkReply::requestSent, this, [this] {
++            if (stage == Connecting) mark(Headers);
++        });
++        connect(reply, &QNetworkReply::metaDataChanged, this, &Chat::headersReceived);
+         connect(reply, &QNetworkReply::readyRead, this, &Chat::drain);
+         connect(reply, &QNetworkReply::finished, this, [this, source = reply] {
+             drain();
+--- a/main.cpp
++++ b/main.cpp
+@@ -858,6 +858,9 @@
+         sink(packet);
+     }) {
+         workspace.setRoute(&chat);
++        chat.progress = [this](const QString &label, bool stalled, bool repeat) {
++            notify("turn/modelProgress", {{"label", label}, {"stalled", stalled}, {"canRepeat", repeat}});
++        };
+         chat.delta = [this](const QString &text) {
+             if (!pendingMarker.isEmpty()) return;
+             notify("item/agentMessage/delta", {{"itemId", agent["id"]}, {"delta", text}});
+@@ -1857,6 +1860,11 @@
+         }
+         if (method == "turn/start") return startTurn(p);
+         if (method == "thread/compact/start") return compact(p);
++        if (method == "turn/waitModel" || method == "turn/retryModel") {
++            if (!writer || current != thread || p["turnId"] != turn["id"] || turn["status"]!="inProgress"
++                || !chat.resolveStall(method == "turn/retryModel")) return error("模型请求已变化或无法安全重试");
++            return result();
++        }
+         if (method == "turn/interrupt") {
+             if (!writer || current != thread || p["turnId"] != turn["id"] || turn["status"]!="inProgress") return error("任务已结束或不匹配");
+             result();

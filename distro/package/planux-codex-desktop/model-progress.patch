@@ -1,0 +1,144 @@
+--- a/qml/session/Client.qml
++++ b/qml/session/Client.qml
+@@ -37,6 +37,8 @@
+     readonly property alias contextInfo: contextInfo
+     ConversationContext { id: contextInfo; session: client }
+     readonly property string phase: monitor.label
++    readonly property bool modelStalled: monitor.modelStalled && control.enabledHere
++    readonly property bool canRepeatModel: modelStalled && monitor.canRepeat
+     readonly property bool stalled: monitor.stalled
+     TaskProgress {
+         id: monitor
+--- a/qml/session/TaskControl.qml
++++ b/qml/session/TaskControl.qml
+@@ -103,6 +103,12 @@
+             session.answer(p.accept,p.text || "")
+             return ok()
+         }
++        if (p.action==="waitModel" || p.action==="retryModel") {
++            if (!session.modelStalled || (p.action==="retryModel" && !session.canRepeatModel))
++                return fail("模型请求已变化，请刷新后重试")
++            session.call("turn/"+p.action,{threadId:session.thread,turnId:session.turn},ok,fail)
++            return
++        }
+         if (p.action==="stop") {
+             advance()
+             session.call("turn/interrupt",{threadId:session.thread,turnId:session.turn},ok,fail)
+--- a/qml/session/TaskProgress.qml
++++ b/qml/session/TaskProgress.qml
+@@ -6,11 +6,15 @@
+     property string stage: "等待模型响应"
+     property double lastEvent: 0
+     property int quiet: 0
+-    readonly property bool stalled: quiet >= 60
++    property bool modelStalled: false
++    property bool canRepeat: false
++    readonly property bool stalled: modelStalled || quiet >= 60
+     readonly property string label: !tracking ? "" : stage +
+-        (stalled ? " · 已 " + Math.floor(quiet/15)*15 + " 秒无新进展" : "")
++        (!modelStalled && stalled ? " · 已 " + Math.floor(quiet/15)*15 + " 秒无新进展" : "")
+     onTrackingChanged: reset(Date.now())
+     function reset(now) {
++        modelStalled=false
++        canRepeat=false
+         stage="等待模型响应"
+         lastEvent=now
+         quiet=0
+@@ -26,6 +30,14 @@
+     function observe(method,p,now) {
+         if (!tracking) return
+         if (method==="turn/started" || method==="item/completed") { reset(now); return }
++        if (method==="turn/modelProgress") {
++            stage=p.label
++            modelStalled=!!p.stalled
++            canRepeat=!!p.canRepeat
++            lastEvent=now
++            quiet=0
++            return
++        }
+         if (!method.startsWith("item/")) return
+         const kind=p.item?.type || method.split("/")[1]
+         lastEvent=now
+--- a/qml/session/WebSession.qml
++++ b/qml/session/WebSession.qml
+@@ -256,7 +256,7 @@
+         const transcript = messageState(p)
+         let a = client.control.approval
+         return Object.assign(transcript,{draftProfile:draftProfile,draftKey:draftKey,draftVersion:web.draftVersion(draftKey),
+-                phase:client.phase, tasks:hub.tasks, appearance:appearance, revision:String(revision), online:client.online, busy:client.busy, following:client.following, writerProtected:client.writerProtected, takingWriter:client.takingWriter, canStop:client.control.enabledHere, control:client.control.label,
++                phase:client.phase, modelStalled:client.modelStalled, canRepeatModel:client.canRepeatModel, tasks:hub.tasks, appearance:appearance, revision:String(revision), online:client.online, busy:client.busy, following:client.following, writerProtected:client.writerProtected, takingWriter:client.takingWriter, canStop:client.control.enabledHere, control:client.control.label,
+                 waitingWriter:client.waitingWriter,
+                 canTake:client.control.delegated || (client.control.available && !client.control.taken),
+                 taken:client.control.taken,
+@@ -415,7 +415,7 @@
+             ++revision
+             return {ok:true}
+         }
+-        if (["take","release","stop","answer","steer"].includes(p.action)) {
++        if (["take","release","stop","answer","steer","waitModel","retryModel"].includes(p.action)) {
+             const owner=client
+             const result=photos.uploads(p.action==="steer" ? p.images || [] : [])
+             if (result.error) return result
+--- a/qml/app/Main.qml
++++ b/qml/app/Main.qml
+@@ -1639,6 +1639,18 @@
+                         }
+                     }
+                 }
++                Tool {
++                    visible: client.modelStalled
++                    text: "继续等待"; height: 22
++                    enabled: !client.control.sending
++                    onClicked: client.control.perform("waitModel")
++                }
++                Tool {
++                    visible: client.canRepeatModel
++                    text: "重新尝试"; height: 22
++                    enabled: !client.control.sending
++                    onClicked: client.control.perform("retryModel")
++                }
+                 RunningRing { visible: client.busy; width: 16; height: 16 }
+                 Text {
+                     font.family: look.family
+--- a/web/app.js
++++ b/web/app.js
+@@ -1643,6 +1643,8 @@
+   updateElapsed();
+   $("#taskControls").hidden = !active || !!s.writerProtected;
+   $("#taskState").textContent = s.control || s.phase || (s.canStop ? "可补充文字或图片" : "正在处理…");
++  $("#waitModel").hidden = !s.modelStalled;
++  $("#retryModel").hidden = !s.canRepeatModel;
+   $("#takeTask").hidden = !s.canTake;
+   $("#takeTask").textContent = s.following ? "接管任务" : "收回控制";
+   $("#returnTask").hidden = !s.taken;
+@@ -1899,6 +1901,8 @@
+ }
+ $("#project").onchange = e => chooseProject(e.target.value);
+ $("#addProject").onclick = () => chooseProject("");
++$("#waitModel").onclick = () => change("waitModel");
++$("#retryModel").onclick = () => change("retryModel");
+ $("#takeTask").onclick = () => change("take");
+ $("#returnTask").onclick = () => change("release");
+ function editingGoal() { return /^\/goal(?:\s|$)/i.test(composer.value.trimStart()); }
+--- a/web/index.html
++++ b/web/index.html
+@@ -84,6 +84,8 @@
+    <div id="notice" role="alert"></div>
+    <div id="taskControls" hidden>
+     <span id="taskState"></span>
++    <button id="waitModel" hidden>继续等待</button>
++    <button id="retryModel" hidden>重新尝试</button>
+     <button id="takeTask" hidden>接管任务</button>
+     <button id="returnTask" hidden>交还控制</button>
+    </div>
+--- a/web/server.py
++++ b/web/server.py
+@@ -90,7 +90,7 @@
+             return 413
+     if not isinstance(body, dict):
+         return 400
+-    if body.get("action") not in ("state", "events", "automation", "history", "work", "draft", "browser", "new", "resume", "retryWriter", "takeWriter", "fork", "setAccess", "send", "stop", "answer", "image", "document", "take", "release", "steer",
++    if body.get("action") not in ("state", "events", "automation", "history", "work", "draft", "browser", "new", "resume", "retryWriter", "takeWriter", "fork", "setAccess", "send", "stop", "waitModel", "retryModel", "answer", "image", "document", "take", "release", "steer",
+                                   "manage", "archiveList", "usage", "terminal", "redeem", "servers", "compact", "goal", "references"):
+         return 400
+     if "images" in body:

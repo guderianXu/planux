@@ -11,6 +11,8 @@ PLANUX_CODEX_CONF_OPTS = -DQT_HOST_PATH=$(HOST_DIR) -DPLAAGENT_PLANUX=ON -DBUILD
 define PLANUX_CODEX_ACCOUNT_MODELS
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex/account-models.h $(@D)/account-models.h
 	patch -d "$(@D)" -p1 --forward --fuzz=0 < $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex/account-models.patch
+	patch -d "$(@D)" -p1 --forward --fuzz=0 < $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex/image-steer.patch
+	patch -d "$(@D)" -p1 --forward --fuzz=0 < $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-codex/model-progress.patch
 endef
 PLANUX_CODEX_POST_RSYNC_HOOKS += PLANUX_CODEX_ACCOUNT_MODELS
 

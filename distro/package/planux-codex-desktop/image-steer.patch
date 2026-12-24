@@ -1,0 +1,238 @@
+--- a/qml/app/Main.qml
++++ b/qml/app/Main.qml
+@@ -14,10 +14,11 @@
+         viewing: root.active && !settings.visible && feed.follow
+         onSent: key => root.clearDraft(key)
+         onLeaving: key => root.saveWorkspace(key)
+-        onSteered: (key,text) => {
++        onSteered: (key,text,images) => {
+             if (key===root.currentWorkspace) {
+-                if (edit.text===text && !root.attachments.length) root.clearDraft(key)
+-            } else if (draftStore.matchesText(key,text)) root.clearDraft(key)
++                if (edit.text===text && root.attachments.length===images.length &&
++                        images.every((url,i)=>url===root.attachments[i])) root.clearDraft(key)
++            } else if (!images.length && draftStore.matchesText(key,text)) root.clearDraft(key)
+         }
+     }
+     readonly property Client client: hub.current
+@@ -313,10 +314,6 @@
+     function addIncoming(result) {
+         if (!edit.enabled || edit.readOnly) return false
+         if (result.error) { client.error=result.error; return true }
+-        if (result.images?.length && (client.busy || client.following)) {
+-            client.error="补充指令只支持文字或文件路径"
+-            return true
+-        }
+         const added=addPictures(result)
+         if (!result.paths?.length) return added
+         const start=edit.selectionStart
+@@ -331,7 +328,7 @@
+         return true
+     }
+     function pasteContent() {
+-        return addIncoming(photos.clipboard(slotsLeft,photos.remaining(attachments),client.busy || client.following))
++        return addIncoming(photos.clipboard(slotsLeft,photos.remaining(attachments)))
+     }
+     function pasteInto(target) {
+         if (target && (target!==edit || !pasteContent())) target.paste()
+@@ -596,9 +593,8 @@
+         }
+         flushDraft()
+         if (client.busy || client.following) {
+-            if (!client.control.enabledHere || !edit.text.trim()) return
+-            if (attachments.length) { client.error="补充指令仅支持文字，请先移除附件"; return }
+-            client.control.perform("steer",false,edit.text)
++            if (!client.control.enabledHere || (!edit.text.trim() && !attachments.length)) return
++            client.control.perform("steer",false,edit.text,attachments)
+             return
+         }
+         if (!client.busy && !client.approvals.length) { feed.follow = true; client.send(edit.text, attachments) }
+@@ -1786,7 +1782,7 @@
+                 Row {
+                     id: attachmentTools
+                     x: 10; anchors.bottom: parent.bottom; anchors.bottomMargin: 10; spacing: 4
+-                    Tool { glyph: "plus"; help: "添加图片，也可粘贴或拖放图片"; enabled: !client.busy && !client.following; onClicked: imagePicker.open() }
++                    Tool { glyph: "plus"; help: "添加图片，也可粘贴或拖放图片"; enabled: edit.enabled; onClicked: imagePicker.open() }
+                     Tool {
+                         visible: !contextBar.visible
+                         text:"@"; labelSize:17; width:32; ink:look.icon; focusPolicy:Qt.NoFocus
+@@ -2035,8 +2031,7 @@
+             onDropped: drop => {
+                 const type = types.find(t => drop.formats.includes(t))
+                 if (drop.hasUrls && drop.urls.length && (!type || drop.urls[0].toString().startsWith("file:")))
+-                    root.addIncoming(photos.incoming(drop.urls,root.slotsLeft,photos.remaining(root.attachments),
+-                                                     client.busy || client.following))
++                    root.addIncoming(photos.incoming(drop.urls,root.slotsLeft,photos.remaining(root.attachments)))
+                 else if (type)
+                     root.addIncoming(photos.raw(drop.getDataAsArrayBuffer(type),root.slotsLeft,photos.remaining(root.attachments)))
+                 drop.accept(Qt.CopyAction)
+--- a/qml/chat/ComposerAction.qml
++++ b/qml/chat/ComposerAction.qml
+@@ -10,7 +10,7 @@
+ 
+     readonly property bool taskActive: session.busy || session.following
+     readonly property bool hasText: !!editor.text.trim() || !!editor.preeditText.trim()
+-    readonly property bool stopping: taskActive && !hasText
++    readonly property bool stopping: taskActive && !hasText && !hasAttachments
+     width: 34; height: 34
+     focusPolicy: Qt.TabFocus
+     enabled: taskActive ? session.control.enabledHere && !session.control.sending
+--- a/qml/session/TaskControl.qml
++++ b/qml/session/TaskControl.qml
+@@ -108,19 +108,22 @@
+             session.call("turn/interrupt",{threadId:session.thread,turnId:session.turn},ok,fail)
+             return
+         }
+-        if (p.action==="steer" && typeof p.text==="string" && p.text.trim() && p.text.length<=65536) {
++        if (p.action==="steer" && typeof p.text==="string" && (p.text.trim() || p.images?.length) && p.text.length<=65536) {
++            const input=[{type:"text",text:p.text,text_elements:[]}]
++            for (const url of p.images || []) input.push({type:"image",url:url})
+             advance()
+             session.call("turn/steer",{threadId:session.thread,expectedTurnId:session.turn,
+-                         input:[{type:"text",text:p.text,text_elements:[]}]},ok,fail)
++                         input:input},ok,fail)
+             return
+         }
+         fail("请提供有效的补充指令")
+     }
+-    function act(action,accept,text,done) {
++    function act(action,accept,text,done,images=[]) {
+         if (session.following && !session.liveReply) return done({error:"此对话正在另一端使用，当前只读"})
+         if (sending) return done({error:"正在处理上一次操作"})
+         const id=session.thread
+         const p={action:action,actor:actor,thread:id,ticket:version,accept:accept,text:text || ""}
++        if (action==="steer" && images.length) p.images=images
+         const seq=++serial
+         function finish(result) {
+             if (pending!==finish) return
+@@ -133,12 +136,12 @@
+         if (session.following) session.liveReply.control(id,p,finish)
+         else execute(p,"",finish)
+     }
+-    function perform(action,accept,text) {
++    function perform(action,accept,text,images=[]) {
+         const key=session.workspaceId
+         session.error=""
+         act(action,accept,text,function(result) {
+             if (result.error) session.error=result.error
+-            else if (action==="steer") session.manager.steered(key,text)
+-        })
++            else if (action==="steer") session.manager.steered(key,text,images)
++        },images)
+     }
+ }
+--- a/qml/session/Sessions.qml
++++ b/qml/session/Sessions.qml
+@@ -85,7 +85,7 @@
+     }
+     signal sent(string key)
+     signal leaving(string key)
+-    signal steered(string key,string text)
++    signal steered(string key,string text,var images)
+     readonly property var tasks: clients.filter(c => c.runningTask || c.unread || c.approvals.length).map(c => ({
+         key:c.workspaceId, id:c.resumeTarget || c.pendingResume || c.thread,
+         title:c.caption || c.startingTitle || "正在载入对话",
+--- a/qml/session/WebSession.qml
++++ b/qml/session/WebSession.qml
+@@ -417,7 +417,9 @@
+         }
+         if (["take","release","stop","answer","steer"].includes(p.action)) {
+             const owner=client
+-            owner.control.act(p.action,p.accept,p.text,function(result) { web.reply(requestId,result) })
++            const result=photos.uploads(p.action==="steer" ? p.images || [] : [])
++            if (result.error) return result
++            owner.control.act(p.action,p.accept,p.text,function(reply) { web.reply(requestId,reply) },Array.from(result.images))
+             return null
+         }
+         if (client.busy) return {error:"请等待任务完成"}
+--- a/web/app.js
++++ b/web/app.js
+@@ -225,7 +225,7 @@
+     }
+   });
+ }
+-function paint() { strip($("#attachments"),pictures,true); }
++function paint() { strip($("#attachments"),pictures,true); updateSendButton(); }
+ let readingPhotos=false;
+ async function addPhotos(files) {
+   if (!files.length || pending || !state || composer.readOnly) return;
+@@ -1627,9 +1627,9 @@
+   $("#project").title = s.project;
+   const active = s.busy || s.following;
+   select.disabled = active;
+-  $("#pick").disabled = $("#camera").disabled = active;
++  $("#pick").disabled = $("#camera").disabled = active && !s.canStop;
+   updatePrompt(s);
+-  $("#phoneAdd").disabled = active;
++  $("#phoneAdd").disabled = active && !s.canStop;
+   $("#phoneTitle").textContent = s.thread ? s.title || "对话" : "";
+   $(".phonePath span").textContent = s.project?.split(/[\\/]/).filter(Boolean).pop() || s.project || "选择项目";
+   $("#phoneProject").title = s.project || "";
+@@ -1642,7 +1642,7 @@
+   $("#hint").classList.toggle("desktopHint",!s.taken && !active && (!!s.thread || !s.needsLogin));
+   updateElapsed();
+   $("#taskControls").hidden = !active || !!s.writerProtected;
+-  $("#taskState").textContent = s.control || s.phase || (s.canStop ? "可补充文字指令" : "正在处理…");
++  $("#taskState").textContent = s.control || s.phase || (s.canStop ? "可补充文字或图片" : "正在处理…");
+   $("#takeTask").hidden = !s.canTake;
+   $("#takeTask").textContent = s.following ? "接管任务" : "收回控制";
+   $("#returnTask").hidden = !s.taken;
+@@ -1827,7 +1827,7 @@
+     $("#feed").setAttribute("aria-busy","true");
+   }
+   const submitting = action==="send" || action==="steer";
+-  const uploading = action === "send" && pictures.length;
++  const uploading = submitting && pictures.length;
+   if (submitting) $("#box").inert=true;
+   if (uploading) {
+     $("#hint").classList.remove("desktopHint");
+@@ -1928,7 +1928,7 @@
+   renderGoal();
+   const button = $("#send");
+   const active = state.busy || state.following;
+-  const stopping = active && !composer.value.trim();
++  const stopping = active && !composer.value.trim() && !pictures.length;
+   button.classList.toggle("stopping", !!stopping);
+   button.disabled = !state.online || (active ? !state.canStop : !$("#model").value);
+   button.ariaLabel = stopping ? "停止任务" : active ? "发送补充指令" : "发送消息";
+@@ -1938,10 +1938,7 @@
+   if (!state?.canStop) return;
+   if (editingGoal()) { $("#notice").textContent="请等待当前任务结束后设置目标"; return; }
+   const text = $("textarea").value;
+-  if (pictures.length || !text.trim()) {
+-    $("#notice").textContent = "补充指令仅支持文字，请输入内容并移除附件";
+-    return;
+-  }
++  if (!pictures.length && !text.trim()) return;
+   change("steer",{text});
+ }
+ $("#accept").onclick = ()=>change("answer",{accept:true,text:$("#answer").value});
+@@ -1955,7 +1952,7 @@
+ $("#send").onclick = ()=>{
+   if (state.busy || state.following) {
+     if (!state.canStop) return;
+-    if (composer.value.trim()) return steerTask();
++    if (composer.value.trim() || pictures.length) return steerTask();
+     if ($("#send").classList.contains("stopping")) return change("stop");
+     return;
+   }
+@@ -2091,7 +2088,7 @@
+ 
+ const completions = $("#completions");
+ function updatePrompt(s) {
+-  composer.placeholder = s.canStop ? (mobile.matches ? "补充指令…" : "补充文字指令，按回车发送") :
++  composer.placeholder = s.canStop ? (mobile.matches ? "补充指令…" : "补充文字或图片，按回车发送") :
+     s.busy || s.following ? "接管后可补充指令" :
+       mobile.matches ? "给 PlaAgent 一个任务" : "给 PlaAgent 一个任务，输入 $ 选择技能，/ 查看命令";
+ }
+--- a/web/server.py
++++ b/web/server.py
+@@ -95,7 +95,7 @@
+         return 400
+     if "images" in body:
+         images = body["images"]
+-        if (body["action"] not in ("send", "draft") or not isinstance(images, list) or len(images) > 8
++        if (body["action"] not in ("send", "steer", "draft") or not isinstance(images, list) or len(images) > 8
+                 or not all(isinstance(v, str) and v.startswith("data:image/") for v in images)):
+             return 400
+         size -= sum(map(len, images))

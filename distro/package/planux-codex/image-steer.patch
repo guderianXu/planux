@@ -1,0 +1,53 @@
+--- a/main.cpp
++++ b/main.cpp
+@@ -221,7 +221,7 @@
+     bool toolsAllowed = true;
+     bool interactive = false;
+     Interaction::Pending question;
+-    QStringList pendingInputs;
++    QList<QJsonValue> pendingInputs;
+     bool localProjects=false, directProjectTools=false;
+     QString selectedProject;
+     Array messages;
+@@ -244,7 +244,7 @@
+     void generate() {
+         // Tool outputs must immediately follow their calls, even when a user
+         // replies during a command, an approval, or a desktop operation.
+-        for (const auto &text:std::exchange(pendingInputs,QStringList{}))
++        for (const auto &text:std::exchange(pendingInputs,QList<QJsonValue>{}))
+             messages.append(Object{{"role","user"},{"content",text}});
+         Context::trimToolOutputs(messages);
+         agent = {{"startedAtMs",QDateTime::currentMSecsSinceEpoch()},{"id", uuid()}, {"type", "agentMessage"}, {"text", ""}};
+@@ -1742,24 +1742,26 @@
+                 return error("当前任务已结束或已切换，请检查对话后重新发送");
+             if (waitingForLogin || !pendingMarker.isEmpty() || !queuedId.isEmpty())
+                 return error("登录、压缩上下文或执行排队任务期间无法补充指令");
+-            const auto text=input.at(0)["text"].toString();
+-            if (input.size()!=1 || input.at(0)["type"]!="text" || text.trimmed().isEmpty() || text.size()>65536)
+-                return error("请提供 1 至 65536 个字符的补充说明");
++            Inputs::Prompt prompt;
++            if (!prompt.parse(input) || prompt.skills.size()>1 || prompt.text.size()>65536)
++                return error("请输入最多 65536 个字符或附图。图片需启用视觉模型，最多 8 张 PNG、JPEG 或 WebP，合计 16 MiB");
++            // Keep image bytes out of both the transcript and steer metadata.
++            const auto summary = prompt.count ? QJsonValue(Object{{"type","text"},{"text",prompt.transcript()}}) : input.first();
+             if (pendingInputs.size()>=32) return error("补充指令较多，请等待当前操作结束后再发送");
+             // Show the user item now, but keep model-side tool calls paired with their results.
+             const bool streaming=!agent.isEmpty();
+             result({{"turnId",turn["id"]},{"queued",!streaming}});
+             if (streaming) finishProgress();
+-            const Object user{{"id",uuid()},{"type","userMessage"},{"content",input}};
++            const Object user{{"id",uuid()},{"type","userMessage"},{"content",Array{summary}}};
+             notify("item/started",{{"item",user}});
+             appendItem(user);
+             auto metadata=turn.value("metadata").toArray();
+-            Object record{{"type","steer"},{"input",input.first()},{"contentIndex",0},
++            Object record{{"type","steer"},{"input",summary},{"contentIndex",0},
+                           {"clientId",p["clientUserMessageId"]}};
+             metadata.append(Object{{"turnId",turn["id"]},{"sourceItemId",user["id"]},
+                 {"firstSeenOrdinal",turn.value("items").toArray().size()-1},{"record",record}});
+             turn["metadata"]=metadata;
+-            pendingInputs.append(text);
++            pendingInputs.append(prompt.count ? QJsonValue(prompt.parts) : QJsonValue(prompt.text));
+             if (streaming) chat.interrupt();
+             return;
+         }
