@@ -72,7 +72,7 @@ launch() {
         export PLAOS_DESKTOP_VULKAN_TELEMETRY_JSON="$run/vulkan.json"
     else
         unset QSG_RHI_BACKEND PLAOS_DESKTOP_GPU_CLIENTS PLAOS_DESKTOP_VULKAN_TELEMETRY_JSON
-        export QT_QUICK_BACKEND=software WEBKIT_DISABLE_DMABUF_RENDERER=1
+        export QT_QUICK_BACKEND=software
     fi
     exec /usr/bin/plaos-desktop-compositor --shell /usr/libexec/planux-plaos-shell \
         --state-json "$run/state.json" --ime-rime \

@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=plaverge
-Keywords=Clash;Verge;Mihomo;Proxy;
+Name=PlaVerge
+Keywords=PlaVerge;Mihomo;Proxy;
 Comment=Configure network proxies
 Comment[zh_CN]=配置网络代理
 Exec=/usr/bin/plaverge
 TryExec=/usr/bin/plaverge
-Icon=clash-verge
+Icon=plaverge
 Terminal=false
 Categories=Network;

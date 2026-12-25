@@ -19,7 +19,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         names = {t.get("function", t)["name"] for t in request["tools"]}
-        assert "plaos_open_project" in names
+        if self.server.plan[0]!="done":
+            assert "plaos_open_project" in names
         rows = request.get("input", request.get("messages"))
         previous = self.server.previous
         if not previous:
@@ -34,11 +35,14 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 self.server.before[window] = self.server.frames.pop(window)
             if previous == "screenshot" and window not in self.server.frames:
                 self.server.frames[window] = None
-            expected = [(wid, "已关闭", uri) for wid,uri in sorted(self.server.closed.items())]
-            for wid,uri in sorted(self.server.frames.items()):
-                if wid in self.server.before:
-                    expected.append((wid, "仅用于比较", self.server.before[wid]))
-                expected.append((wid, "最近一次截图", uri))
+            expected = []
+            if previous in ("close","recall_frame") and window in self.server.closed:
+                expected.append((window,"已关闭",self.server.closed[window]))
+            if previous=="screenshot":
+                if window in self.server.before:
+                    expected.append((window,"仅用于比较",self.server.before[window]))
+                expected.append((window,"最近一次截图",self.server.frames[window]))
+            # Unrelated status, file, and input operations carry no image bytes.
             assert json.dumps(rows).count("data:image/png") == len(expected)
             for index, (wid, label, saved) in enumerate(expected):
                 caption = rows[-1]["content"][index*2]["text"]
@@ -73,6 +77,10 @@ class Peer(http.server.BaseHTTPRequestHandler):
             args = {"app":self.server.app}
         if op == "click":
             args.update(x=200,y=180,button="left")
+        if op=="recall_frame":
+            assert op in names
+            self.server.window=2
+            args={"workspace":2}
         if op == "read_file":
             assert op in names
             args = {"path":"clicked"}
@@ -82,7 +90,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
         else:
             self.server.index += 1
             token = "call-" + str(self.server.index)
-            function = dict(name=op if op=="read_file" else "plaos_"+op, arguments=json.dumps(args))
+            function = dict(name=op if op in ("read_file","recall_frame") else "plaos_"+op, arguments=json.dumps(args))
             item = dict(type="function_call", call_id=token, **function)
             delta = dict(tool_calls=[dict(index=0, id=token, type="function", function=function)])
         if "input" in request:
@@ -121,7 +129,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Peer) as server:
         if mode=="three":
             server.plan += ["open_project","screenshot","open_project","screenshot",
                             "close","status","click","screenshot","close"]
-        server.plan += ["close","done"]
+        server.plan += ["close","recall_frame","done"] if mode=="two" else ["close","done"]
         server.app = {"notes":"notes","notesAsk":"notes","plafox":"plafox"}.get(mode)
         if server.app:
             server.plan = ["open","status","screenshot","close","done"]
@@ -157,7 +165,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1",0),Peer) as server:
             full=mode in ("full","stale","two","three","notes","plafox","autoClose","stopTurn")
             send(id=2,method="turn/start",params=dict(threadId=tid,approvalPolicy="never" if full else "on-request",
                  sandboxPolicy=dict(type="dangerFullAccess" if full else "workspaceWrite"),
-                 input=[dict(type="text",text="verify project window")]))
+                 input=[dict(type="text",text="verify project window and compare before and after")]))
             approvals=0
             resolved=0
             while True:

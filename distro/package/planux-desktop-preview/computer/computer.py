@@ -76,7 +76,7 @@ ACTIONS.update({
 if NATIVE:
     ACTIONS["open_project"] = (
         "Run a freshly built project GUI executable in a private Plaos Wayland preview. "
-        "Use for desktop UI testing instead of a shell, host display or Weston. Pass a project-relative "
+        "Use for desktop UI testing instead of a shell, the host display or an external compositor. Pass a project-relative "
         "path such as build/myapp, no command line. Wait for status ready, then screenshot before input. "
         "Only the display and input are separate. The app runs with the user's file access.",
         {"executable": {"type": "string", "minLength": 1, "maxLength": 4096}})

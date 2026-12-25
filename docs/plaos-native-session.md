@@ -5,9 +5,7 @@
 Planux 桌面版默认通过图形登录界面进入 Plaos 原生会话。合成器和 Shell 默认使用
 Vulkan。首次显示失败时，用 Plaos 软件渲染重试一次。纯命令行版仍进入控制台。
 
-UEFI 默认写入 `planux.desktop=plaos`，也可显式指定 `--plaos` 或 `--weston`。
-内核命令行中最后一个有效的 `planux.desktop` 选项优先。
-
+UEFI 默认写入 `planux.desktop=plaos`，保留 `--plaos` 选项以兼容原有输出文件名。
 
 | 选项 | 行为 |
 | --- | --- |
@@ -16,7 +14,6 @@ UEFI 默认写入 `planux.desktop=plaos`，也可显式指定 `--plaos` 或 `--w
 | `planux.desktop=plaos planux.outputs=mirror` | 在各屏共同支持的分辨率下镜像显示 |
 | `planux.desktop=plaos planux.gpu=card1` | 指定 Vulkan 渲染卡，其他显卡仍可负责显示。卡号以本机为准 |
 | `planux.desktop=plaos planux.render=software` | 使用原生 DRM 输出和软件渲染，仍由 Plaos 管理窗口 |
-| `planux.desktop=weston` | 显式进入以 root 身份运行的 Weston 开发预览 |
 
 ## 会话与设备
 
@@ -27,8 +24,13 @@ PID 1 选择会话，传给 `desktop-preview`。独立的 `planux-session` 包�
 `/run/planux-session`，与桌面服务控制目录 `/run/planux-desktop` 分开。
 选中 Plaos 后由 `planux-run-plaos` 直接启动 `plaos-desktop-compositor`。
 合成器创建 Wayland 显示，启动 `planux-plaos-shell` 并传入
-`--qt-compositor-session`。Weston 仍承载登录界面，登录后退出。原生桌面由
-Plaos 直接接管显示和输入。
+`--qt-compositor-session`。
+
+登录前只运行 [Plaos 登录合成器](../3rdparty/plaos/linux-desktop/greeter-compositor/main.cpp)。
+它以 `plaos-display` 身份通过 seatd 和 `plaos-drm` 管理显示与输入，使用软件渲染。
+认证代理向 `planux-greeter` 用户的界面传递已连接的 Wayland 文件描述符，密码仍由代理校验。
+登录、首次设置和安装界面共用这一通道。退出时先停止登录合成器，再释放 seatd，
+认证成功或明确选择试用后才允许启动用户桌面。故障日志见 `/run/plaos-greeter.log`。
 
 ## 桌面名称与升级
 
@@ -225,8 +227,7 @@ Qt Quick 的 QML 绑定和布局仍在同一个 GUI 线程上执行，场景图�
 
 Plaos 通过 Wayland `text-input-v3` 接收应用的输入请求，由项目自带的
 `plaos-desktop-ime-engine` 调用 librime 处理拼音。个人词典保存在
-`~/.local/share/plaos-linux/ime/rime`。Weston 预览会话不运行
-Plaos 合成器，因此没有这项拼音服务。
+`~/.local/share/plaos-linux/ime/rime`。
 
 ## 首帧和回退
 
@@ -335,7 +336,7 @@ seatd 比设备节点先恢复时，按 100、200、400、800 毫秒间隔重试
   也可用 Xvfb 和 Mesa lavapipe 运行。
 - `bash distro/tests/desktop-login.sh` 使用隔离的模拟登录和服务套接字，检查认证失败、会话退出、服务清理和重新登录。
 - `bash distro/tests/desktop-policy.sh` 检查会话选择、独立配置路径和缓存失效。
-- `bash distro/tests/nvidia.sh` 解析桌面和命令行的 Buildroot 配置，检查各显卡配置及 Weston 的渲染器选择。
+- `bash distro/tests/nvidia.sh` 解析桌面和命令行的 Buildroot 配置，检查各显卡配置及 Plaos 的显示设备选择。
 - 迁移前曾使用隔离的 Qt 6.12 工具链交叉编译合成器、原生插件和 Shell。
   离屏软件会话中观察到桌面和顶栏均已映射并提交帧。
   实际 seatd 授权、DRM 扫描输出、硬件 Vulkan、触控板及多屏仍需实机验证。

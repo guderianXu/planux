@@ -1,141 +1,68 @@
 #!/usr/bin/env bash
-# Run both session launchers and the real Qt readiness check on synthetic DRM.
+# Exercise the device selection shared by the native login and desktop.
 set -euo pipefail
 src=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-mkdir -p "$tmp"/{sys/class/drm,sys/bus/pci/drivers/{nvidia,amdgpu,i915},dev/dri,run,bin,icds}
-export PATH="$tmp/bin:$PATH" XDG_RUNTIME_DIR="$tmp/run" WAYLAND_DISPLAY=wayland-0
-unset PLANUX_RENDERER WEBKIT_DISABLE_DMABUF_RENDERER
+mkdir -p "$tmp"/{sys/class/drm,sys/bus/pci/drivers/{nvidia,amdgpu,i915},dev/dri}
+unset PLANUX_RENDERER
 overlay="$src/board/x86_64/overlay-desktop/usr"
 sed -e "s@/sys/@$tmp/sys/@g; s@/dev/dri/@$tmp/dev/dri/@g" \
-    -e "s@/usr/share/vulkan/icd.d@$tmp/icds@g; s@/etc/planux-renderer@$tmp/preference@g" \
+    -e "s@/etc/planux-renderer@$tmp/preference@g" \
     "$overlay/libexec/planux-renderers" > "$tmp/display"
-adapt() {
-    sed -e "s@/usr/libexec/planux-renderers@$tmp/display@g; s@/proc/cmdline@$tmp/cmdline@g" \
-        -e "s@/usr/libexec/planux-run-desktop-shell@$tmp/shell@g"
-}
-adapt < "$src/package/planux-session/planux-run-desktop-shell" > "$tmp/shell"
-sed -n '/^# Weston preview/,$p' "$overlay/bin/desktop-preview" | adapt > "$tmp/preview"
-cat > "$tmp/bin/sleep" <<'EOF'
-#!/bin/dash
-exec /bin/sleep 0.02
-EOF
-cat > "$tmp/bin/weston" <<'EOF'
-#!/bin/dash
-renderer=${2#--renderer=}
-echo "$renderer" >> "$XDG_RUNTIME_DIR/attempts"
-echo "$*" > "$XDG_RUNTIME_DIR/weston-args"
-case "$FAIL:$renderer" in vk:vulkan|gpu:vulkan|gpu:gl) exit 1 ;; esac
-exec python3 -c 'import socket, time, sys
-s = socket.socket(socket.AF_UNIX)
-s.bind(sys.argv[1])
-time.sleep(15)' "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
-EOF
-cat > "$tmp/bin/dbus-run-session" <<'EOF'
-#!/bin/dash
-[ "$1" = '--' ] || exit 1
-shift
-exec dash "$@"
-EOF
-cat > "$tmp/bin/plaos-desktop-shell" <<'EOF'
-#!/bin/dash
-set -eu
-api=${QT_QUICK_BACKEND:-${QSG_RHI_BACKEND:-missing}}
-echo "qt-$api" >> "$XDG_RUNTIME_DIR/attempts"
-case "$api:${PLAOS_SHELL_RENDER_MODE:-}:${QSG_RHI_BACKEND:-}" in
-    vulkan:vulkan:vulkan|opengl::opengl) ;;
-    software:software:)
-        [ -z "${PLANUX_SHELL_READY:-}" ] || exit 2
-        case "$(cat "$XDG_RUNTIME_DIR/renderer.status")" in
-            *compositor=pixman*) [ "${WEBKIT_DISABLE_DMABUF_RENDERER:-}" = 1 ] ;;
-            *) [ -z "${WEBKIT_DISABLE_DMABUF_RENDERER:-}" ] ;;
-        esac
-        exit 0 ;;
-    *) echo invalid-env >> "$XDG_RUNTIME_DIR/attempts"; exit 2 ;;
-esac
-if [ -n "${WEBKIT_DISABLE_DMABUF_RENDERER:-}" ]; then echo blocked >> "$XDG_RUNTIME_DIR/attempts"; fi
-case "$FAIL:$api" in
-    qt-vk:vulkan|qt-gpu:*) exit 70 ;;
-    no-frame:vulkan) exec /bin/sleep 10 ;;
-    wrong-pid:vulkan) echo 0 > "$PLANUX_SHELL_READY" ;;
-    *) echo $$ > "$PLANUX_SHELL_READY" ;;
-esac
-# Valid attempts end only after the launcher has accepted the first frame.
-for n in $(seq 1 100); do
-    if grep -qx "shell=$api" "$XDG_RUNTIME_DIR/renderer.status"; then
-        if [ "$FAIL" = qt-late ]; then exit 17; fi
-        exit 0
+source "$tmp/display"
+cmdline=
+renderer_preference
+[[ $requested == auto ]]
+echo software > "$tmp/preference"
+renderer_preference
+[[ $requested == software ]]
+cmdline='quiet planux.render=gpu planux.render=auto'
+renderer_preference
+[[ $requested == auto ]]
+check_card() {
+    display=
+    unset PLANUX_RENDER_NODE
+    if [[ $1 == none ]]; then
+        if display_ready; then exit 1; fi
+        return
     fi
-    /bin/sleep 0.02
-done
-exit 3
-EOF
-chmod +x "$tmp/bin/"*
-run_case() {
-    local launcher=$1 cmdline=$2 fail=$3 expected=$4 rc=0 actual
-    echo "$cmdline" > "$tmp/cmdline"
-    : > "$tmp/run/attempts"
-    FAIL="$fail" cmdline="$cmdline" dash -eu "$tmp/$launcher" || rc=$?
-    actual=$(paste -sd, "$tmp/run/attempts")
-    [[ $actual == "$expected" && $rc == "${5:-0}" ]] || {
-        echo "$launcher $cmdline $fail got $actual (exit $rc), expected $expected" >&2
-        cat "$tmp/run/renderer.status" >&2
-        exit 1
-    }
+    display_ready
+    [[ $selected_driver == "$1" && $display == "$2" ]]
+    [[ ${PLANUX_RENDER_NODE:-} == "${3:-}" ]]
 }
-weston_case() { run_case preview "$@"; }
-weston_case '' ok pixman,qt-software
-card="$tmp/sys/class/drm/card1"
-mkdir -p "$card/device/drm/renderD129" "$tmp/sys/class/drm/card1-DP-1"
-echo 226:1 > "$card/dev"
-echo 0x10de > "$card/device/vendor"
-ln -s "$tmp/sys/bus/pci/drivers/nvidia" "$card/device/driver"
+check_card none
+test_card="$tmp/sys/class/drm/card1"
+mkdir -p "$test_card/device/drm/renderD129" "$tmp/sys/class/drm/card1-DP-1"
+echo 226:1 > "$test_card/dev"
+echo 0x10de > "$test_card/device/vendor"
+ln -s "$tmp/sys/bus/pci/drivers/nvidia" "$test_card/device/driver"
 touch "$tmp/dev/dri/renderD129"
 echo connected > "$tmp/sys/class/drm/card1-DP-1/status"
-weston_case '' ok gl,qt-opengl
-for icd in nvidia radeon intel; do echo '{}' > "$tmp/icds/${icd}_icd.json"; done
-weston_case '' ok vulkan,qt-vulkan
-grep -qx 'reason=auto-nvidia' "$tmp/run/renderer.status"
-weston_case '' qt-gpu vulkan,qt-vulkan,qt-opengl,qt-software
-for failure in qt-vk wrong-pid no-frame; do
-    weston_case '' "$failure" vulkan,qt-vulkan,qt-opengl
-    grep -qx 'reason=qt-vulkan-startup-failed' "$tmp/run/renderer.status"
-done
-weston_case '' qt-late vulkan,qt-vulkan 17
-grep -qx 'shell=vulkan' "$tmp/run/renderer.status"
-weston_case '' vk vulkan,gl,qt-opengl
-weston_case '' gpu vulkan,gl,pixman,qt-software
-weston_case planux.render=software ok pixman,qt-software
-echo software > "$tmp/preference"
-weston_case '' ok pixman,qt-software
-weston_case planux.render=auto ok vulkan,qt-vulkan
-rm "$tmp/preference" "$tmp/dev/dri/renderD129"
-weston_case '' ok pixman,qt-software
-touch "$tmp/dev/dri/renderD129"
-echo 0x8086 > "$card/device/vendor"
-weston_case '' ok pixman,qt-software
-ln -sfn "$tmp/sys/bus/pci/drivers/i915" "$card/device/driver"
-weston_case '' ok vulkan,qt-vulkan
-echo 0x1002 > "$card/device/vendor"
-ln -sfn "$tmp/sys/bus/pci/drivers/amdgpu" "$card/device/driver"
-weston_case '' ok vulkan,qt-vulkan
+expected_node="$tmp/dev/dri/renderD129"
+check_card nvidia card1 "$expected_node"
+rm "$expected_node"
+check_card none
+touch "$expected_node"
+echo 0x8086 > "$test_card/device/vendor"
+check_card none
+ln -sfn "$tmp/sys/bus/pci/drivers/i915" "$test_card/device/driver"
+check_card i915 card1 "$expected_node"
+echo 0x1002 > "$test_card/device/vendor"
+ln -sfn "$tmp/sys/bus/pci/drivers/amdgpu" "$test_card/device/driver"
+check_card amdgpu card1 "$expected_node"
 echo disconnected > "$tmp/sys/class/drm/card1-DP-1/status"
-weston_case '' ok pixman,qt-software
-weston_case planux.render=gpu ok vulkan,qt-vulkan
+check_card none
 echo connected > "$tmp/sys/class/drm/card1-DP-1/status"
 mkdir -p "$tmp/sys/class/drm/card0"
 echo 226:0 > "$tmp/sys/class/drm/card0/dev"
-weston_case '' ok vulkan,qt-vulkan
-grep -q -- '--drm-device=card1' "$tmp/run/weston-args"
+check_card amdgpu card1 "$expected_node"
 mkdir -p "$tmp/sys/class/drm/card0/device/drm/renderD128" "$tmp/sys/class/drm/card0-HDMI-1"
 echo 0x8086 > "$tmp/sys/class/drm/card0/device/vendor"
 ln -s "$tmp/sys/bus/pci/drivers/i915" "$tmp/sys/class/drm/card0/device/driver"
 touch "$tmp/dev/dri/renderD128"
 echo disconnected > "$tmp/sys/class/drm/card0-HDMI-1/status"
-weston_case '' ok vulkan,qt-vulkan
-grep -q -- '--drm-device=card1' "$tmp/run/weston-args"
+check_card amdgpu card1 "$expected_node"
 echo connected > "$tmp/sys/class/drm/card0-HDMI-1/status"
-weston_case '' ok vulkan,qt-vulkan
-if grep -q -- '--drm-device=' "$tmp/run/weston-args"; then exit 1; fi
-echo 'Weston and Qt renderer selection passed'
+check_card multi ''
+echo 'Plaos renderer preferences and native display routing passed'

@@ -66,14 +66,6 @@ if ! placode_ref=$(git -C "${repo_dir}" rev-parse --verify ":${placode_submodule
   printf 'Initialize the pinned Placode source: git submodule update --init -- %s\n' "${placode_submodule}" >&2
   exit 1
 fi
-clash_submodule=3rdparty/clash-verge-rev
-clash_checkout="${repo_dir}/${clash_submodule}"
-if ! clash_ref=$(git -C "${repo_dir}" rev-parse --verify ":${clash_submodule}" 2>/dev/null) ||
-    [[ ! -e ${clash_checkout}/.git ]] ||
-    ! git -C "${clash_checkout}" cat-file -e "${clash_ref}:src-tauri/Cargo.toml" 2>/dev/null; then
-  printf 'Initialize the pinned Clash Verge source: git submodule update --init -- %s\n' "${clash_submodule}" >&2
-  exit 1
-fi
 mkdir -p "${cache_dir}/downloads" "${output_dir}"
 exec 8>"${output_dir}/.build.lock"
 flock -n 8 || { echo 'A Planux desktop build is already running.' >&2; exit 1; }
@@ -115,13 +107,6 @@ if [[ ! -f ${PLANUX_PLACV_SOURCE_DIR}/CMakeLists.txt ]]; then
   git -C "${placv_checkout}" archive "${placv_ref}" CMakeLists.txt cmake include src | tar -xf - -C "${snapshot}"
   mv -T -- "${snapshot}" "${PLANUX_PLACV_SOURCE_DIR}"
 fi
-export PLANUX_CLASH_VERGE_SOURCE_DIR="${output_dir}/clash-source-${clash_ref}"
-if [[ ! -f ${PLANUX_CLASH_VERGE_SOURCE_DIR}/src-tauri/Cargo.toml ]]; then
-  snapshot=$(mktemp -d "${output_dir}/clash-source.XXXXXX")
-  trap 'rm -rf -- "${snapshot}"' EXIT
-  git -C "${clash_checkout}" archive "${clash_ref}" | tar -xf - -C "${snapshot}"
-  mv -T -- "${snapshot}" "${PLANUX_CLASH_VERGE_SOURCE_DIR}"
-fi
 
 desktop_defconfig="${output_dir}/planux-desktop.defconfig"
 bash "${source_dir}/tools/desktop-config.sh" "$iris" > "${desktop_defconfig}"
@@ -145,7 +130,7 @@ required=(BR2_TOOLCHAIN_USES_GLIBC BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAG
     BR2_PACKAGE_QT6WAYLAND_COMPOSITOR BR2_PACKAGE_QT6BASE_CONCURRENT
     BR2_PACKAGE_LCMS2 BR2_PACKAGE_XCB_UTIL_WM BR2_PACKAGE_LIBINPUT BR2_PACKAGE_SEATD
     BR2_PACKAGE_VULKAN_TOOLS
-    BR2_PACKAGE_WESTON_DRM BR2_PACKAGE_WESTON_VULKAN BR2_PACKAGE_MESA3D_VULKAN_DRIVER_AMD
+    BR2_PACKAGE_XKEYBOARD_CONFIG BR2_PACKAGE_LIBDRM BR2_PACKAGE_LIBXKBCOMMON BR2_PACKAGE_MESA3D_VULKAN_DRIVER_AMD
     BR2_PACKAGE_PLANUX_SESSION BR2_PACKAGE_BASH BR2_PACKAGE_DASH BR2_PACKAGE_QT6BASE_VULKAN
     BR2_PACKAGE_OPENSSH_SERVER BR2_PACKAGE_OPENSSH_KEY_UTILS
     BR2_PACKAGE_SHADOW BR2_PACKAGE_LINUX_PAM BR2_PACKAGE_SEATD_DAEMON BR2_PACKAGE_DBUS
@@ -156,8 +141,7 @@ required=(BR2_TOOLCHAIN_USES_GLIBC BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAG
     BR2_PACKAGE_UTIL_LINUX_UNSHARE BR2_PACKAGE_UTIL_LINUX_BINARIES BR2_PACKAGE_TZDATA
     BR2_PACKAGE_PLANUX_PLADESK BR2_PACKAGE_PLANUX_FREERDP3 BR2_PACKAGE_LIBSECRET
     BR2_PACKAGE_PLANUX_PLACODE BR2_PACKAGE_PLANUX_PLAAGENT_CORE BR2_PACKAGE_PLANUX_PLAAGENT_DESKTOP BR2_PACKAGE_PLANUX_WEBENGINE BR2_PACKAGE_PLANUX_BTOP BR2_PACKAGE_PLANUX_CLASH_VERGE BR2_PACKAGE_PLANUX_PLAFOX
-    BR2_PACKAGE_LIBGTK3_X11 BR2_PACKAGE_WEBKITGTK_WAYLAND
-    BR2_PACKAGE_WEBKITGTK_HTTPS BR2_PACKAGE_WEBKITGTK_SANDBOX
+    BR2_PACKAGE_LIBGTK3_X11
     BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_RADEONSI
     BR2_PACKAGE_MESA3D_GALLIUM_VA BR2_PACKAGE_LIBVA BR2_PACKAGE_FFMPEG
     BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_SOFTPIPE
@@ -175,6 +159,10 @@ for option in "${required[@]}"; do
   }
 done
 
+if grep -Fxq BR2_PACKAGE_WEBKITGTK=y "${output_dir}/.config"; then
+  echo 'Unexpected WebKitGTK dependency in desktop configuration' >&2
+  exit 1
+fi
 source "${source_dir}/tools/package-cache.sh"
 refresh_desktop
 

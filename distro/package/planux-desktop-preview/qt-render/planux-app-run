@@ -8,7 +8,7 @@ case ${1:-} in
     --gpu) action=gpu; set -- qt /bin/dash ;;
 esac
 case ${1:-} in
-    qt|gtk|electron|placode|tauri|webkitgtk|plafox) toolkit=$1; shift ;;
+    qt|gtk|electron|placode|plafox) toolkit=$1; shift ;;
     *) fail 64 'expected toolkit and absolute executable path' ;;
 esac
 case ${1:-} in /*) ;; *) fail 64 'expected absolute executable path' ;; esac
@@ -23,7 +23,6 @@ family=$toolkit
 case $toolkit in
     plafox) family=gtk ;;
     placode) family=electron ;;
-    tauri) family=webkitgtk ;;
 esac
 display=auto
 mode=auto
@@ -151,11 +150,6 @@ if [ "$toolkit" != qt ]; then
             driver_env opengl ;;
     esac
     case $toolkit in
-        tauri|webkitgtk)
-            if { [ "$wsl" = 1 ] && [ "$dmabuf" = true ]; } || [ "$mode" = software ]; then
-                export WEBKIT_DISABLE_DMABUF_RENDERER=${WEBKIT_DISABLE_DMABUF_RENDERER:-1}
-            fi
-            if [ "$mode" = software ]; then export WEBKIT_DISABLE_COMPOSITING_MODE=1; fi ;;
         plafox)
             export LD_LIBRARY_PATH="/usr/lib/plafox${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
             unset PLANUX_PLAFOX_SOFTWARE PLANUX_PLAFOX_NO_DMABUF

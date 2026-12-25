@@ -37,9 +37,13 @@ def main():
                          "qml/QtWebEngine/libqtwebenginequickplugin.so", "resources/icudtl.dat",
                          "resources/v8_context_snapshot.bin", "resources/qtwebengine_resources.pak"):
             required["/usr/lib/plaagent-webengine/" + resource] = False
-        excluded.extend(["/usr/bin/planux-codex", "/usr/share/applications/planux-codex.desktop",
+        excluded.extend(["/usr/bin/weston", "/usr/bin/weston-terminal", "/usr/bin/lock-preview",
+                         "/usr/share/applications/planux-lock-preview.desktop",
+                         "/usr/libexec/planux-run-desktop-shell", "/etc/planux-preview.ini",
+                         "/usr/bin/planux-codex", "/usr/share/applications/planux-codex.desktop",
                          "/usr/share/icons/hicolor/scalable/apps/planux-codex.svg",
-                         "/usr/libexec/planux-codex", "/usr/libexec/planux-codex-web"])
+                         "/usr/libexec/planux-codex", "/usr/libexec/planux-codex-web",
+                         "/usr/bin/verge-mihomo-alpha"])
         for name in ("cmake", "ctest", "cpack"):
             expected_links[f"/usr/bin/{name}"] = f"/opt/planux-dev/bin/{name}"
             required[f"/opt/planux-dev/bin/{name}"] = True
@@ -103,7 +107,7 @@ def main():
             "/usr/libexec/planux-app-run": True,
             "/usr/libexec/planux-app-watch": True,
             "/usr/bin/planux-runtime": True,
-            "/usr/share/planux/runtime/applications/clash-verge.conf": False,
+            "/usr/share/planux/runtime/applications/plaverge.conf": False,
             "/usr/share/applications/plaagent.desktop": False,
             "/usr/share/icons/hicolor/scalable/apps/plaagent.svg": False,
             "/etc/fonts/conf.d/56-planux-ui.conf": False,
@@ -129,9 +133,8 @@ def main():
             "/usr/share/planux/wallpapers/tide-moon.png": False,
             "/usr/bin/lock-session": True,
             "/etc/pam.d/planux-lock": False,
-            "/usr/libexec/planux-run-desktop-shell": True,
-            "/usr/lib/libweston-15/vulkan-renderer.so": False,
-            "/usr/lib/libweston-15/gl-renderer.so": False,
+            "/usr/bin/seatd": True,
+            "/usr/libexec/plaos-greeter-compositor": True,
             "/usr/bin/jq": True,
             "/usr/lib/libvulkan_radeon.so": False,
             "/usr/share/vulkan/icd.d/radeon_icd.json": False,
@@ -161,7 +164,7 @@ def main():
             "/usr/lib/qt6/plugins/platforminputcontexts/libplaos-wayland.so": False,
             "/usr/share/rime-data/pinyin_simp.schema.yaml": False,
             "/usr/share/rime-data/pinyin_simp.dict.yaml": False,
-            "/usr/bin/clash-verge": True,
+            "/usr/libexec/plaverge": True,
             "/usr/libexec/planux-clash-verge": True,
             "/usr/libexec/plaverge-tun": True,
             "/usr/bin/plafox": True,
@@ -176,12 +179,11 @@ def main():
             "/usr/share/applications/plafox.desktop": False,
             "/etc/xdg/mimeapps.list": False,
             "/usr/bin/verge-mihomo": True,
-            "/usr/bin/verge-mihomo-alpha": True,
             "/usr/bin/gsettings": True,
             "/bin/ps": True,
             "/usr/share/glib-2.0/schemas/gschemas.compiled": False,
-            "/usr/share/applications/clash-verge.desktop": False,
-            "/usr/share/icons/hicolor/128x128/apps/clash-verge.png": False,
+            "/usr/share/applications/plaverge.desktop": False,
+            "/usr/share/icons/hicolor/128x128/apps/plaverge.png": False,
             "/usr/lib/plaverge/resources/geosite.dat": False,
             "/usr/lib/plaverge/resources/geoip.dat": False,
             "/usr/lib/plaverge/resources/Country.mmdb": False,
@@ -225,6 +227,7 @@ def main():
         })
         expected_links["/usr/bin/cc"] = "gcc"
         expected_links["/usr/bin/plaverge"] = "../libexec/planux-clash-verge"
+        expected_links["/usr/bin/clash-verge"] = "../libexec/planux-clash-verge"
         expected_links["/lib/firmware/iwlwifi-so-a0-hr-b0-89.ucode"] = "intel/iwlwifi/iwlwifi-so-a0-hr-b0-89.ucode"
         expected_links["/usr/bin/c++"] = "g++"
         expected_links["/usr/bin/nvcc"] = "../local/cuda/bin/nvcc"
@@ -243,6 +246,16 @@ def main():
         def read_text(path):
             return subprocess.run(["debugfs", "-R", f'cat "{path}"', args.image],
                                   capture_output=True, text=True, check=True).stdout
+
+        accounts = {fields[0]: fields for line in read_text("/etc/passwd").splitlines()
+                    if len(fields := line.split(":")) == 7}
+        identities = set()
+        for name in ("plaos-display", "planux-greeter"):
+            account = accounts.get(name)
+            if not account or "0" in account[2:4] or account[2] in identities or account[6] != "/bin/false":
+                failures.append(f"missing or invalid login service account: {name}")
+            else:
+                identities.add(account[2])
 
         for desktop_id, command in (("plaagent", "plaagent"), ("io.remote.rdp", "pladesk")):
             desktop = read_text(f"/usr/share/applications/{desktop_id}.desktop").splitlines()
@@ -281,7 +294,7 @@ def main():
             elf_paths.extend(["/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/libexec/plaagent",
                               "/usr/libexec/pladesk"])
             elf_paths.extend(["/opt/planux-gcc/bin/gcc", "/opt/planux-gcc/bin/g++"])
-            elf_paths.extend(["/usr/lib/placode/placode", "/usr/lib/plafox/plafox", "/usr/bin/clash-verge", "/usr/bin/jq"])
+            elf_paths.extend(["/usr/lib/placode/placode", "/usr/lib/plafox/plafox", "/usr/libexec/plaverge", "/usr/bin/jq"])
         for path in elf_paths:
             binary = Path(directory) / Path(path).name
             subprocess.run(

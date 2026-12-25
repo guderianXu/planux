@@ -7,11 +7,11 @@ working directory, PID and exit status. It does not modify the desktop session.
 - Keep using /usr/libexec/planux-qt-run for standalone Qt Quick applications.
   The wrapper delegates to /usr/libexec/planux-app-run qt.
 - For other applications use /usr/libexec/planux-app-run TOOLKIT /absolute/program
-  followed by the original arguments. Supported profiles are gtk, webkitgtk,
-  tauri, electron, plafox and placode. The last two handle private libraries
+  followed by the original arguments. Supported profiles are gtk, electron,
+  plafox and placode. The last two handle private libraries
   and editor CLI arguments respectively.
-- The plaverge desktop entry and command use the tauri wrapper. Starting the upstream
-  /usr/bin/clash-verge ELF directly bypasses the wrapper.
+- Both plaverge and its clash-verge compatibility command use planux-qt-run
+  to launch the native Qt executable at /usr/libexec/plaverge.
 
 ## Per-invocation settings
 
@@ -28,13 +28,13 @@ On X11 Qt can request OpenGL or software without a Wayland probe.
 Use PLANUX_QT_TRACE=1 for the selected Qt backend and probe details.
 
 Other profiles use toolkit defaults in auto mode. Software mode requests Mesa
-software rendering, disables Electron GPU acceleration and disables WebKitGTK
-compositing in the relevant profiles. OpenGL configures the WSLg Mesa environment
-when available and requests ANGLE GL in Electron. GTK 3, WebKitGTK and Plafox
+software rendering and disables Electron GPU acceleration.
+OpenGL configures the WSLg Mesa environment
+when available and requests ANGLE GL in Electron. GTK 3 and Plafox
 control their own compositor. A driver setting cannot guarantee their backend.
 Explicit Vulkan requests outside Qt Wayland return 69. Invalid options return 64.
 On WSLg the non-Qt profiles remove the shell's private Qt directory and share
-the Mesa library paths. WebKitGTK, Tauri and Plafox honor the WSLg DMA-BUF workaround.
+the Mesa library paths. Plafox honors the WSLg DMA-BUF workaround.
 
 Plafox prefers Wayland when a Wayland display is available. In auto mode it
 respects MOZ_ENABLE_WAYLAND and a requested GDK backend. Hardware WebRender
@@ -67,9 +67,9 @@ These use fixtures. Verify actual devices and rendered windows separately.
 
 The desktop installs profiles under /usr/share/planux/runtime. The runner
 reads defaults/FAMILY.conf then applications/BASENAME.conf, then applies
-per-invocation settings. The family is qt, gtk (including Plafox), electron
-(including Placode) or webkitgtk (including Tauri). BASENAME comes from the
-real executable, for example clash-verge or plaagent. Use one exact key=value
+per-invocation settings. The family is qt, gtk (including Plafox) or electron
+(including Placode). BASENAME comes from the
+real executable, for example plaverge or plaagent. Use one exact key=value
 pair per line. Empty lines and lines starting with # are ignored. Unknown
 settings fail with 64. Files are never evaluated as shell commands.
 
@@ -80,8 +80,8 @@ settings fail with 64. Files are never evaluated as shell commands.
 
 Display and Renderer accept the same values as the environment variables.
 The booleans accept true or false. Isolation applies to non-Qt apps and
-removes the private Plaos Qt path. WSLDisableDMABuf controls DMA-BUF in
-the WSLg profiles above. Software mode still disables DMA-BUF. Readiness
+removes the private Plaos Qt path. WSLDisableDMABuf controls DMA-BUF for
+Plafox on WSLg. Plafox software mode still disables DMA-BUF. Readiness
 and retries require explicit watcher arguments and a cooperating program.
 
     planux-runtime doctor

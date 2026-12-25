@@ -1,5 +1,0 @@
-#!/bin/dash
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/planux-preview}"
-export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
-export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
-exec /usr/bin/plaos-desktop-lock-preview "$@"

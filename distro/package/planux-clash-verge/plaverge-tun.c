@@ -1,5 +1,5 @@
 /* Called by the login supervisor before dropping privileges. This program
- * is never setuid. Only the two packaged cores need to configure routes. */
+ * is never setuid. Only the packaged stable core needs to configure routes. */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <grp.h>
@@ -47,8 +47,7 @@ int main(int argc, char **argv)
     if (!device) return 1;
     cap_t wanted = cap_from_text("cap_net_admin=ep");
     if (!wanted) return 1;
-    bool ok = core_ready("/usr/bin/verge-mihomo", group->gr_gid, prepare, wanted)
-           && core_ready("/usr/bin/verge-mihomo-alpha", group->gr_gid, prepare, wanted);
+    bool ok = core_ready("/usr/bin/verge-mihomo", group->gr_gid, prepare, wanted);
     cap_free(wanted);
     return ok ? 0 : 1;
 }

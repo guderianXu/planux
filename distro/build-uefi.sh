@@ -16,13 +16,8 @@ swap_mib=${PLANUX_UEFI_SWAP_MIB:-}
 for option in "$@"; do
   case "$option" in
     --private-assets) private_assets=1 ;;
-    --plaos|--weston)
-      if [[ -n $session && $session != "${option#--}" ]]; then
-        echo 'Select one desktop session.' >&2
-        exit 2
-      fi
-      session=${option#--} ;;
-    *) echo 'Usage: build-uefi.sh [--private-assets] [--plaos | --weston]' >&2; exit 2 ;;
+    --plaos) session=plaos ;;
+    *) echo 'Usage: build-uefi.sh [--private-assets] [--plaos]' >&2; exit 2 ;;
   esac
 done
 if (( private_assets )); then
@@ -52,8 +47,8 @@ case "${renderer}" in
 esac
 swap_partuuid=741bdfc0-bb8a-4b12-a3dd-2153c3ede29c
 if [[ -n ${swap_mib} ]]; then
-  if [[ $session != plaos ]] || [[ ! ${swap_mib} =~ ^[1-9][0-9]{0,5}$ ]]; then
-    echo 'PLANUX_UEFI_SWAP_MIB requires Plaos and a size from 1 to 999999 MiB.' >&2
+  if [[ ! ${swap_mib} =~ ^[1-9][0-9]{0,5}$ ]]; then
+    echo 'PLANUX_UEFI_SWAP_MIB requires a size from 1 to 999999 MiB.' >&2
     exit 2
   fi
   release_dir="${release_dir%-0.2}-hibernate-0.2"
@@ -92,9 +87,7 @@ fi
 KCONFIG_CONFIG="${kernel_out}/.config" "${kernel_src}/scripts/kconfig/merge_config.sh" \
   -m -O "${kernel_out}" "${source_dir}/board/x86_64/linux.config" \
   "${source_dir}/board/x86_64/linux-uefi.fragment"
-# Leave the diagnostic Weston preview verbose. Keep errors visible at boot.
-console_options=console=tty0
-if [[ $session != weston ]]; then console_options+=' quiet'; fi
+console_options='console=tty0 quiet'
 "${kernel_src}/scripts/config" --file "${kernel_out}/.config" --set-str CMDLINE \
   "root=PARTUUID=${root_partuuid} rootfstype=ext4 rootwait=25 rw ${console_options}${boot_options}"
 # Resolve host tools before Buildroot's target pkg-config enters PATH.
@@ -168,9 +161,7 @@ root_size_mib=7936
 swap_start_mib=$((root_start_mib + root_size_mib))
 truncate -s "${root_size_mib}M" "${stage}/rootfs.ext4"
 resize2fs "${stage}/rootfs.ext4" "${root_size_mib}M"
-if [[ $session != weston ]]; then
-  cp "${kernel_out}/arch/x86/boot/bzImage" "${stage}/overlay/install-kernel.efi"
-fi
+cp "${kernel_out}/arch/x86/boot/bzImage" "${stage}/overlay/install-kernel.efi"
 python3 "${source_dir}/tools/update-uefi-rootfs.py" "${stage}/rootfs.ext4" "${stage}/overlay" "${kernel_release}"
 e2fsck -fn "${stage}/rootfs.ext4"
 

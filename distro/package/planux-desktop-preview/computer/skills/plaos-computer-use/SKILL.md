@@ -10,7 +10,7 @@ description: 在 Planux 的 Plaos 独立工作区验证刚编译的项目桌面�
 ## 进入工作区
 
 - 验证刚编译的本地程序时，优先使用 PlaAgent 的 `plaos_open_project`（MCP 工具名 `open_project`），传入当前项目内的相对路径，例如 `executable="build/myapp"`。先完成编译，再启动可执行的 ELF 文件。此入口不接受命令行、脚本、符号链接或项目外路径。使用项目根目录作为工作目录，设置和缓存放在临时目录。程序仍具有当前用户的文件和网络权限。
-- 普通命令环境不提供主桌面的 Wayland 连接。不要自行启动 Weston、查找主桌面套接字或给命令补上主桌面环境变量。若找不到项目工具，检查是否为 PlaAgent 本地可写项目、桌面控制是否启用、服务是否就绪。
+- 普通命令环境不提供主桌面的 Wayland 连接。不要自行启动其他合成器、查找主桌面套接字或给命令补上主桌面环境变量。若找不到项目工具，检查是否为 PlaAgent 本地可写项目、桌面控制是否启用、服务是否就绪。
 - 项目预览支持 Wayland 共享内存，以及驱动允许时通过 DMA-BUF 提交的 Vulkan 画面。SDL3 和 Vulkan 程序也应先用 `plaos_open_project` 实测，等待首帧后截图验证。若工作区提前退出，仅报告实际错误和未验证项。不能仅凭窗口消失判断显卡不支持 Vulkan，也不能把进程启动成功当成画面验收通过。
 
 - PlaAgent 和 `plaagent-computer` 默认授权临时工作区。先查找 `plaos` 的 `open`、`status` 和 `screenshot`。缺少工具时，提示用户检查 Wayland 和桌面控制连接。若已关闭，可在桌面菜单选择“启用控制”，或在 Wayland 终端运行 `plaagent-computer`。切换连接会关闭临时工作区。不要擅自改配置、启动第二个 PlaAgent 或改用主桌面输入。

@@ -27,7 +27,7 @@ for variant in archive cli standard iris; do
     for package in PLANUX_PLAAGENT_CORE PLANUX_BTOP LIBCAP QT6BASE_NETWORK BUBBLEWRAP OPENSSL DASH; do
         grep -qx "BR2_PACKAGE_$package=y" "$tmp/$variant/.config" || { echo "$variant missing $package"; exit 1; }
     done
-    vars=$("${make_br[@]}" printvars VARS='RUSTC_TARGET_NAME MESA3D_CONF_OPTS MESA3D_FINAL_DEPENDENCIES GNU_TARGET_NAME PLANUX_CLASH_VERGE_TRIPLE PLANUX_NVIDIA_VERSION WESTON_CONF_OPTS QT6BASE_CONF_OPTS')
+    vars=$("${make_br[@]}" printvars VARS='RUSTC_TARGET_NAME MESA3D_CONF_OPTS MESA3D_FINAL_DEPENDENCIES GNU_TARGET_NAME PLANUX_CLASH_VERGE_FINAL_DEPENDENCIES PLANUX_NVIDIA_VERSION QT6BASE_CONF_OPTS')
     [[ $vars == *"GNU_TARGET_NAME=x86_64-buildroot-linux-gnu"* ]]
     deps=$("${make_br[@]}" planux-plaagent-core-show-recursive-depends)
     if grep -Eq '(^| )(host-)?(cargo|rust|rustc|rust-bin|ripgrep)( |$)' <<< "$deps"; then
@@ -41,6 +41,13 @@ for variant in archive cli standard iris; do
         continue
     fi
     [[ $vars == *"RUSTC_TARGET_NAME=x86_64-unknown-linux-gnu"* ]] # Other desktop packages use Rust.
+    if grep -Eq '^BR2_PACKAGE_(WESTON[^=]*|SEATD_BUILTIN)=y$' "$tmp/$variant/.config"; then
+        echo "Unexpected development compositor or in-process seat backend in $variant" >&2
+        exit 1
+    fi
+    for symbol in PLANUX_GREETER QT6WAYLAND_COMPOSITOR SEATD_DAEMON LIBINPUT XKEYBOARD_CONFIG; do
+        grep -qx "BR2_PACKAGE_$symbol=y" "$tmp/$variant/.config"
+    done
     grep -qx BR2_PACKAGE_BASH=y "$tmp/$variant/.config"
     grep -qx BR2_PACKAGE_PLANUX_PLAAGENT_DESKTOP=y "$tmp/$variant/.config"
     if grep -qx 'BR2_PACKAGE_GDAL=y' "$tmp/$variant/.config"; then
@@ -54,15 +61,14 @@ for variant in archive cli standard iris; do
         echo "Unexpected secondary graphics driver in $variant" >&2
         exit 1
     fi
-    for token in -Drenderer-vulkan=true -Drenderer-gl=true \
-            -DFEATURE_vulkan=ON host-python-glslang -Dvulkan-manifest-per-architecture=false; do
+    for token in -DFEATURE_vulkan=ON host-python-glslang -Dvulkan-manifest-per-architecture=false; do
         [[ $vars == *"$token"* ]] || { echo "$variant missing $token" >&2; exit 1; }
     done
     grep -qx BR2_PACKAGE_VULKAN_TOOLS=y "$tmp/$variant/.config"
     grep -qx BR2_PACKAGE_QT6BASE_WIDGETS=y "$tmp/$variant/.config"
     grep -qx 'BR2_GCC_VERSION="15.3.0"' "$tmp/$variant/.config"
     grep -qx BR2_TOOLCHAIN_BUILDROOT_CXX=y "$tmp/$variant/.config"
-    [[ $vars == *"PLANUX_CLASH_VERGE_TRIPLE=x86_64-unknown-linux-gnu"* ]]
+    [[ $vars == *qt6declarative* && $vars != *webkitgtk* ]]
     grep -qx BR2_SYSTEM_BIN_SH_DASH=y "$tmp/$variant/.config"
     for package in PLANUX_PLACODE LIBNSS CUPS XLIB_LIBXDAMAGE XLIB_LIBXCOMPOSITE \
                    PLANUX_PLAFOX PLANUX_DBUSMENU PLANUX_CLASH_VERGE PLANUX_NVIDIA PLANUX_CUDA \

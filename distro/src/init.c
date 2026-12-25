@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <glob.h>
 #include <linux/vt.h>
+#include <mntent.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -106,7 +107,6 @@ static const char *desktop_session(char *cmdline, int desktop_installed)
     for (char *arg = strtok_r(cmdline, " \t", &save); arg;
          arg = strtok_r(NULL, " \t", &save)) {
         if (!strcmp(arg, "planux.desktop=plaos")) session = "plaos";
-        if (!strcmp(arg, "planux.desktop=weston")) session = "weston";
     }
     if (session) return session;
     // The command-line profile shares this init and has no desktop launcher.
@@ -129,7 +129,7 @@ static void open_console(const char *device)
     if (fd > 2) close(fd);
 }
 
-static pid_t start_desktop_preview(const char *session)
+static pid_t start_desktop(const char *session)
 {
     const char *launcher = "/usr/bin/desktop-preview";
     if (access(launcher, X_OK) < 0) return -1;
@@ -138,10 +138,10 @@ static pid_t start_desktop_preview(const char *session)
     if (pid == 0) {
         open_console("/dev/tty1");
         execl(launcher, launcher, session, (char *)NULL);
-        perror("init: desktop preview");
+        perror("init: desktop");
         _exit(127);
     }
-    if (pid < 0) perror("init: fork desktop preview");
+    if (pid < 0) perror("init: fork desktop");
     return pid;
 }
 
@@ -155,6 +155,39 @@ static void show_native_console(void)
     if (ioctl(fd, VT_ACTIVATE, 1) < 0)
         perror("init: activate console");
     close(fd);
+}
+
+// sync() alone does not close an NTFS volume. Re-read the mount table on
+// retries so nested mounts and applications exiting after SIGTERM get time.
+static void unmount_ntfs_media(const char *table)
+{
+    for (int attempt = 0; attempt <= 30; ++attempt) {
+        FILE *fp = setmntent(table, "r");
+        if (!fp) {
+            perror("init: open mount table");
+            return;
+        }
+        int retry = 0;
+        struct mntent entry;
+        char buffer[32768];
+        while (getmntent_r(fp, &entry, buffer, sizeof(buffer))) {
+            const char *path = entry.mnt_dir;
+            if (strcmp(entry.mnt_type, "ntfs3") ||
+                (strncmp(path, "/run/media/", 11) && strncmp(path, "/media/", 7)))
+                continue;
+            if (umount2(path, UMOUNT_NOFOLLOW) == 0) continue;
+            if (errno == ENOENT || errno == EINVAL) continue;
+            if ((errno == EBUSY || errno == EINTR) && attempt < 30) {
+                retry = 1;
+                continue;
+            }
+            fprintf(stderr, "init: cannot unmount %s: %s\n", path, strerror(errno));
+        }
+        if (ferror(fp)) perror("init: read mount table");
+        endmntent(fp);
+        if (!retry) break;
+        usleep(100000);
+    }
 }
 
 static void finish_shutdown(pid_t shell_pid, pid_t power_pid, pid_t proxy_pid,
@@ -171,6 +204,7 @@ static void finish_shutdown(pid_t shell_pid, pid_t power_pid, pid_t proxy_pid,
         kill(-shell_pid, SIGTERM);
         kill(shell_pid, SIGTERM);
     }
+    unmount_ntfs_media("/proc/self/mounts");
     sync();
     int command = shutdown_mode == 2 ? RB_AUTOBOOT : RB_POWER_OFF;
     fprintf(stderr, "Planux: %s\n", shutdown_mode == 2 ? "rebooting" :
@@ -205,7 +239,7 @@ int main(void)
         cmdline[0] = '\0';
     }
     const char *session = desktop_session(cmdline, access("/usr/bin/desktop-preview", X_OK) == 0);
-    int desktop_boot = session && strcmp(session, "weston") != 0;
+    int desktop_boot = session != NULL;
     pid_t proxy_pid = start_default_proxy();
     if (sethostname("planux", 6) < 0) perror("init: hostname");
     if (!desktop_boot) puts("Planux 0.2");
@@ -227,7 +261,7 @@ int main(void)
     }
     if (power_pid < 0) perror("init: fork planux-powerd");
     if (session) start_system_bus();
-    pid_t desktop_pid = session ? start_desktop_preview(session) : -1;
+    pid_t desktop_pid = session ? start_desktop(session) : -1;
     if (!desktop_boot && desktop_pid < 0) show_native_console();
 
     pid_t shell_pid = -1;
@@ -235,7 +269,7 @@ int main(void)
         if (desktop_boot) {
             if (desktop_pid < 0) {
                 sleep(1);
-                desktop_pid = start_desktop_preview(session);
+                desktop_pid = start_desktop(session);
                 continue;
             }
             pid_t finished = waitpid(-1, NULL, 0);
@@ -252,7 +286,7 @@ int main(void)
             continue;
         }
         if (shell_pid == 0) {
-            open_console(desktop_pid > 0 ? "/dev/tty2" : "/dev/tty1");
+            open_console("/dev/tty1");
             setenv("PATH", "/bin:/sbin:/usr/bin:/usr/sbin", 1);
             setenv("HOME", "/data", 1);
             setenv("LANG", "C.UTF-8", 0);
@@ -276,13 +310,6 @@ int main(void)
             if (finished == proxy_pid) {
                 fprintf(stderr, "init: local proxy exited\n");
                 proxy_pid = -1;
-            }
-            if (finished == desktop_pid && finished > 0) {
-                fprintf(stderr, "init: desktop preview exited\n");
-                desktop_pid = -1;
-                show_native_console();
-                kill(-shell_pid, SIGTERM);
-                kill(shell_pid, SIGTERM);
             }
             if (finished < 0 && errno != EINTR) {
                 perror("init: waitpid");

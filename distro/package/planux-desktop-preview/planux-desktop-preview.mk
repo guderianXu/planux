@@ -158,12 +158,12 @@ define PLANUX_DESKTOP_PREVIEW_INSTALL_LOCK_LAUNCHER
 		$(TARGET_DIR)/etc/fonts/conf.d/56-planux-ui.conf
 	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/planux-run-plaos \
 		$(TARGET_DIR)/usr/libexec/planux-run-plaos
+	# Incremental installs can retain the retired toolkit profile.
+	$(RM) $(TARGET_DIR)/usr/share/planux/runtime/defaults/webkitgtk.conf
 	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/audio/planux-audio \
 		$(TARGET_DIR)/usr/libexec/planux-audio
 	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/planux-plaos-shell \
 		$(TARGET_DIR)/usr/libexec/planux-plaos-shell
-	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/lock-preview \
-		$(TARGET_DIR)/usr/bin/lock-preview
 	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/lock-session \
 		$(TARGET_DIR)/usr/bin/lock-session
 	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/planux-lock.pam \

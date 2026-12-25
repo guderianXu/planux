@@ -6,12 +6,12 @@ src=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
-for script in planux-app-run planux-app-watch planux-runtime; do
+for script in planux-app-run planux-app-watch planux-runtime planux-qt-run; do
     sed -e "s|/usr/share/planux/runtime|$tmp/runtime|g" -e "s@/usr/libexec/@$tmp/@g" -e "s@/usr/lib/plaos-wsl/gpu@$tmp/gpu@g" \
         "$src/package/planux-desktop-preview/qt-render/$script" > "$script"
 done
 for wrapper in clash-verge/planux-clash-verge placode/placode plafox/plafox; do
-    sed -e "s|/usr/share/planux/runtime|$tmp/runtime|g" -e "s@/usr/libexec/@$tmp/@g" -e "s@/usr/bin/clash-verge@$tmp/app@g" \
+    sed -e "s|/usr/share/planux/runtime|$tmp/runtime|g" -e "s@/usr/libexec/plaverge@$tmp/app@g" -e "s@/usr/libexec/@$tmp/@g" \
         -e "s@/usr/lib/placode/placode@$tmp/app@g" -e "s@/usr/lib/plafox/plafox@$tmp/app@g" \
         "$src/package/planux-$wrapper" > "${wrapper##*/}"
 done
@@ -20,7 +20,7 @@ touch gpu/50_mesa.json
 cat >app <<'APP'
 #!/bin/dash
 printf '%s\n' "${LD_LIBRARY_PATH:-}|${GDK_BACKEND:-}|${QT_QPA_PLATFORM:-}|${MOZ_ENABLE_WAYLAND:-}"
-printf '%s\n' "${WEBKIT_DISABLE_DMABUF_RENDERER:-}|${LIBGL_ALWAYS_SOFTWARE:-}|${ELECTRON_RUN_AS_NODE:-}|${__EGL_VENDOR_LIBRARY_FILENAMES:-}"
+printf '%s\n' "${LIBGL_ALWAYS_SOFTWARE:-}|${ELECTRON_RUN_AS_NODE:-}|${__EGL_VENDOR_LIBRARY_FILENAMES:-}"
 printf '<%s>' "$@"
 APP
 cat >client <<'APP'
@@ -46,13 +46,13 @@ run=("$tmp/planux-app-run")
 wsl=(PLANUX_DESKTOP=plaos-wsl LD_LIBRARY_PATH=/usr/lib/plaos-wsl:/opt/lib)
 args=('中 文' '' '--foo')
 want='<中 文><><--foo>'
-actual=$("${base[@]}" "${wsl[@]}" PLANUX_APP_DISPLAY=wayland ./planux-clash-verge "${args[@]}")
-[[ $actual == "$tmp/gpu:/usr/lib/wsl/lib:/opt/lib|wayland||
-1|||$tmp/gpu/50_mesa.json
+actual=$("${base[@]}" QT_QUICK_BACKEND=software PLANUX_APP_DISPLAY=wayland ./planux-clash-verge "${args[@]}")
+[[ $actual == "||wayland|
+||
 $want" ]]
 actual=$("${base[@]}" PLANUX_APP_DISPLAY=xwayland ./plafox "${args[@]}")
 [[ $actual == "/usr/lib/plafox|x11||0
-|||
+||
 $want" ]]
 plafox_env() {
     "${base[@]}" "$@" "${run[@]}" plafox /bin/dash -c \
@@ -70,17 +70,17 @@ echo WSLDisableDMABuf=false > runtime/defaults/gtk.conf
 rm runtime/defaults/gtk.conf
 actual=$("${base[@]}" PLANUX_APP_DISPLAY=xwayland PLANUX_APP_RENDERER=software ./placode "${args[@]}")
 [[ $actual == "|x11||
-|1|1|
+1|1|
 </usr/lib/placode/resources/app/out/cli.js><--ozone-platform=x11><--disable-gpu>$want" ]]
 actual=$("${base[@]}" PLANUX_APP_RENDERER=opengl "${run[@]}" electron "$tmp/app" "${args[@]}")
 [[ $actual == *"<--use-gl=angle><--use-angle=gl>$want" ]]
 actual=$("${base[@]}" "${run[@]}" gtk "$tmp/app" "${args[@]}")
 [[ $actual == "|||
-|||
+||
 $want" ]]
-actual=$("${base[@]}" PLANUX_APP_RENDERER=software "${run[@]}" webkitgtk "$tmp/app" "${args[@]}")
+actual=$("${base[@]}" PLANUX_APP_RENDERER=software "${run[@]}" gtk "$tmp/app" "${args[@]}")
 [[ $actual == "|||
-1|1||
+1||
 $want" ]]
 actual=$("${base[@]}" PLANUX_APP_DISPLAY=xwayland "${run[@]}" qt "$tmp/app" "${args[@]}")
 [[ $actual == *'|xcb|'* ]]
@@ -90,7 +90,11 @@ status() {
     "${base[@]}" "$@" >out 2>err || rc=$?
     if [[ $rc != "$expected" ]]; then cat err >&2; echo "expected $expected got $rc" >&2; exit 1; fi
 }
-status 69 PLANUX_APP_RENDERER=vulkan "${run[@]}" tauri "$tmp/app"
+status 69 PLANUX_APP_RENDERER=vulkan "${run[@]}" gtk "$tmp/app"
+for removed in webkitgtk tauri; do
+    status 64 "${run[@]}" "$removed" "$tmp/app"
+    status 64 "${run[@]}" --inspect "$removed" "$tmp/app"
+done
 status 69 DISPLAY= PLANUX_APP_DISPLAY=xwayland "${run[@]}" gtk "$tmp/app"
 status 64 "${run[@]}" gtk relative
 status 64 PLANUX_APP_RENDERER=bad "${run[@]}" qt "$tmp/app"
@@ -117,11 +121,11 @@ echo 'Renderer=$(touch unexpected)' >runtime/applications/app.conf
 status 64 ./planux-app-run gtk "$tmp/app"
 [[ ! -e unexpected ]]
 rm runtime/applications/app.conf
-echo 'WSLDisableDMABuf=false' >runtime/applications/clash-verge.conf
+echo 'Renderer=software' >runtime/applications/plaverge.conf
 ./planux-runtime inspect clash-verge >inspect.out || [[ $? == 1 ]]
 ./planux-runtime inspect plaverge >plaverge.out || [[ $? == 1 ]]
 cmp inspect.out plaverge.out
-grep -q 'wslDisableDMABuf=false' inspect.out
+grep -q 'profile=plaverge toolkit=qt family=qt .*renderer=software' inspect.out
 mv gpu/50_mesa.json gpu/disabled
 actual=$("${base[@]}" PLANUX_DESKTOP=plaos-wsl ./planux-app-run gtk /usr/bin/env)
 grep -qx 'GALLIUM_DRIVER=d3d12' <<<"$actual"

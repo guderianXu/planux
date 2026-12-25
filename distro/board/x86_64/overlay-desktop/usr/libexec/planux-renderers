@@ -17,12 +17,7 @@ card_ready() {
             break
         fi
     done
-    case "$driver" in
-        '') return 1 ;;
-        amdgpu) icd=radeon ;;
-        i915|xe) icd=intel ;;
-        *) icd=$driver ;;
-    esac
+    [ -n "$driver" ] || return 1
     for node in "$card"/device/drm/renderD[0-9]*; do
         [ -d "$node" ] && [ -r "/dev/dri/${node##*/}" ] && [ -w "/dev/dri/${node##*/}" ] || continue
         for connector in "$card"-*/status; do
@@ -47,7 +42,6 @@ display_ready() {
         fi
         display=${card##*/}
         selected_driver=$driver
-        selected_icd=$icd
         selected_node=$render_node
     done
     [ -n "$display" ] || return 1
@@ -64,32 +58,6 @@ renderer_preference() {
         case "$argument" in planux.render=*) requested=${argument#planux.render=} ;; esac
     done
     set +f
-}
-
-select_renderers() {
-    renderer_preference
-    display=
-    unset PLANUX_RENDER_NODE
-    renderers=pixman
-    reason=selected-software
-    case "$requested" in
-        auto)
-            reason=auto-software
-            if display_ready; then
-                reason=auto-$selected_driver
-                renderers="$1 pixman"
-                # The compositor tests device support on its actual DRM fd.
-                if [ "$selected_driver" = multi ] || [ -s "/usr/share/vulkan/icd.d/${selected_icd}_icd.json" ]; then
-                    renderers="vulkan $renderers"
-                fi
-            fi ;;
-        gpu) renderers="vulkan $1 pixman"; reason=gpu-requested ;;
-        software) ;;
-        *) echo 'Planux: invalid renderer preference, using software' >&2
-           requested=software ;;
-    esac
-    export PLANUX_RENDERER_REQUESTED="$requested"
-    export PLANUX_RENDERER_REASON="$reason"
 }
 
 # A stuck graphics initialization may ignore SIGTERM. Reap each failed

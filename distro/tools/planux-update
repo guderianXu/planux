@@ -17,7 +17,7 @@ APPS = {
 }
 # Include source consumers as well as declared Buildroot dependencies.
 SHELL = ('planux-desktop-preview', 'planux-plaagent-desktop', 'planux-pladesk', 'planux-player')
-DESKTOP = {'plaos': SHELL, 'placv': ('planux-placv', *SHELL)}
+DESKTOP = {'plaos': (*SHELL, 'planux-greeter'), 'placv': ('planux-placv', *SHELL)}
 PACKAGES = {'planux-player': ('planux-player',)}
 for group in APPS.values():
     for package in group:
@@ -28,16 +28,20 @@ def classify(path):
     if path.startswith(('docs/', 'distro/docs/', 'distro/tests/')) or path in (
             'AGENTS.md', 'distro/README.md', 'distro/tools/planux-update'):
         return 'none', ()
+    if path.startswith('3rdparty/plaos/linux-desktop/greeter-compositor/'):
+        return 'desktop', ('planux-greeter',)
     if path.startswith('3rdparty/'):
         name = path.split('/')[1]
         if name in APPS:
             return 'app', APPS[name]
         if name in DESKTOP:
             return 'desktop', DESKTOP[name]
+    if path.startswith('distro/src/plaverge/'):
+        return 'app', ('planux-clash-verge',)
     if path.startswith('distro/qt-common/'):
-        return 'desktop', SHELL
+        return 'desktop', (*SHELL, 'planux-clash-verge')
     if path.startswith('distro/window-style/'):
-        return 'desktop', (*SHELL, 'planux-greeter', 'planux-plafox', 'planux-clash-verge')
+        return 'desktop', (*SHELL, 'planux-greeter', 'planux-plafox')
     if path.startswith('distro/package/'):
         package = path.split('/')[2]
         # Build recipes can change dependencies, ownership and install paths.

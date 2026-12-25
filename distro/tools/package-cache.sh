@@ -134,7 +134,7 @@ refresh_desktop() {
         recipe+=" $(input_digest "$source_dir/src/desktop-account.h")" ;;
     esac
     case "$package" in
-      planux-clash-verge) refresh_package "$package" "$recipe" "$clash_ref" "$style" ;;
+      planux-clash-verge) refresh_package "$package" "$recipe" "$(input_digest "$source_dir/src/plaverge")" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-desktop-preview) refresh_package "$package" "$recipe" "$desktop_ref" "$style" "$qt" "$placv_ref" "$placv_inputs" \
         "$(input_digest "$source_dir/qt-common")" "$(input_digest "$source_dir/package/planux-portal/plaos-portals.conf")" ;;
       planux-plaagent-desktop) refresh_package "$package" "$recipe" "$plaagent_ref" "$(input_digest "$PLANUX_PLAAGENT_SOURCE_DIR")" "$desktop_ref" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
@@ -142,6 +142,7 @@ refresh_desktop() {
       planux-refind) refresh_package "$package" "$recipe" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-OnDark.svg")" ;;
       planux-greeter) refresh_package "$package" "$recipe" "$style" \
+        "$(input_digest "$source_dir/../3rdparty/plaos/linux-desktop/greeter-compositor")" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-Intro.svg")" ;;
       planux-placode) refresh_package "$package" "$recipe" "$placode_ref" ;;
       *) refresh_package "$package" "$recipe" ;;
@@ -163,12 +164,8 @@ refresh_desktop() {
   done
   features=$(grep -E '^BR2_PACKAGE_(SEATD|SYSTEMD_LOGIND)' "$output_dir/.config")
   refresh_package seatd "$features"
-  if grep -qx BR2_PACKAGE_WESTON=y "$output_dir/.config"; then
-    features=$(grep -E '^BR2_PACKAGE_(WESTON|MESA3D_VULKAN_DRIVER=|VULKAN_LOADER=)' "$output_dir/.config")
-    refresh_package weston "$features"
-  fi
 
-  # Track optional features selected indirectly by GTK and WebKit.
+  # Track optional features selected indirectly by desktop applications.
   for package in cairo harfbuzz libxml2 freetype libcurl ffmpeg; do
     case "$package" in
       cairo) features=CAIRO ;;

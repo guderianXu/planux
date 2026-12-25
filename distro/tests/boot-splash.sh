@@ -95,17 +95,14 @@ exit 0
 EOF
 printf '%s\n' 'echo network-start >&2' > planux-wired
 printf '%s\n' '#!/bin/dash' 'exit "${UDEV_STATUS:-0}"' > udevadm
-ln -s /bin/true udevd
-chmod +x planux-* udevadm
+printf '%s\n' '#!/bin/dash' 'exit 0' > udevd
+chmod +x planux-* udevadm udevd
 check_launch() {
     rm -f playing concurrent boot.log
     local result=0
     EXPECT_SPLASH="$2" UDEV_STATUS="$3" timeout 3 dash -eu launch "$1" >console 2>&1 || result=$?
     [[ $result == "$4" ]]
-    if [[ $1 == weston ]]; then
-        grep -qx device-warning console
-        [[ ! -e boot.log ]]
-    elif [[ ! -S control ]]; then
+    if [[ ! -S control ]]; then
         [[ ! -s console ]]
         grep -qx device-start boot.log
         grep -qx device-warning boot.log
@@ -130,7 +127,6 @@ echo 30 > hda
 check_launch plaos yes 0 0
 grep -qx 30 hda
 check_launch plaos yes 7 7
-check_launch weston no 0 0
 python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("control")'
 check_launch plaos no 7 0
 rm control planux-boot-splash

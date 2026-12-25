@@ -80,7 +80,7 @@ creating a bootable UEFI disk image.
 
 ```powershell
 git submodule update --init --recursive -- 3rdparty/plaagent
-git submodule update --init -- 3rdparty/placode 3rdparty/pladesk 3rdparty/plafox 3rdparty/plaos 3rdparty/placv 3rdparty/clash-verge-rev 3rdparty/open-gpu-kernel-modules
+git submodule update --init -- 3rdparty/placode 3rdparty/pladesk 3rdparty/plafox 3rdparty/plaos 3rdparty/placv 3rdparty/open-gpu-kernel-modules
 wsl.exe --exec bash /mnt/e/code/planux/distro/build-desktop.sh
 ```
 
@@ -89,11 +89,10 @@ The desktop profile builds Qt 6.12.0 and the C++/QML shell from the
 [PlaCV](https://github.com/guderianXu/placv) for TIFF windows and pyramid caches.
 The desktop includes the CPU shared library, headers and CMake package for
 `find_package(PlaCV CONFIG REQUIRED)` and `placv::placv`. The checkout needs
-read access to the private PlaCV and Placode submodules. One desktop
-filesystem includes Plaos and Weston. The default build publishes to
-`release/desktop-nvidia-0.2`. Planux starts native Plaos by default. The
-UEFI builder accepts `--plaos` and `--weston` for the development preview.
-The last recognized `planux.desktop=plaos|weston` option wins.
+read access to the private PlaCV and Placode submodules. The default build
+publishes to `release/desktop-nvidia-0.2`. The desktop uses native Plaos for
+both login and the authenticated session. The UEFI builder still accepts
+`--plaos` for scripts that request the explicit output name.
 
 The desktop configuration defaults to GCC and G++ 15.3.0 for `cc` and
 `c++`. It uses the matching Linux x86-64 Buildroot SDK drivers with the
@@ -118,7 +117,7 @@ It leaves the running desktop and system images untouched. The full system
 builder still needs the separate Linux host prerequisites listed above.
 
 The desktop account uses Bash for interactive terminals with Readline Tab
-completion. System scripts keep Dash at `/bin/sh`. Weston hosts the greeter.
+completion. System scripts keep Dash at `/bin/sh`. Plaos hosts the greeter.
 If Vulkan fails before the first confirmed frame, Plaos retries once with
 native software rendering.
 An established session always returns to the login supervisor on exit.
@@ -191,11 +190,10 @@ DRM drivers. NVIDIA hardware uses the official driver only.
 On the first Plaos launch, the Moonveil splash runs alongside
 device discovery. It puts the active tty1 in graphics mode, paints the full
 background on each compatible 32-bit framebuffer and refreshes it after
-display changes. The launcher stops it and restores text mode before Weston
-starts, even if the intro is still playing. A missing framebuffer skips the
+display changes. The launcher stops it and restores text mode before the Plaos login
+compositor starts, even if the intro is still playing. A missing framebuffer skips the
 artwork. Device discovery logs go to `/run/planux-boot.log` and the login
-compositor writes to `/run/planux-greeter-compositor/weston.log`.
-The explicit Weston development preview keeps its console output.
+compositor writes to `/run/plaos-greeter.log`.
 To check the animation without building an image, run
 `bash distro/tests/boot-splash.sh` from the repository root on a Linux host
 with Qt 6 SVG. An optional output directory receives six seconds of preview frames.
@@ -257,12 +255,15 @@ Qt view, independent of the hardware cursor plane and desktop theme.
 
 After completion, restart and remove the USB drive when the display goes
 dark. Set the local username and password on first boot from the internal
-disk. Ending a desktop session returns to the greeter. The explicit Weston
-development preview still runs as root and provides a local root console.
+disk. Ending a desktop session returns to the greeter.
 
-Run `bash distro/tests/greeter.sh` and `bash distro/tests/desktop-login.sh`
+Run `bash distro/tests/greeter.sh`, `bash distro/tests/greeter-seat.sh` and
+`bash distro/tests/desktop-login.sh`
 to exercise the UI, synthetic partition plans, confirmation protocol and
 trial handoff without building an image or writing to a disk device.
+The greeter CMake option `-DPLANUX_TEST_GREETER=ON` also enables a CTest
+that renders all three pages in an isolated Plaos login compositor and
+checks keyboard input against a simulated authentication broker.
 
 For a local image with private UI resources, place the owner's ZIP under
 `desktop-source/releases/private-ui-assets-27.0.1-26A434/`. The UEFI
@@ -331,31 +332,19 @@ USB drive that fits the expanded image.
 
 ### Desktop rendering
 
-With `PLANUX_UEFI_RENDERER=auto`, Weston selects a GPU with a
-connected display and an accessible render node. They ignore disconnected
+With `PLANUX_UEFI_RENDERER=auto`, Plaos prefers a GPU with a
+connected display and an accessible render node. It ignores disconnected
 cards. When several cards drive displays, the compositor manages routing.
 The compositor checks Vulkan support on the actual device. Planux includes
 NVIDIA's official Vulkan driver and Mesa RADV for AMD. For Intel, set
 `PLANUX_DESKTOP_INTEL_IRIS=1` on both desktop and UEFI build commands
 to include Crocus, Iris and ANV.
 
-| Component | First choice | First fallback | Software |
-| --- | --- | --- | --- |
-| Weston preview | Vulkan | GL | Pixman |
-| Qt Quick Shell under Weston | Vulkan/QRhi | OpenGL | Qt Quick software |
-| Native Plaos compositor and Shell | Vulkan/QRhi | Native software | Explicit software mode |
-
-Under Weston, Qt starts at the compositor's selected tier.
-The Shell validates its graphics API and Vulkan device internally and reports
-its first desktop frame to the launcher. Qt can retry inside the existing
-session. After startup a Shell failure does not trigger compositor fallback.
-Pixman sessions disable WebKit DMA-BUF. Login and lock UIs retain software
-rendering. Native Plaos also verifies compositor presentation before accepting
-a session.
-
-If no usable display GPU is found, Weston defaults to software. Set `PLANUX_UEFI_RENDERER=gpu` to attempt acceleration
-explicitly or `PLANUX_UEFI_RENDERER=software` for recovery. Both sessions also
-accept `auto`, `gpu` or `software` in `/etc/planux-renderer`. A kernel option
+The login compositor and lock UI use software rendering. After authentication,
+Plaos checks both compositor presentation and the Shell's first frame. A
+Vulkan startup failure triggers a native software retry. Set
+`PLANUX_UEFI_RENDERER=gpu` to request acceleration explicitly or
+`PLANUX_UEFI_RENDERER=software` for recovery. The desktop accepts `auto`, `gpu` or `software` in `/etc/planux-renderer`. A kernel option
 such as `planux.render=software` takes priority. Use `doctor` to see the
 selected compositor and Shell backends and the last fallback reason.
 
@@ -411,7 +400,7 @@ driving the desktop.
 Run `bash distro/tests/desktop-policy.sh` to verify session selection,
 shared paths and cache invalidation without building an image.
 Run `bash distro/tests/nvidia.sh` for the Buildroot configurations and
-Weston and Qt fallback tests. The latter also run separately with
+native display selection tests. The latter also run separately with
 `bash distro/tests/desktop-renderers.sh`. `bash distro/tests/nvidia-startup.sh` simulates PCI binding
 and driver initialization failures. With the official archive in the Buildroot download cache,
 `bash distro/tests/nvidia-userspace.sh` verifies firmware and loads the
@@ -428,8 +417,7 @@ The top bar shows 拼音 or ABC. Both the input menu and the configured
 shortcut (Ctrl+Space or Caps Lock by default) select the active input source.
 ABC releases the Rime sessions and passes physical keys through. Selecting
 Pinyin starts a fresh session. The user dictionary lives in
-`~/.local/share/plaos-linux/ime/rime`. The Weston preview
-does not run the Plaos compositor or its input method.
+`~/.local/share/plaos-linux/ime/rime`.
 
 The desktop follows the [Planux and Plaos window and menu convention](../docs/desktop-conventions.md).
 
@@ -507,12 +495,10 @@ automatic selection tries Vulkan, then OpenGL/EGL, then software rendering.
 Run `PLANUX_QT_TRACE=1 plaagent` to inspect the selected backend and GPU.
 The standalone `--web` service skips display and graphics probes.
 
-On a Vulkan session, PlaAgent loads the private Qt WebEngine runtime from
-`/usr/lib/plaagent-webengine` for inline HTTP and HTTPS tabs. Each conversation
-has its own in-memory browser profile. Right-click a link to open it in the
-default browser. Local document previews continue to use WebKitGTK. Missing
-WebEngine modules, other graphics backends and `PLAAGENT_WEBENGINE=webkit`
-select the WebKitGTK compatibility path.
+PlaAgent loads the private Qt WebEngine runtime from
+`/usr/lib/plaagent-webengine` for HTTP(S) tabs, diagrams and document previews.
+Each conversation has an in-memory browser profile. Right-click a link to use
+the external browser. WebKitGTK is not a desktop build dependency.
 
 When updating Qt, match the WebEngine and add-on modules to the system Qt
 version and update both archive hashes in `package/planux-webengine`.
@@ -520,7 +506,7 @@ Build the native `browser-vulkan-check` target and run
 `bash tests/planux-vulkan-browser.sh /path/to/browser-vulkan-check` from the
 PlaAgent checkout in an isolated Wayland workspace. The check uses local
 pages and verifies Chromium's Vulkan output, texture import, painted pixels,
-tab switching, the link menu, background freezing and the WebKit fallback.
+tab switching, the link menu and background freezing.
 
 This is a Planux Qt Quick client for the local `plaagent-cli app-server`. It shares
 the CLI account and local conversation history. Press **Ctrl+,** to open
@@ -634,54 +620,53 @@ It cannot take control of an existing host window through these tools. Guest
 screenshots may go to the model. The application runs with the desktop
 user's filesystem and network permissions. Use non-sensitive test data.
 
-Open **plaverge** from the application launcher, or run `plaverge`
-from the desktop terminal. On a new installation, launching plaverge enables
-TUN with automatic routing when the kernel and core support it. It preserves
-an explicit off setting and an existing system proxy preference. To use only
-HTTP and SOCKS, switch off TUN and select **System Proxy** as needed.
+Open **plaverge** from the application launcher or run `plaverge`.
+The C++/Qt Quick client in `distro/src/plaverge` uses yaml-cpp and the shared
+Plaos application menu. Planux installs only the stable Mihomo core and its
+data from the pinned upstream deb. Planux manages updates.
 
-Planux manages updates to plaverge and both bundled Mihomo binaries.
-The application cannot check for or install upstream releases, including
-updates cached by an older installation. Manual and scheduled subscription
-refreshes still use the URLs and intervals in each profile.
+Paste an HTTPS subscription or import a local YAML with inline `proxies`.
+Mihomo validates the generated configuration before switching. Settings can
+import legacy Clash Verge subscriptions and compatible local profiles from
+the current user's old data directory without changing the originals. Duplicate
+entries, scripts and provider-only local files are skipped. The import does
+not transfer external controllers or proxy settings.
 
-For a private build, put one HTTPS subscription URL in the Git-ignored
-`.private/plaverge.url` at the repository root. This embeds the credential
-in the installation media and installed system. Keep both private. Set
-`PLANUX_PLAVERGE_SUBSCRIPTION_FILE=` in the build environment to omit it
-when sharing an image. With a default URL, plaverge selects the remote
-profile when creating a new profile index, requests an update at startup
-and refreshes daily by default. Existing profile lists and manual deletions are preserved.
+While the core runs, the active remote profile refreshes daily by default.
+Change its interval or disable refresh in Settings. A failed scheduled
+download can retry after five minutes. To proxy traffic, use HTTP or SOCKS
+at `127.0.0.1:7897`, enable TUN when supported, or enable system
+proxy after startup. The latter applies to clients that honor the session's
+GSettings proxy preferences on Planux or Internet Settings on Windows.
+PlaVerge restores its changes on stop or exit and attempts recovery on
+the next launch following an interruption.
 
-The desktop build cross-compiles Clash Verge Rev from the pinned
-[`3rdparty/clash-verge-rev`](https://github.com/clash-verge-rev/clash-verge-rev)
-submodule. GTK and WebKitGTK come from Buildroot. The build uses the
-upstream release's verified static Mihomo binaries and GeoIP/GeoSite data.
-The build host needs Linux npm, `dpkg-deb`, and the Rust version listed
-in the submodule's `rust-toolchain.toml` with the
-`x86_64-unknown-linux-gnu` target. Set `PLANUX_DESKTOP_TOOLS_PATH`
-when these tools live outside the default host paths. The build uses the
-Node and pnpm versions pinned in the submodule's `.tool-versions`.
+By default, closing a running window leaves the core active. Launch plaverge
+again to bring back the window. Use Stop and Quit in Settings to end the
+session, or turn off background operation there.
 
-The desktop and UEFI builds check the application files and login tools
-in the ext4 image. Run this check directly with the following command.
+On desktops with a status notifier host, click the flower to bring back the
+window. Its context menu controls the core, proxy mode, system proxy, TUN
+and manual node selection. The quick menu shows up to 100 node entries.
+Use the full window to search larger lists. Hiding or minimizing the window
+stops connection sampling and cancels latency probes. Subscription refreshes
+use a separate timer set to the next deadline.
 
-```bash
-python3 distro/tools/check-builtin-apps.py distro/release/desktop-nvidia-0.2/rootfs.ext4
-```
+After an unexpected core failure, plaverge revalidates the last committed
+profile and retries after 1, 2 and 4 seconds. The budget resets after a
+minute of continuous operation. Cancel recovery from the home page or the
+flower menu. An explicit stop or an uncertain configuration switch does
+not trigger recovery. The system proxy is released while the core is down
+and reclaimed only if its settings have not changed since release.
 
-On a fresh Planux desktop, run `/bin/dash distro/tests/desktop-apps.sh`
-from a checkout to check installed application versions, the default web
-handler and the system theme.
+Set `PLANUX_PLAVERGE_SUBSCRIPTION_FILE` at image build time to override
+`.private/plaverge.url`. Set it to an empty string for shareable images.
+A private image contains the subscription URL in `/etc/plaverge/subscription.url`;
+keep images, user profiles and subscription URLs private.
 
-In Plaos sessions, PlaAgent CLI settings, login and sessions are stored in
-`/home/planux/.plaagent`, and plaverge data in
-`/home/planux/.local/share/io.github.clash-verge-rev.clash-verge-rev`.
-These persist on the UEFI system disk.
-Without a default URL, import a subscription on first use.
 At login the supervisor runs `plaverge-tun --prepare`. It grants
-`CAP_NET_ADMIN` to the two root-owned Mihomo executables restricted to the
-planux group. The GUI runs without this capability. Run
+`CAP_NET_ADMIN` only to `/usr/bin/verge-mihomo`, owned by root and restricted
+to the planux group. The GUI runs without this capability. Run
 `/usr/libexec/plaverge-tun --check` as the desktop user to check the device
 and file permissions. Kernels without TUN retain HTTP/SOCKS support.
 

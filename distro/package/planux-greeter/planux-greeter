@@ -1,30 +1,54 @@
 #!/bin/dash
 set -eu
 
-# The desktop account has not been activated yet. Only the broker can attach
-# the greeter's UI to this compositor, through a connected Wayland descriptor.
+# Only the broker connects to this socket. The UI receives a connected fd,
+# never the display account's seat, input devices or runtime directory.
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin
 export XDG_RUNTIME_DIR=/run/planux-greeter-compositor
-export LIBSEAT_BACKEND=builtin
-unset WAYLAND_DISPLAY WAYLAND_SOCKET
+export LIBSEAT_BACKEND=seatd SEATD_SOCK=/run/seatd.sock SEATD_VTBOUND=1
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET QSG_RHI_BACKEND
 umask 077
-mkdir -p "$XDG_RUNTIME_DIR"
-
-weston --backend=drm --renderer=pixman --shell=kiosk-shell.so \
-    --idle-time=0 --no-config --socket=wayland-0 >"$XDG_RUNTIME_DIR/weston.log" 2>&1 &
-compositor=$!
-trap 'kill "$compositor" 2>/dev/null || :; wait "$compositor" || :' EXIT
+. /usr/libexec/planux-renderers
+# Never compete with a running user session for its seat.
+if [ -S "$SEATD_SOCK" ]; then
+    echo 'Planux: seat already in use' >&2
+    exit 1
+fi
+install -d -m 0700 -o plaos-display -g plaos-display "$XDG_RUNTIME_DIR"
+rm -f "$XDG_RUNTIME_DIR/wayland-0"
+display=
+if display_ready && [ -n "$display" ]; then
+    export PLAOS_LOGIN_DRM_DEVICE="/dev/dri/$display"
+fi
+seat=
+compositor=
+cleanup() {
+    if [ -n "$compositor" ]; then stop_renderer "$compositor"; fi
+    if [ -n "$seat" ]; then stop_renderer "$seat"; fi
+}
+trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-
-for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    kill -0 "$compositor" 2>/dev/null || break
-    if [ -S "$XDG_RUNTIME_DIR/wayland-0" ]; then
-        # This private Pixman compositor passes a single connected socket.
-        # No separate renderer probe may consume the UI's Wayland connection.
-        QT_QUICK_BACKEND=software /usr/libexec/planux-greeter-broker
-        exit
+seatd -u plaos-display -l error &
+seat=$!
+attempt=0
+while [ "$attempt" -lt 100 ]; do
+    attempt=$((attempt + 1))
+    kill -0 "$seat" 2>/dev/null || break
+    if [ -z "$compositor" ] && [ -S "$SEATD_SOCK" ]; then
+        HOME="$XDG_RUNTIME_DIR" QT_QPA_PLATFORM=plaos-drm QT_QUICK_BACKEND=software \
+            PLAOS_DESKTOP_SESSION_MODE=standalone PLAOS_DESKTOP_RENDER_MODE=software-raster \
+            /usr/libexec/plaos-greeter-compositor >/run/plaos-greeter.log 2>&1 &
+        compositor=$!
     fi
-    sleep 1
+    if [ -n "$compositor" ]; then
+        kill -0 "$compositor" 2>/dev/null || break
+        if [ -S "$XDG_RUNTIME_DIR/wayland-0" ]; then
+            # A renderer probe would consume the UI's single connected fd.
+            QT_QUICK_BACKEND=software /usr/libexec/planux-greeter-broker
+            exit 0
+        fi
+    fi
+    sleep 0.1
 done
 echo 'Planux: the graphical login compositor did not start' >&2
 exit 1

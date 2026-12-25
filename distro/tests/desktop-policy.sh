@@ -58,17 +58,13 @@ EOF
 "$tmp/boot" 'quiet planux.desktop=unknown' plaos
 "$tmp/boot" 'root=/dev/vda console=ttyS0' console no-desktop
 
-"$tmp/boot" 'planux.desktop=plaos planux.desktop=weston' weston
-"$tmp/boot" 'planux.desktop=weston planux.desktop=plaos' plaos
-
-# Isolate the launcher's dispatch from device setup, the real login and Weston.
+# Isolate the launcher's dispatch from device setup, the real login and user session.
 sed -n '/^# PID 1 makes/,/^esac$/p' "$src/board/x86_64/overlay-desktop/usr/bin/desktop-preview" |
     sed "s@/usr/bin/planux-session@$tmp/login@" > "$tmp/dispatch"
 printf '%s\n' '#!/bin/dash' 'echo "$PLANUX_DESKTOP"' > "$tmp/login"
 chmod +x "$tmp/login"
 [[ $(dash -eu "$tmp/dispatch") == plaos ]]
 [[ $(dash -eu "$tmp/dispatch" plaos) == plaos ]]
-[[ -z $(dash -eu "$tmp/dispatch" weston) ]]
 if dash -eu "$tmp/dispatch" invalid; then exit 1; fi
 
 
@@ -88,14 +84,12 @@ for iris in 0 1; do
     [[ $desktop == */output-desktop-glibc*-nvidia-only:*/desktop*-nvidia-0.2 ]]
     [[ $(bash "$tmp/uefi") == "$desktop: planux.desktop=plaos" ]]
     [[ $(bash "$tmp/uefi" --private-assets) == "$desktop: planux.desktop=plaos" ]]
-    [[ $(bash "$tmp/uefi" --weston) == "$desktop: planux.desktop=weston" ]]
     [[ $(PLANUX_UEFI_RENDERER=software bash "$tmp/uefi") == "$desktop: planux.desktop=plaos planux.render=software" ]]
     [[ $(PLANUX_UEFI_SWAP_MIB=2048 bash "$tmp/uefi") == "$desktop: planux.desktop=plaos resume=PARTUUID="*" resumewait" ]]
     [[ $(bash "$tmp/uefi" "--plaos") == "$desktop: planux.desktop=plaos" ]]
     [[ $(PLANUX_UEFI_SWAP_MIB=2048 bash "$tmp/uefi" "--plaos") == "$desktop: planux.desktop=plaos resume=PARTUUID="*" resumewait" ]]
 done
-if bash "$tmp/uefi" --plaos --weston 2>/dev/null; then exit 1; fi
-if PLANUX_UEFI_SWAP_MIB=2048 bash "$tmp/uefi" --weston 2>/dev/null; then exit 1; fi
+if bash "$tmp/uefi" --invalid 2>/dev/null; then exit 1; fi
 if PLANUX_UEFI_SWAP_MIB=0 bash "$tmp/uefi" 2>/dev/null; then exit 1; fi
 
 source "$src/tools/package-cache.sh"
@@ -113,8 +107,11 @@ printf '%s\n' BR2_PACKAGE_VULKAN_LOADER=y BR2_PACKAGE_LIBOPENSSL=y \
 placv_ref=placv
 placode_ref=placode
 pladesk_ref=pladesk
-clash_ref=clash
+cp -R "$src/src/plaverge" "$source_dir/src/"
 desktop_ref=plaos
+greeter_source="$tmp/3rdparty/plaos/linux-desktop/greeter-compositor"
+mkdir -p "$greeter_source"
+touch "$greeter_source/main.cpp"
 plaagent_ref=plaagent
 br=(record_clean)
 record_clean() { echo "$1" >> "$tmp/clean"; }
@@ -147,6 +144,9 @@ check_clean() {
     refresh_desktop
     diff -u <(printf '%s\n' "$@" | sed '/^$/d' | sort) <(sort "$tmp/clean")
 }
+check_clean
+echo changed >> "$greeter_source/main.cpp"
+check_clean planux-greeter-dirclean
 check_clean
 echo changed >> "$source_dir"/patches-desktop/udisks/2.11.2/0001-keep-sleeping-ata-drives-idle.patch
 check_clean udisks-dirclean
@@ -225,8 +225,10 @@ placode_ref=updated
 check_clean planux-placode-dirclean
 echo changed >> "$source_dir/package/planux-placode/placode.desktop"
 check_clean planux-placode-dirclean
+echo changed >> "$source_dir/src/plaverge/Main.qml"
+check_clean planux-clash-verge-dirclean
 echo changed >> "$source_dir/window-style/generate.py"
-check_clean planux-clash-verge-dirclean planux-desktop-preview-dirclean planux-plafox-dirclean planux-greeter-dirclean qt6wayland-dirclean host-qt6wayland-dirclean
+check_clean planux-desktop-preview-dirclean planux-plafox-dirclean planux-greeter-dirclean qt6wayland-dirclean host-qt6wayland-dirclean
 echo changed >> "$source_dir/patches-desktop/qt6wayland/test.patch"
 check_clean qt6wayland-dirclean host-qt6wayland-dirclean
 echo changed >> "$source_dir/src/init.c"

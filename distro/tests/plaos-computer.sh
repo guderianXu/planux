@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Run the installed MCP process (or a package launcher passed as argv).
-# Only this private Xvfb instance receives test input. Requires Weston 13+,
+# Only this private Xvfb instance receives test input. Requires Qt 6 qml with QtWayland.Compositor,
 # xdotool, Xvfb, xauth and Python 3 with Pillow on the test host.
 set -euo pipefail
 if (( $# == 0 )); then set -- /usr/libexec/plaos-computer; fi
+export PLAOS_TEST_HOST="$(cd "$(dirname "$0")" && pwd)/computer-host.qml"
 for size in 800x600 1024x768 1280x800; do
     xvfb-run -a -s "-screen 0 ${size}x24 -nolisten tcp -noreset" \
         timeout 45 bash -eu -c '
             export XDG_RUNTIME_DIR=$(mktemp -d)
             export WAYLAND_DISPLAY=plaos-test QT_QPA_PLATFORM=wayland
-            weston --no-config --backend=x11-backend.so --shell=kiosk-shell.so \
-                --width="${0%x*}" --height="${0#*x}" --renderer=pixman \
-                --socket="$WAYLAND_DISPLAY" --idle-time=0 >"$XDG_RUNTIME_DIR/log" 2>&1 &
+            QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software qml "$PLAOS_TEST_HOST" \
+                >"$XDG_RUNTIME_DIR/log" 2>&1 &
             pid=$!
             cleanup() {
                 kill "$pid" 2>/dev/null || :

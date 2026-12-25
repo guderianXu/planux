@@ -26,7 +26,7 @@ for py in python3 python3.12; do
 done
 test -f "$PLANUX_PLAFOX_GCC_RESOURCE_DIR/include/stddef.h"
 git rev-parse --short HEAD
-for project in plaos plaagent placode placv plafox clash-verge-rev open-gpu-kernel-modules; do
+for project in plaos plaagent placode placv plafox open-gpu-kernel-modules; do
  git -C "3rdparty/$project" cat-file -e "$(git rev-parse ":3rdparty/$project")^{commit}"
 done
 git -C 3rdparty/plaagent cat-file -e "$(git rev-parse :3rdparty/plaagent):plaagent-core/main.cpp"

@@ -22,7 +22,6 @@ define PLANUX_SESSION_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/planux-sshd $(TARGET_DIR)/usr/libexec/planux-sshd
 	$(INSTALL) -D -m 0644 $(@D)/sshd_config.desktop $(TARGET_DIR)/etc/ssh/sshd_config.desktop
 	$(INSTALL) -D -m 0755 $(@D)/planux-start-session $(TARGET_DIR)/usr/libexec/planux-start-session
-	$(INSTALL) -D -m 0755 $(@D)/planux-run-desktop-shell $(TARGET_DIR)/usr/libexec/planux-run-desktop-shell
 	$(INSTALL) -D -m 0755 $(@D)/lock-setup $(TARGET_DIR)/usr/sbin/lock-setup
 	$(INSTALL) -D -m 0644 $(@D)/passwd.pam $(TARGET_DIR)/etc/pam.d/passwd
 	$(INSTALL) -D -m 0644 $(@D)/sudo.pam $(TARGET_DIR)/etc/pam.d/sudo

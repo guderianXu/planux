@@ -663,7 +663,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
      if (m_launchWorker.contains(desktopId)) return true;
      const auto pending = m_pendingLaunches.constFind(desktopId);
      if (pending != m_pendingLaunches.constEnd()
-@@ -699,11 +709,18 @@
+@@ -699,11 +709,16 @@
      if (m_waylandSession || m_qtCompositorSession) backend = ExternalLaunch::Backend::WaylandDesktop;
      else if (m_windowBackendSupported && m_windowModel && !qgetenv("DISPLAY").isEmpty())
          backend = ExternalLaunch::Backend::X11;
@@ -677,13 +677,11 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
 +            g_app_launch_context_setenv(context, "PLANUX_APP_RENDERER", "software");
 +            g_app_launch_context_setenv(context, "PLANUX_QT_RENDERER", "software");
 +            g_app_launch_context_setenv(context, "LIBGL_ALWAYS_SOFTWARE", "1");
-+            g_app_launch_context_setenv(context, "WEBKIT_DISABLE_COMPOSITING_MODE", "1");
-+            g_app_launch_context_setenv(context, "WEBKIT_DISABLE_DMABUF_RENDERER", "1");
 +        }
          GError *error = nullptr;
          result.ok = g_desktop_app_info_launch_uris_as_manager(
              info, nullptr, context, G_SPAWN_SEARCH_PATH, nullptr, nullptr,
-@@ -725,15 +742,17 @@
+@@ -725,15 +740,17 @@
      if (m_launcher) work = [launcher = m_launcher, desktopId, backend, baseEnvironment] {
          return launcher(desktopId, backend, baseEnvironment);
      };
@@ -702,7 +700,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
              if (!hasWindows) setEntryState(current, QStringLiteral("failed"), message);
              if (!self || m_launchRequests.value(desktopId) != requestId || dockQuitPending(desktopId)) return;
              publishLaunchMessage(message);
-@@ -743,6 +762,7 @@
+@@ -743,6 +760,7 @@
          m_entries[current].launchPid = result.pid;
          m_entries[current].launchStartTicks = result.startTicks;
          m_entries[current].launchExecutable = result.executable;
@@ -710,7 +708,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
          if (!hasWindows && !dockQuitPending(desktopId)) {
              m_pendingLaunches.insert(desktopId, current);
              m_entries[current].launchDeadline = QDateTime::currentDateTime().addSecs(8);
-@@ -750,6 +770,7 @@
+@@ -750,6 +768,7 @@
              if (!self || m_launchRequests.value(desktopId) != requestId || dockQuitPending(desktopId)) return;
              m_pendingTimer.start();
          }
@@ -718,7 +716,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
          m_lifecycleTimer.start();
          if (!dockQuitPending(desktopId)) noteDockUse(desktopId);
      }, [this, desktopId, requestId] {
-@@ -759,11 +780,18 @@
+@@ -759,11 +778,18 @@
              setEntryState(current, QStringLiteral("launching"), QStringLiteral("启动请求仍在处理中，请勿重复启动"));
      });
      if (admission == LaunchWorker::Busy) {
@@ -738,7 +736,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
      m_entries[index].launchPid = 0;
      m_entries[index].launchStartTicks = 0;
      m_entries[index].launchExecutable.clear();
-@@ -847,6 +875,117 @@
+@@ -847,6 +873,117 @@
      return index >= 0 ? m_entries.at(index).stateMessage : QString();
  }
  
@@ -856,7 +854,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
  QVariantList ApplicationModel::runningApplications() const {
      QVariantList result;
      for (const Entry &entry : m_entries) {
-@@ -1076,8 +1215,9 @@
+@@ -1076,8 +1213,9 @@
          task->deleteLater();
          m_pendingQuitIds.remove(id);
          if (error.isEmpty() && sent) noteQuitRequest(id);
@@ -867,7 +865,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
      return true;
  
  }
-@@ -1156,7 +1296,20 @@
+@@ -1156,7 +1294,20 @@
  
  void ApplicationModel::dockQuitHandlerFailed(const QString &id)
  {
@@ -889,7 +887,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
      notifyApplicationStateChanged();
      const auto processes = applicationProcesses(id);
      if (!processes.isEmpty() && std::all_of(processes.cbegin(), processes.cend(), [](const ProcessIdentity &identity) {
-@@ -1246,7 +1399,11 @@
+@@ -1246,7 +1397,11 @@
          if (!m_windowOnlyApps.contains(record.value("desktopId").toString()))
              add(record.value("pid").toLongLong());
      }
@@ -902,7 +900,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
      for (const auto &known : m_observedProcesses)
          for (const auto &process : known) add(process.pid);
      if (pids.isEmpty()) {
-@@ -1261,25 +1418,14 @@
+@@ -1261,25 +1416,14 @@
      m_processRequestedPids = pids;
      m_processTask.request([pids, reader = m_processReader] {
          if (reader) return reader(pids);
@@ -930,7 +928,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
          // Catch PIDs added while work was running. An unchanged interest set
          // waits for the lifecycle timer rather than forming a completion loop.
          if (guard) requestProcessSample();
-@@ -1312,7 +1458,7 @@
+@@ -1312,7 +1456,7 @@
      }
  }
  
@@ -939,7 +937,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
  {
      ++m_applicationUpdateDepth;
      QPointer<ApplicationModel> guard(this);
-@@ -1329,7 +1475,7 @@
+@@ -1329,7 +1473,7 @@
          if (changedRows.isEmpty() || changedRows.last() != row) changedRows.append(row);
          notifyApplicationStateChanged();
      };
@@ -948,7 +946,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
      bool needsPolling = false;
      const auto now = QDateTime::currentDateTime();
      for (int i = 0; i < m_entries.size(); ++i) {
-@@ -1343,12 +1489,50 @@
+@@ -1343,12 +1487,50 @@
              }
          }
          const auto processes = applicationProcesses(entry.desktopId);
@@ -1001,7 +999,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
              alive = alive || matches.value_or(false);
              unknown = unknown || !matches.has_value();
          }
-@@ -1357,15 +1541,8 @@
+@@ -1357,15 +1539,8 @@
              const auto matches = sampledProcessMatches(identity.pid, identity.startTicks, identity.executable);
              return matches && !*matches;
          }), known.end());
@@ -1019,7 +1017,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
          const auto quit = m_pendingQuits.constFind(entry.desktopId);
          if (quit != m_pendingQuits.cend()) {
              if (windows.isEmpty() && !alive && !unknown) {
-@@ -1377,6 +1554,7 @@
+@@ -1377,6 +1552,7 @@
                  notifyApplicationStateChanged();
              } else needsPolling = true;
          }
@@ -1027,7 +1025,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
          if (!windows.isEmpty()) {
              const bool visible = std::any_of(windows.cbegin(), windows.cend(), [](const QVariant &value) {
                  return !value.toMap().value(QStringLiteral("minimized")).toBool();
-@@ -1384,11 +1562,6 @@
+@@ -1384,11 +1560,6 @@
              setState(i, visible ? QStringLiteral("running") : QStringLiteral("minimized"));
              continue;
          }
@@ -1039,7 +1037,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
          if (alive || unknown) {
              setState(i, alive && !unknown && m_windowBackendSupported ? QStringLiteral("running-background")
                                                                            : QStringLiteral("window-unconfirmed"),
-@@ -1396,12 +1569,13 @@
+@@ -1396,12 +1567,13 @@
                                              : QStringLiteral("未发现应用窗口；进程状态尚未确认"));
          } else if (!processes.isEmpty() || (!m_pendingLaunches.contains(entry.desktopId)
                     && (entry.state == QStringLiteral("running") || entry.state == QStringLiteral("minimized")
@@ -1055,7 +1053,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
      if (needsPolling) {
          if (!m_lifecycleTimer.isActive()) m_lifecycleTimer.start();
      } else m_lifecycleTimer.stop();
-@@ -1734,6 +1908,7 @@
+@@ -1734,6 +1906,7 @@
  
  bool ApplicationModel::canRetryWindowlessLaunch(const Entry &entry) const
  {
@@ -1063,7 +1061,7 @@ Subject: [PATCH] Track application health, startup failures and explicit recover
      const auto processes = applicationProcesses(entry.desktopId);
      if (processes.isEmpty()) return false;
      // This is also evaluated by the GUI launch-deadline timer. Only a sampled
-@@ -1903,7 +2078,12 @@
+@@ -1903,7 +2076,12 @@
          if (matched >= 0) {
              seen.insert(matched);
              if (!record.value(QStringLiteral("minimized")).toBool()) visible.insert(matched);

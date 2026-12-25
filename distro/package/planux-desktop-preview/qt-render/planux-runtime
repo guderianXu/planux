@@ -8,7 +8,7 @@ from pathlib import Path
 
 RUN = "/usr/libexec/planux-app-run"
 APPS = {
-    "plaverge": ("tauri", "/usr/bin/clash-verge"),
+    "plaverge": ("qt", "/usr/libexec/plaverge"),
     "plafox": ("plafox", "/usr/lib/plafox/plafox"),
     "placode": ("placode", "/usr/lib/placode/placode"),
     "plaagent": ("qt", "/usr/libexec/plaagent"),

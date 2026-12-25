@@ -9,7 +9,7 @@ PLANUX_PLAAGENT_DESKTOP_SITE = $(or $(PLANUX_PLAAGENT_SOURCE_DIR),$(BR2_EXTERNAL
 PLANUX_PLAAGENT_DESKTOP_SITE_METHOD = local
 PLANUX_PLAAGENT_DESKTOP_SUPPORTS_IN_SOURCE_BUILD = NO
 PLANUX_PLAAGENT_DESKTOP_CMAKE_BACKEND = ninja
-PLANUX_PLAAGENT_DESKTOP_DEPENDENCIES = libsecret planux-vterm libglib2 planux-plaagent-core planux-portal python3 qt6base qt6declarative qt6wayland qt6svg webp webkitgtk bubblewrap
+PLANUX_PLAAGENT_DESKTOP_DEPENDENCIES = libsecret planux-vterm libglib2 planux-plaagent-core planux-portal python3 qt6base qt6declarative qt6wayland qt6svg webp planux-webengine bubblewrap
 PLANUX_PLAAGENT_DESKTOP_CONF_OPTS = -DQT_HOST_PATH=$(HOST_DIR) \
 	-DPLAAGENT_PLANUX=ON -DPLAAGENT_SYSTEM_CORE=ON \
 	-DPLANUX_QT_COMMON_DIR=$(BR2_EXTERNAL_PLANUX_PATH)/qt-common \

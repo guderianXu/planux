@@ -1,11 +1,11 @@
 config BR2_PACKAGE_PLANUX_CLASH_VERGE
-	bool "plaverge (Clash Verge Rev)"
+	bool "plaverge (Qt Quick + Mihomo)"
 	depends on BR2_x86_64
-	depends on BR2_PACKAGE_LIBGTK3
-	depends on BR2_PACKAGE_WEBKITGTK
-	depends on BR2_PACKAGE_BUSYBOX_SHOW_OTHERS
+	depends on BR2_PACKAGE_QT6DECLARATIVE && BR2_PACKAGE_QT6BASE_NETWORK
 	select BR2_PACKAGE_LIBCAP
-	select BR2_PACKAGE_GSETTINGS_DESKTOP_SCHEMAS
-	select BR2_PACKAGE_PROCPS_NG # Mihomo process conflict check uses ps -axo
+	select BR2_PACKAGE_QT6BASE_WIDGETS
+	select BR2_PACKAGE_LIBGLIB2
+	select BR2_PACKAGE_YAML_CPP
+	select BR2_PACKAGE_CA_CERTIFICATES
 	help
 	  plaverge with its Mihomo core for TUN, HTTP and SOCKS proxying.

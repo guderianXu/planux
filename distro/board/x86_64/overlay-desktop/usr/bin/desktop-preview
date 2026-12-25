@@ -7,11 +7,9 @@ fi
 # The desktop terminal invokes its shell with -l -i.
 export HOME=/data SHELL=/bin/bash
 export LANG=C.UTF-8
-export XDG_RUNTIME_DIR=/run/planux-preview
+export XDG_RUNTIME_DIR=/run/planux-session
 export GSETTINGS_BACKEND=keyfile
 export PLANUX_NO_STATUS_NOTIFIER=1
-export WAYLAND_DISPLAY=wayland-0
-export LIBSEAT_BACKEND=builtin
 export SEATD_VTBOUND=1
 
 umask 077
@@ -26,7 +24,7 @@ fi
 
 if [ ! -S /run/udev/control ]; then
     # Only the first graphical launch owns the framebuffer. Release it before
-    # handing the VT to Weston, even when device setup exits early.
+    # handing the VT to Plaos, even when device setup exits early.
     splash=
     stop_splash() {
         if [ -n "$splash" ]; then
@@ -35,7 +33,7 @@ if [ ! -S /run/udev/control ]; then
         fi
     }
     discover_devices() {
-        if [ "$1" = plaos ] && [ -x /usr/libexec/planux-boot-splash ]; then
+        if [ -x /usr/libexec/planux-boot-splash ]; then
             /usr/libexec/planux-boot-splash &
             splash=$!
             trap stop_splash EXIT
@@ -62,10 +60,10 @@ if [ ! -S /run/udev/control ]; then
     }
     # Keep device logs off tty1, including the time before the first frame.
     # Limit redirection to coldplug so the session inherits its usual descriptors.
-    if [ "${1:-plaos}" = plaos ] && ( : > /run/planux-boot.log ); then
-        discover_devices plaos >>/run/planux-boot.log 2>&1
+    if ( : > /run/planux-boot.log ); then
+        discover_devices >>/run/planux-boot.log 2>&1
     else
-        discover_devices "${1:-plaos}"
+        discover_devices
     fi
 fi
 
@@ -73,43 +71,5 @@ fi
 session=${1:-plaos}
 case "$session" in
     plaos) export PLANUX_DESKTOP="$session"; exec /usr/bin/planux-session ;;
-    weston) ;;
     *) exit 2 ;;
 esac
-
-IFS= read -r cmdline < /proc/cmdline
-# Weston preview uses the shared renderer policy and Qt startup checks.
-. /usr/libexec/planux-renderers
-select_renderers gl
-trap 'exit 0' HUP INT TERM
-export QT_QPA_PLATFORM=wayland PLAOS_PREVIEW_WIDTH=1152 PLAOS_PREVIEW_HEIGHT=704
-for renderer in $renderers; do
-    rm -f "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" "$XDG_RUNTIME_DIR/shell-ready"
-    set --
-    if [ -n "$display" ]; then set -- "--drm-device=$display"; fi
-    weston --backend=drm --renderer="$renderer" "$@" --idle-time=0 \
-        --socket="${WAYLAND_DISPLAY}" --config=/etc/planux-preview.ini &
-    weston_pid=$!
-    trap 'stop_renderer "$weston_pid"' EXIT
-    for attempt in 1 2 3 4 5 6 7 8 9 10; do
-        kill -0 "$weston_pid" 2>/dev/null || break
-        if [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
-            # Once the compositor is serving clients, Qt owns its own retries.
-            # A later application or D-Bus error is not a DRM startup failure.
-            if [ "$renderer" = pixman ]; then export WEBKIT_DISABLE_DMABUF_RENDERER=1; fi
-            result=0
-            dbus-run-session -- /usr/libexec/planux-run-desktop-shell "$renderer" || result=$?
-            if kill -0 "$weston_pid" 2>/dev/null || [ -s "$XDG_RUNTIME_DIR/shell-ready" ]; then
-                exit "$result"
-            fi
-            break
-        fi
-        sleep 1
-    done
-    stop_renderer "$weston_pid"
-    trap - EXIT
-    echo "Planux: Weston $renderer preview failed" >&2
-    export PLANUX_RENDERER_REASON="weston-$renderer-startup-failed"
-done
-echo 'Planux desktop preview: could not start the graphical session.' >&2
-exit 1

@@ -33,9 +33,18 @@ class UpdatePlan(unittest.TestCase):
         for path in ('3rdparty/plaos', 'distro/qt-common/PlanuxFinder.h'):
             self.assertIn('planux-plaagent-desktop', plan([path])['packages'])
 
+    def test_login_compositor(self):
+        self.assertIn('planux-greeter', plan(['3rdparty/plaos'])['packages'])
+        path = '3rdparty/plaos/linux-desktop/greeter-compositor/main.cpp'
+        self.assertEqual(plan([path])['packages'], ['planux-greeter'])
+
+    def test_native_verge(self):
+        self.assertEqual(plan(['distro/src/plaverge/Main.qml'])['packages'], ['planux-clash-verge'])
+        self.assertIn('planux-clash-verge', plan(['distro/qt-common/PlanuxAppMenu.h'])['packages'])
+
     def test_shared_style(self):
         packages = plan(['distro/window-style/metrics.json'])['packages']
-        for consumer in ('planux-greeter', 'planux-plafox', 'planux-clash-verge'):
+        for consumer in ('planux-greeter', 'planux-plafox'):
             self.assertIn(consumer, packages)
 
     def test_system_wins(self):

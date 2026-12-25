@@ -19,7 +19,7 @@
 #endif
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
-static const char *const compositors[] = {"weston", "plaos-desktop-compositor"};
+static const char *const compositors[] = {"plaos-desktop-compositor"};
 
 struct process {
     int pid;
@@ -107,8 +107,7 @@ static void desktop(struct sample *s)
     globfree(&files);
     if (s->shell.pid <= 0) return;
     char status[512];
-    if (power_read(BENCH_ROOT "/run/planux-session/renderer.status", status, sizeof(status)) &&
-        power_read(BENCH_ROOT "/run/planux-preview/renderer.status", status, sizeof(status))) return;
+    if (power_read(BENCH_ROOT "/run/planux-session/renderer.status", status, sizeof(status))) return;
     for (char *line = strtok(status, "\n"); line; line = strtok(NULL, "\n")) {
         if (!strncmp(line, "shell=", 6) && line[6] && strlen(line + 6) < sizeof(s->renderer))
             strcpy(s->renderer, line + 6);

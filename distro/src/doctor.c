@@ -174,8 +174,7 @@ int cmd_doctor(int argc, char **argv)
     struct utsname system;
     printf("Kernel: %s\n", uname(&system) == 0 ? system.release : "unavailable");
     char renderer[384];
-    if (power_read("/run/planux-session/renderer.status", renderer, sizeof(renderer)) == 0 ||
-        power_read("/run/planux-preview/renderer.status", renderer, sizeof(renderer)) == 0)
+    if (power_read("/run/planux-session/renderer.status", renderer, sizeof(renderer)) == 0)
         printf("Desktop renderer\n%s\n", renderer);
     report_cpu();
     report_network();

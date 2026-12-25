@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.16)
 project(planux-greeter LANGUAGES C CXX)
 
 find_package(Qt6 6.12 REQUIRED COMPONENTS Quick Svg)
+set(PLAOS_GREETER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../3rdparty/plaos/linux-desktop/greeter-compositor"
+    CACHE PATH "Plaos login compositor source directory")
+add_subdirectory("${PLAOS_GREETER_DIR}" greeter-compositor)
 find_library(PAM_LIBRARY pam REQUIRED)
 find_library(FDISK_LIBRARY fdisk REQUIRED)
 add_executable(planux-gpt-edit gpt-edit.c)
@@ -25,3 +28,14 @@ install(FILES installer.py DESTINATION libexec RENAME planux-installer)
 
 install(TARGETS planux-greeter-broker planux-greeter-ui RUNTIME DESTINATION libexec)
 install(PROGRAMS planux-greeter DESTINATION libexec)
+
+option(PLANUX_TEST_GREETER "Build an isolated login display test" OFF)
+if(PLANUX_TEST_GREETER)
+    enable_testing()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    find_package(Qt6 REQUIRED COMPONENTS Test WaylandCompositor)
+    add_executable(greeter-display-test "${PLAOS_GREETER_DIR}/main.cpp" tests/display.cpp)
+    target_link_libraries(greeter-display-test PRIVATE Qt6::Quick Qt6::WaylandCompositor Qt6::Test)
+    add_test(NAME login-display COMMAND Python3::Interpreter
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/display.py" "${CMAKE_CURRENT_BINARY_DIR}")
+endif()

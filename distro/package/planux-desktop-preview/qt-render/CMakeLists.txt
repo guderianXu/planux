@@ -11,5 +11,5 @@ target_link_libraries(planux-qt-probe-egl PRIVATE PkgConfig::PLANUX_QT_WL PkgCon
 install(TARGETS planux-qt-probe-vulkan planux-qt-probe-egl RUNTIME DESTINATION libexec)
 install(PROGRAMS planux-qt-run planux-app-run planux-app-watch DESTINATION libexec)
 install(PROGRAMS planux-runtime DESTINATION bin)
-install(FILES qt.conf gtk.conf webkitgtk.conf electron.conf DESTINATION share/planux/runtime/defaults)
-install(FILES clash-verge.conf plafox.conf placode.conf plaagent.conf DESTINATION share/planux/runtime/applications)
+install(FILES qt.conf gtk.conf electron.conf DESTINATION share/planux/runtime/defaults)
+install(FILES plaverge.conf plafox.conf placode.conf plaagent.conf DESTINATION share/planux/runtime/applications)

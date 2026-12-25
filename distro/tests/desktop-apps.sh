@@ -36,7 +36,7 @@ test -x /usr/libexec/sshd-auth
 test -x /usr/libexec/sshd-session
 test -x /usr/libexec/planux-sshd
 test -r /etc/ssh/sshd_config.desktop
-test -r /usr/share/planux/runtime/applications/clash-verge.conf
+test -r /usr/share/planux/runtime/applications/plaverge.conf
 test -r /usr/lib/qt6/plugins/platformthemes/libqxdgdesktopportal.so
 test -r /usr/share/dbus-1/services/org.freedesktop.portal.Desktop.service
 test -r /usr/share/xdg-desktop-portal/portals/plaos-filechooser.portal
@@ -108,11 +108,19 @@ expect_output 'gh version 2.108.0' /usr/bin/gh --version
 expect_output 'Planux Plafox 153.8.0esr' plafox --version
 expect_output ': plafox.desktop' gio mime x-scheme-handler/https
 expect_output 'Mihomo' verge-mihomo -v
+test ! -e /usr/bin/verge-mihomo-alpha
+test ! -L /usr/bin/verge-mihomo-alpha
 test -x /usr/bin/clash-verge
+test -x /usr/libexec/plaverge
+test -f /usr/lib/plaagent-webengine/qml/QtWebEngine/qmldir
+test ! -e /usr/share/planux/runtime/defaults/webkitgtk.conf
+for library in /usr/lib/libwebkit*gtk*.so*; do
+    test ! -e "$library" || { echo "Unexpected WebKitGTK: $library" >&2; exit 1; }
+done
 test -x /usr/bin/plaverge
 test -x /usr/libexec/plaverge-tun
-grep -qx 'Name=plaverge' /usr/share/applications/clash-verge.desktop
-grep -qx 'Exec=/usr/bin/plaverge' /usr/share/applications/clash-verge.desktop
+grep -qx 'Name=PlaVerge' /usr/share/applications/plaverge.desktop
+grep -qx 'Exec=/usr/bin/plaverge' /usr/share/applications/plaverge.desktop
 test -r /usr/lib/plaverge/resources/geosite.dat
 test -x /usr/bin/nvidia-smi
 expect_output 'nvitop 1.7.2' nvitop --version

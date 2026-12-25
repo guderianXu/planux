@@ -1,62 +1,20 @@
 #!/usr/bin/env bash
-# Check the pinned source patches and the private input hook using synthetic data.
+# Check the native Qt client and the private input hook using synthetic data.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 pkg="$root/distro/package/planux-clash-verge"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-mkdir -p source fixture/distro fixture/.private
-git -C "$root/3rdparty/clash-verge-rev" archive "$(git -C "$root" rev-parse :3rdparty/clash-verge-rev)" | tar xf - -C source
-for patch in "$pkg"/[0-9]*.patch; do
-    patch --batch --fuzz=0 -s -p1 < "$patch"
-done
-grep -qx 'Name=plaverge' "$pkg/clash-verge.desktop"
-grep -qx 'Exec=/usr/bin/plaverge' "$pkg/clash-verge.desktop"
-grep -q '<title>plaverge</title>' source/src/index.html
-grep -Fq '.title("plaverge")' source/src-tauri/src/utils/resolve/window.rs
-grep -Fq 'enable_tun_mode: Some(crate::core::runstate::RunState::sidecar_tun_ready())' source/src-tauri/src/config/verge.rs
-grep -Fq '&& !crate::core::runstate::RunState::sidecar_tun_ready()' source/src-tauri/src/core/manager/lifecycle.rs
-for option in TUN IP_ADVANCED_ROUTER IP_MULTIPLE_TABLES IPV6_MULTIPLE_TABLES EXT4_FS_SECURITY; do
-    grep -qx "CONFIG_${option}=y" "$root/distro/board/x86_64/linux.config"
-done
-for core in verge-mihomo verge-mihomo-alpha; do
-    grep -Fq "/usr/bin/$core f 0750 root planux " "$pkg/planux-clash-verge.mk"
-done
-python3 - <<'PY'
-import json
-from pathlib import Path
-config = json.loads(Path("source/src-tauri/tauri.conf.json").read_text())
-assert config["productName"] == "plaverge"
-assert config["identifier"] == "io.github.clash-verge-rev.clash-verge-rev"
-assert "updater" not in config["plugins"]
-assert config["bundle"]["createUpdaterArtifacts"] is False
-
-root = Path("source")
-for manifest in ("package.json", "pnpm-lock.yaml", "src-tauri/Cargo.toml", "Cargo.lock"):
-    assert "plugin-updater" not in (root / manifest).read_text(), manifest
-for capability in (root / "src-tauri/capabilities").glob("*.json"):
-    assert "updater:" not in capability.read_text(), capability
-
-# Old preferences and cached installers must have no executable update path.
-for directory in ("src", "src-tauri/src"):
-    for path in (root / directory).rglob("*"):
-        if path.suffix not in (".ts", ".tsx", ".rs"):
-            continue
-        code = path.read_text()
-        for marker in ("tauri_plugin_updater", "@tauri-apps/plugin-updater",
-                       "SilentUpdater", "auto_check_update", "install_update",
-                       "cancel_update_download", "upgrade_clash_core", "checkUpdateSafe",
-                       "releases/download/updater/"):
-            assert marker not in code, (path, marker)
-
-# Subscription updates have their own IPC command and scheduler.
-assert "cmd::update_profile," in (root / "src-tauri/src/ipc.rs").read_text()
-assert "commands.updateProfile(" in (root / "src/services/cmds.ts").read_text()
-assert "init_timer()," in (root / "src-tauri/src/utils/resolve/mod.rs").read_text()
-assert "feat::update_profile(" in (root / "src-tauri/src/core/timer.rs").read_text()
-assert "feat::update_profile(" in (root / "src-tauri/src/cmd/profile.rs").read_text()
-PY
+mkdir -p fixture/distro fixture/.private
+cmake -S "$root/distro/src/plaverge" -B ui -G Ninja
+cmake --build ui
+test -x ui/plaverge
+grep -qx 'Name=PlaVerge' "$pkg/plaverge.desktop"
+grep -qx 'Icon=plaverge' "$pkg/plaverge.desktop"
+grep -qx 'Exec=/usr/bin/plaverge' "$pkg/plaverge.desktop"
+ctest --test-dir ui --output-on-failure
+! grep -Eiq 'webkitgtk|tauri|cargo build' "$pkg/Config.in" "$pkg/planux-clash-verge.mk"
 cat > Makefile <<'EOF'
 BR2_EXTERNAL_PLANUX_PATH := $(CURDIR)/fixture/distro
 TARGET_DIR := $(CURDIR)/scratch
@@ -64,7 +22,28 @@ INSTALL := install
 include $(recipe)
 check:
 	$(PLANUX_CLASH_VERGE_INSTALL_SUBSCRIPTION)
+stage/install:
+	$(PLANUX_CLASH_VERGE_INSTALL_TARGET_CMDS)
+	$(if $(findstring verge-mihomo-alpha,$(PLANUX_CLASH_VERGE_PERMISSIONS)),$(error unexpected alpha permissions))
+	$(if $(findstring /usr/bin/verge-mihomo f 0750 root planux,$(PLANUX_CLASH_VERGE_PERMISSIONS)),,$(error missing stable permissions))
 EOF
+# Exercise both a clean install and an upgrade from a dual-core package.
+mkdir -p stage/ui stage/upstream/usr/bin 'stage/upstream/usr/lib/Clash Verge/resources'
+touch stage/ui/plaverge stage/plaverge-tun
+printf 'stable\n' >stage/upstream/usr/bin/verge-mihomo
+for state in clean upgrade; do
+    if [[ $state == upgrade ]]; then
+        touch stage/upstream/usr/bin/verge-mihomo-alpha scratch/usr/bin/verge-mihomo-alpha
+    fi
+    make -s recipe="$pkg/planux-clash-verge.mk" PLANUX_CLASH_VERGE_PKGDIR="$pkg" stage/install
+    cmp stage/upstream/usr/bin/verge-mihomo scratch/usr/bin/verge-mihomo
+    test ! -e scratch/usr/bin/verge-mihomo-alpha
+    test ! -L scratch/usr/bin/verge-mihomo-alpha
+done
+if grep -q 'verge-mihomo-alpha' "$pkg/plaverge-tun.c"; then
+    echo 'TUN setup must work with stable Mihomo alone' >&2
+    exit 1
+fi
 unset PLANUX_PLAVERGE_SUBSCRIPTION_FILE
 check() { make -s recipe="$pkg/planux-clash-verge.mk" "$@" check; }
 file=scratch/etc/plaverge/subscription.url
