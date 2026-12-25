@@ -20,6 +20,12 @@ echo BR2_PACKAGE_PLANUX_PLAAGENT_DESKTOP=y > "$tmp/agent.config"
 finalize_agent() {
     BR2_CONFIG="$tmp/agent.config" dash "$src/board/x86_64/post-build-c.sh" "$target"
 }
+mkdir -p "$target/var/run/cups/certs" "$target/run"
+echo keep > "$target/var/run/cups/certs/data"
+if finalize_agent 2>"$tmp/agent-error"; then exit 1; fi
+test "$(<"$target/var/run/cups/certs/data")" = keep
+rm "$target/var/run/cups/certs/data"
+touch "$target/run/keep"
 echo 'Exec=/usr/bin/planux-codex' > "$target/usr/share/applications/plaagent.desktop"
 if finalize_agent 2>"$tmp/agent-error"; then exit 1; fi
 grep -q 'PlaAgent' "$tmp/agent-error"
@@ -32,6 +38,8 @@ test -x "$target/usr/libexec/planux-codex"
 rm "$target/usr/libexec/planux-codex-web/unexpected"
 for pass in 1 2; do
     finalize_agent
+    test "$(readlink "$target/var/run")" = ../run
+    test -f "$target/var/run/keep"
     test "$("$target/usr/bin/plaagent")" = usr/bin/plaagent
     test ! -e "$target/usr/bin/planux-codex"
     test ! -L "$target/usr/bin/planux-codex"

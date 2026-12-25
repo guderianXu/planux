@@ -10,6 +10,11 @@ else
     ln -sfn planux-sh "${target_dir}/bin/sh"
 fi
 mkdir -p "${target_dir}/var"
+# CUPS can install empty var/run/cups/certs before the runtime link exists.
+# Refuse to replace a directory containing files or links.
+if [ -d "${target_dir}/var/run" ] && [ ! -L "${target_dir}/var/run" ]; then
+    find "${target_dir}/var/run" -depth -type d -exec rmdir -- {} +
+fi
 ln -sfnT ../run "${target_dir}/var/run"
 # OpenSSH resolves its home directory from the account entry.
 sed -i '/^root:/s|:/root:|:/data:|' "${target_dir}/etc/passwd"
