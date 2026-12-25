@@ -6,16 +6,16 @@ PlaAgent 桌面版在每轮回复结束、失败或被中断时，自动关闭�
 
 项目预览在独立 Wayland 座席上提供相对鼠标和指针约束协议。状态返回 `pointerLocked=true` 时，`plaos_move` 以画面中心为原点计算单次移动量，重复同一坐标可继续转向。点击、滚轮不会转动视角。解锁后恢复绝对坐标。暂停、接管或丢失输入焦点时释放旧的指针约束，不锁定主桌面鼠标。
 
-桌面包内置 [`$plaos-computer-use`](skills/plaos-computer-use/SKILL.md)，供所有用户的 Codex 自动匹配或手动指定。
+桌面包内置 [`$plaos-computer-use`](skills/plaos-computer-use/SKILL.md)，供所有用户的 PlaAgent 自动匹配或手动指定。
 在 Wayland 会话中，PlaAgent 检测到本地服务后默认开启桌面控制。
 在右上角的桌面菜单中选择“关闭控制”后，客户端会记住选择，直到你再次选择“启用控制”。
 切换会重启连接并关闭临时工作区。
 例如“用 $plaos-computer-use 在后台打开 Plafox，访问 about:about 并检查页面标题”。
 
-在 Planux 的 Wayland 桌面终端运行 `codex-computer`，可先试一句
+在 Planux 的 Wayland 桌面终端运行 `plaagent-computer`，可先试一句
 “使用 plaos 工具在临时 Plafox 工作区打开 about:about，截图并告诉我页面内容”。
-也可以要求它打开临时便笺。普通 `codex` 不会启用这些工具。启动器只为本次运行传入
-MCP 配置，不修改用户的 Codex 配置或登录信息。
+也可以要求它打开临时便笺。普通 `plaagent-cli` 不会启用这些工具。启动器只为本次运行传入
+MCP 配置，不修改用户的 PlaAgent 配置或登录信息。
 
 在 PlaAgent 本地可写项目里可以说“用 $plaos-computer-use 打开 build/myapp，点击设置并截图验证”。`plaos_open_project` 只接收相对可执行文件路径。核心在工具参数之外绑定选中的项目，服务验证文件并把已经打开的 ELF 描述符传给预览进程。当前不支持额外启动参数、脚本或指向项目外的链接。程序以项目根目录为工作目录，使用临时 HOME。窗口隔离不会限制程序对其他文件或网络的访问。
 
@@ -23,15 +23,15 @@ MCP 配置，不修改用户的 Codex 配置或登录信息。
 
 同一轮内，PlaAgent 会在读取文件、执行命令和查询状态后的模型请求中继续附上各工作区的最近截图，按程序、工作区和帧号标注。每个打开的小窗还可附上一张不同的旧图以供比较。点击、移动和输入后先暂停附图，重新截图后才会同时发送前后画面。关闭小窗只保留最后一张有效截图。截图不写进会话记录，也不带到下一轮。连续附图会增加模型的图片输入用量。使用自定义模型时应启用图片输入。运行 `bash distro/tests/plaos-project.sh` 可在私有的离屏 Wayland 会话中验证项目程序，无需 Weston。
 
-PlaAgent 和 `codex-computer` 创建临时小窗时，工作区服务默认允许新建，无需在预览窗重复批准。PlaAgent 仍按对话选择的权限模式决定是否先询问。命令、文件修改和其他服务按原有规则审批。
+PlaAgent 和 `plaagent-computer` 创建临时小窗时，工作区服务默认允许新建，无需在预览窗重复批准。PlaAgent 仍按对话选择的权限模式决定是否先询问。命令、文件修改和其他服务按原有规则审批。
 点击预览、在预览内滚动
 或按“接管”转为人工输入。“暂停”和最小化会停止新的 AI 操作与截图，应用本身继续运行。
-“交还 AI”后需要重新截图才能输入。绿色按钮可放大预览。结束或退出 Codex 会关闭工作区，
+“交还 AI”后需要重新截图才能输入。绿色按钮可放大预览。结束或退出 PlaAgent 会关闭工作区，
 需要保留的内容请先保存到工作区临时目录之外。
 
 ## 设计和实施顺序
 
-目标是在用户使用主桌面时，允许 Codex 在已授权的应用里看图、输入并接收人工接管。
+目标是在用户使用主桌面时，允许 PlaAgent 在已授权的应用里看图、输入并接收人工接管。
 这是 Planux 的 Linux 实现。macOS 27.0.1 的内部事件机制在本项目中仍为 unknown，
 不引用 Apple 素材。Plaos 的原生桌面按固定提交打包，因此新增组件与其它 Planux
 桌面适配放在同一目录，通过桌面包加入 Plaos 的 CMake 入口。
@@ -41,7 +41,7 @@ PlaAgent 和 `codex-computer` 创建临时小窗时，工作区服务默认允�
    避免给整个桌面注入事件，也避免要求现有应用能正确处理第二个 Seat。
 2. 本地操作栏拥有授权、暂停、接管、继续和终止权。只向模型返回内部画布，
    控件位于画布外，任何恢复都要求本地操作。用户触碰预览立即接管。
-3. Codex 通过按需启用的本地 stdio MCP 进程使用具名工具。进程以私有 socketpair
+3. PlaAgent 通过按需启用的本地 stdio MCP 进程使用具名工具。进程以私有 socketpair
    连接预览，最多并行三个工作区。无网络监听、无命令解释器，不导入宿主剪贴板。
 4. 用独立桌面测试启动、拒绝、输入、截图、暂停、接管、并行及退出，分别检查三个屏幕尺寸。
 
@@ -68,7 +68,7 @@ PlaAgent 和 `codex-computer` 创建临时小窗时，工作区服务默认允�
 `bash distro/tests/plaos-computer.sh /path/to/plaos-computer`。参数也可指向在隔离环境内
 启动目标包的脚本，须转发命令行参数、私有 Weston 套接字和标准输入输出。
 测试覆盖 800×600、1024×768、1280×800，使用真实 Wayland 便笺客户进程。
-另外在无外网的 Weston 会话中验证了 Plafox 与手动便笺并行、Codex App Server
+另外在无外网的 Weston 会话中验证了 Plafox 与手动便笺并行、PlaAgent App Server
 发现工具及收发截图。在已登录的 Plaos 桌面终端运行 `bash distro/tests/plaos-vulkan.sh`，使用真实 Vulkan 交换链检查截图方向、颜色和点击后更新。测试会打开并自动关闭一个独立预览窗，不操作其他应用。
 
 在支持浮点交换链的设备上，可用 `PLANUX_TEST_VK_FP16=1 bash distro/tests/plaos-vulkan.sh` 优先选择半精度浮点格式，核对日志中的 `VkFormat 97`。安装 SDL3 开发库后，运行 `bash distro/tests/plaos-relative-pointer.sh`，验证游戏锁定鼠标后连续同向和反向位移、解锁后的绝对坐标、暂停时释放指针。两个脚本都可传入待测 `plaos-computer` 的路径，预览程序应在同一目录中。

@@ -2,6 +2,12 @@
 
 Planux 0.2 is a source-built x86_64 Linux system with a command-line image and a desktop image that boots directly on UEFI hardware. Its commands, shell, and init are maintained as C source in `src/`. The system omits BusyBox, Ubuntu, systemd, and a package manager. Buildroot runs on the build host and cross-compiles the image from pinned upstream release archives.
 
+## Update planning
+
+See [Planux 分层更新与回退](../docs/update-design.md). From the repository root,
+`distro/tools/planux-update plan --base <commit>` compares committed sources only.
+It does not build, install, or switch versions.
+
 ## Native application development
 
 See [Planux 实机开发与回退](../docs/planux-dev.md) for the installed desktop workflow.
@@ -484,7 +490,7 @@ CMake, Ninja, a C++20 compiler, pkg-config and development files for
 GIO, X11, Wayland and Qt 6.4+ (Quick, Network, Test and Wayland support),
 Qt Quick QML modules and the SVG image plugin. It leaves system images untouched.
 
-Planux builds [PlaAgent CLI](docs/codex-development.md) from C++20 and Qt. Both `codex` and `plaagent-cli` run the native core. Configure a provider using the [core guide](../3rdparty/plaagent/plaagent-core/README.md).
+Planux builds [PlaAgent CLI](docs/plaagent-development.md) from C++20 and Qt. `plaagent-cli` runs the native core. Configure a provider using the [core guide](../3rdparty/plaagent/plaagent-core/README.md).
 
 ### plaagent desktop client
 
@@ -516,13 +522,13 @@ PlaAgent checkout in an isolated Wayland workspace. The check uses local
 pages and verifies Chromium's Vulkan output, texture import, painted pixels,
 tab switching, the link menu, background freezing and the WebKit fallback.
 
-This is a Planux Qt Quick client for the local `codex app-server`. It shares
+This is a Planux Qt Quick client for the local `plaagent-cli app-server`. It shares
 the CLI account and local conversation history. Press **Ctrl+,** to open
 settings. Use **Esc** to return from a form or go back to the conversation.
 The current draft stays in place. In **设置 → 账户与登录**
 use device login with the ChatGPT Responses endpoint or an API key for the configured provider.
 Select a project with **Ctrl+O** or click the folder name in the composer.
-The adjacent arrow lists recent projects and Codex Cloud. In a Plaos session,
+The adjacent arrow lists recent projects and PlaAgent Cloud. In a Plaos session,
 project selection, image attachments and TLS files use Finder
 through the system FileChooser portal. Other desktops use their native Qt
 dialog support. Start a conversation with **Ctrl+N** and send with **Enter**.
@@ -538,17 +544,17 @@ Use a model that accepts image input. Each message can contain up to eight
 PNG, JPEG or WebP images totaling 16 MiB, with at most 50 megapixels and
 16,384 pixels per side per image. WebP is converted to PNG and the size
 limit also applies after conversion. The browser keeps drafts in memory
-and uploads photos only on send. Sent images become part of Codex history.
+and uploads photos only on send. Sent images become part of PlaAgent history.
 
 **桌面控制** starts enabled when the local `plaos` MCP server and Wayland
-are available. plaagent and `codex-computer` automatically approve
+are available. plaagent and `plaagent-computer` automatically approve
 the Plaos tools for temporary Plafox and Notes workspaces. Command and
 file approvals are unchanged. Select **关闭控制** to turn it off in the
 desktop client. The client remembers this choice until you select **启用控制**.
 Switching restarts the connection and closes temporary workspaces.
-Neither launcher writes to your Codex configuration.
+Neither launcher writes to your PlaAgent configuration.
 
-Run `bash distro/tests/codex-desktop.sh` for a host-only UI test with an
+Run `bash distro/tests/plaagent-desktop.sh` for a host-only UI test with an
 offline JSON-RPC peer. It needs Qt 6.4+ development files, Qt Quick Controls,
 Dialogs, Shapes, the SVG image plugin, CMake, a C++17 compiler, Python 3,
 Xvfb, xauth and xdotool. No account or model access is needed.
@@ -565,12 +571,12 @@ Adding OpenAI here keeps the CLI's ChatGPT login active alongside an API key.
 Keys are stored in plaintext in the user's private file
 `~/.plaagent/providers.json` (or `$PLAAGENT_HOME/providers.json` when configured).
 The browser never receives this file. Use trusted services
-only, as Codex can send project context and tool results to the selected provider.
+only, as PlaAgent can send project context and tool results to the selected provider.
 Changing providers starts a separate conversation. Reopening an existing
 conversation restores its provider and model.
 
-**Codex Cloud** in the folder menu opens the hosted workspace selector.
-In a terminal use `codex --cloud` or `codex --cloud --env ENV_ID`. This
+**PlaAgent Cloud** in the folder menu opens the hosted workspace selector.
+In a terminal use `plaagent-cli --cloud` or `plaagent-cli --cloud --env ENV_ID`. This
 CLI release does not offer the same switch for the local app-server.
 Hosted tasks have their own environment and history.
 
@@ -601,27 +607,27 @@ lock prevents simultaneous turns in the same conversation. The web service
 does not require Wayland and leaves Plaos desktop control off. Restart the
 web service after switching the CLI account.
 
-Run `python3 3rdparty/plaagent/tests/codex-web.py` inside Planux to exercise web
+Run `python3 3rdparty/plaagent/tests/plaagent-web.py` inside Planux to exercise web
 authentication, local model routing and bidirectional history with an isolated
 profile and loopback Responses API fixture.
 
 ### Plaos Computer Use skill
 
 The desktop package installs [`$plaos-computer-use`](package/planux-desktop-preview/computer/skills/plaos-computer-use/SKILL.md)
-in `/etc/codex/skills` for all users. With desktop control enabled in Planux
-Codex or the CLI, ask for a task in a background workspace, or mention
+in `/etc/plaagent/skills` for all users. With desktop control enabled in Planux
+PlaAgent or the CLI, ask for a task in a background workspace, or mention
 `$plaos-computer-use` explicitly. The desktop client checks the system skill
 for the selected project and attaches its path to explicit mentions when enabled.
 Open **桌面控制** to check both the skill and the MCP tools. Use **刷新** after
 updating the installed skill.
 
-From a Wayland desktop terminal, run `codex-computer` to start Codex with
+From a Wayland desktop terminal, run `plaagent-computer` to start PlaAgent with
 the [Plaos workspace tools](package/planux-desktop-preview/computer/README.md)
 enabled for that invocation. Try asking it to open a temporary Plafox
 workspace and show the list at `about:about`, or to type into a temporary
 note. Click the preview to take
 over, then use **交还 AI** to resume. **暂停** blocks new input and screenshots.
-**结束** discards the session. The ordinary `codex` command is unchanged.
+**结束** discards the session. The ordinary `plaagent-cli` command is unchanged.
 
 Each workspace uses a private Wayland compositor, clipboard and input seat.
 It cannot take control of an existing host window through these tools. Guest

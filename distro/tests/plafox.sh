@@ -57,8 +57,8 @@ if [[ $# == 1 ]]; then
     resources=$1/dist/bin/browser
     grep -Fxq -- '-brand-full-name = Plafox' "$resources/localization/en-US/branding/brand.ftl"
     cmp "$branding/plafox/content/about-logo.svg" "$resources/chrome/browser/content/branding/about-logo.svg"
-    grep -Fq 'PLANUX_CODEX_BROWSER' "$resources/modules/BrowserGlue.sys.mjs"
-    if grep -Fq 'PLANUX_CODEX_BROWSER' "$resources/chrome/browser/content/browser/browser-init.js"; then
+    grep -Fq 'PLANUX_PLAAGENT_BROWSER' "$resources/modules/BrowserGlue.sys.mjs"
+    if grep -Fq 'PLANUX_PLAAGENT_BROWSER' "$resources/chrome/browser/content/browser/browser-init.js"; then
         echo 'Plafox must not initialize the workspace extension once per window' >&2
         exit 1
     fi

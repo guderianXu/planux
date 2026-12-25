@@ -92,7 +92,7 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/cleaner/* $(@D)/linux-desktop/cleaner/
 	$(INSTALL) -d $(@D)/linux-desktop/computer
 	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/computer/,\
-		CMakeLists.txt main.cpp workspace.cpp workspace.h guest_gpu.cpp guest_gpu.h Preview.qml Notes.qml plafox-prefs.js browser-host planux.browser.json computer.py codex-computer) \
+		CMakeLists.txt main.cpp workspace.cpp workspace.h guest_gpu.cpp guest_gpu.h Preview.qml Notes.qml plafox-prefs.js browser-host planux.browser.json computer.py plaagent-computer) \
 		$(@D)/linux-desktop/computer/
 	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/,\
 		output_schedule.h output_view.h output_device.h output_queue.h output_workers.h output_scene.h output_bindings.h) \
@@ -135,12 +135,12 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 endef
 PLANUX_DESKTOP_PREVIEW_POST_RSYNC_HOOKS += PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 
-# Share the skill between Codex sessions without changing users' MCP settings.
+# Share the skill between PlaAgent sessions without changing users' MCP settings.
 define PLANUX_DESKTOP_PREVIEW_INSTALL_COMPUTER_SKILL
 	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/computer/skills/plaos-computer-use/SKILL.md \
-		$(TARGET_DIR)/etc/codex/skills/plaos-computer-use/SKILL.md
+		$(TARGET_DIR)/etc/plaagent/skills/plaos-computer-use/SKILL.md
 	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/computer/skills/plaos-computer-use/agents/openai.yaml \
-		$(TARGET_DIR)/etc/codex/skills/plaos-computer-use/agents/openai.yaml
+		$(TARGET_DIR)/etc/plaagent/skills/plaos-computer-use/agents/openai.yaml
 endef
 PLANUX_DESKTOP_PREVIEW_POST_INSTALL_TARGET_HOOKS += PLANUX_DESKTOP_PREVIEW_INSTALL_COMPUTER_SKILL
 

@@ -1,7 +1,7 @@
 #!/bin/dash
 # Allow the MCP process to open its preview on this Wayland session only.
 if [ -z "${WAYLAND_DISPLAY:-}" ] || [ -z "${XDG_RUNTIME_DIR:-}" ]; then
-    echo 'codex-computer requires a Wayland desktop session' >&2
+    echo 'plaagent-computer requires a Wayland desktop session' >&2
     exit 1
 fi
 export PLAAGENT_CPP_PLAOS=1

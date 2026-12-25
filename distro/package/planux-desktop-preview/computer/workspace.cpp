@@ -187,7 +187,7 @@ void Workspace::approve()
                 return fail(tr("无法创建浏览器配置"));
         }
         const auto profile=home+"/profile";
-        env.insert("PLANUX_CODEX_BROWSER","1");
+        env.insert("PLANUX_PLAAGENT_BROWSER","1");
         env.insert("HOME", home);
         guest.setProcessEnvironment(env);
         QFile prefs(":/computer/plafox-prefs.js");

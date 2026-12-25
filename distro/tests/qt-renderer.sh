@@ -64,14 +64,14 @@ rc=0
 run APP_EXIT=7 >/dev/null || rc=$?
 [[ $rc == 7 && $(paste -sd, attempts) == vk,app ]]
 
-# Run the installed Codex entry layout against the same isolated probes.
-codex="$src/../3rdparty/plaagent/packaging/linux"
-grep -Fxq 'Exec=/usr/bin/plaagent' "$codex/planux-codex.desktop"
-grep -Fxq 'TryExec=/usr/bin/plaagent' "$codex/planux-codex.desktop"
+# Run the installed PlaAgent entry layout against the same isolated probes.
+plaagent="$src/../3rdparty/plaagent/packaging/linux"
+grep -Fxq 'Exec=/usr/bin/plaagent' "$plaagent/planux-plaagent.desktop"
+grep -Fxq 'TryExec=/usr/bin/plaagent' "$plaagent/planux-plaagent.desktop"
 sed -e "s|/usr/share/planux/runtime|$tmp/runtime|g" -e "s@/usr/libexec/planux-qt-run@$tmp/run@g" -e "s@/usr/libexec/plaagent@$tmp/app@g" \
-    "$codex/planux-codex-launch" > planux-codex
-chmod +x run planux-codex
-entry=("$tmp/planux-codex")
+    "$plaagent/planux-plaagent-launch" > planux-plaagent
+chmod +x run planux-plaagent
+entry=("$tmp/planux-plaagent")
 check 'vulkan||2' vk,app
 check 'vulkan||2' vk,app QSG_RHI_BACKEND=vulkan
 check 'opengl||' vk,gl,app FAIL_VK=1
@@ -87,6 +87,6 @@ cat > app <<'EOF'
 echo web >> attempts
 EOF
 env -i PATH=/usr/bin:/bin PLANUX_DESKTOP=plaos-wsl WAYLAND_DISPLAY=wayland-test \
-    ./planux-codex --web 8090 'cert path' 'key path'
+    ./planux-plaagent --web 8090 'cert path' 'key path'
 [[ $(cat attempts) == web ]]
 echo 'Qt renderer policy passed'

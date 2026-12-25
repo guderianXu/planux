@@ -6,7 +6,7 @@ import socket
 import struct
 import sys
 
-if os.environ.get("PLANUX_CODEX_BROWSER") != "1" or sys.argv[-1] != "browser@planux.local":
+if os.environ.get("PLANUX_PLAAGENT_BROWSER") != "1" or sys.argv[-1] != "browser@planux.local":
     sys.exit(1)
 with socket.socket(socket.AF_UNIX) as peer:
     peer.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], "browser.sock"))

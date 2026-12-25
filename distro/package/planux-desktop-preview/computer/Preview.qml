@@ -88,7 +88,7 @@ Window {
             }
             Text {
                 anchors.centerIn: parent
-                text: "Codex  ·  " + root.appName + "  #" + workspaceNumber
+                text: "PlaAgent  ·  " + root.appName + "  #" + workspaceNumber
                 color: "#242730"
                 font.pixelSize: 14
                 font.weight: Font.DemiBold
@@ -118,7 +118,7 @@ Window {
                     font.pixelSize: 18
                     font.weight: Font.DemiBold
                     color: root.pending || root.failed ? "#202a3d" : "white"
-                    text: root.pending ? "允许 Codex 操作" + root.appName + "？"
+                    text: root.pending ? "允许 PlaAgent 操作" + root.appName + "？"
                           : root.failed ? "工作区不可用" : "正在打开" + root.appName + "…"
                 }
                 Text {

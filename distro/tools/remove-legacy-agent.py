@@ -1,4 +1,4 @@
-"""Remove only the retired Planux Codex desktop files from a Planux installation."""
+"""Remove only the retired PlaAgent desktop files from a Planux installation."""
 
 import argparse
 import os
@@ -52,10 +52,10 @@ if __name__ == "__main__":
         require(root != Path("/") and (root / "bin/planux-sh").is_file(), "无效的构建目录。")
     else:
         root = Path("/")
-        require(os.geteuid() == 0, "请用 sudo python3 -I remove-planux-codex.py 运行。")
+        require(os.geteuid() == 0, "请用 sudo python3 -I remove-legacy-agent.py 运行。")
         require("ID=planux" in Path("/etc/os-release").read_text().splitlines()
                 and not Path("/usr/share/planux/install-kernel.efi").exists(),
                 "请在已安装的 Planux 系统中运行。")
     remove_legacy(root)
     if args.target is None:
-        print("已清理旧版 Planux Codex，PlaAgent 保持不变。请重新登录桌面。")
+        print("已清理旧版 PlaAgent，PlaAgent 保持不变。请重新登录桌面。")

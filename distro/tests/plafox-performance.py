@@ -41,7 +41,7 @@ def run(args, server, prefs):
         )
         env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp,
                    XDG_DATA_HOME=tmp, MOZ_CRASHREPORTER_DISABLE="1")
-        env.pop("PLANUX_CODEX_BROWSER", None)
+        env.pop("PLANUX_PLAAGENT_BROWSER", None)
         pages = [f"http://127.0.0.1:{server.server_port}/tab/{i}" for i in range(args.tabs)]
         server.ready.clear()
         start = time.monotonic()

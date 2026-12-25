@@ -10,6 +10,10 @@ int main(int argc, char **argv) {
     DesktopInputRouter router;
     qmlRegisterType<TerminalSurface>("MacosTerminal",1,0,"TerminalSurface");
     QQmlApplicationEngine engine;
+    // TerminalWindow rejects native close events while shutting down tabs.
+    // Do not send another close event via QGuiApplication::quit().
+    QObject::connect(&engine, &QQmlEngine::exit, &app,
+                     [](int code) { QCoreApplication::exit(code); }, Qt::QueuedConnection);
     engine.rootContext()->setContextProperty("inputRouter", &router);
     engine.loadData(R"(
 import QtQuick
@@ -18,7 +22,7 @@ TerminalWindow {
     width: Math.min(1170, Screen.desktopAvailableWidth - 32)
     height: Math.min(674, Screen.desktopAvailableHeight - 40)
     Component.onCompleted: showTerminal("")
-    onClosingTerminal: Qt.callLater(Qt.quit)
+    onClosingTerminal: Qt.exit(0)
 }
 )");
     return engine.rootObjects().isEmpty() ? 1 : app.exec();

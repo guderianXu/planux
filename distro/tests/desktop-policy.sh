@@ -16,7 +16,7 @@ for f in bin/planux-sh usr/bin/{plaagent,planux-codex} usr/libexec/{plaagent,pla
     printf '#!/bin/sh\necho "%s"\n' "$f" > "$target/$f"
     chmod +x "$target/$f"
 done
-echo BR2_PACKAGE_PLANUX_CODEX_DESKTOP=y > "$tmp/agent.config"
+echo BR2_PACKAGE_PLANUX_PLAAGENT_DESKTOP=y > "$tmp/agent.config"
 finalize_agent() {
     BR2_CONFIG="$tmp/agent.config" dash "$src/board/x86_64/post-build-c.sh" "$target"
 }
@@ -202,18 +202,18 @@ check_clean
 placv_ref=updated
 check_clean planux-placv-dirclean planux-desktop-preview-dirclean
 check_clean
-echo changed >> "$source_dir/package/planux-codex/planux-codex.mk"
-check_clean planux-codex-dirclean
+echo changed >> "$source_dir/package/planux-plaagent-core/planux-plaagent-core.mk"
+check_clean planux-plaagent-core-dirclean
 echo '// local edit' >> "$core/main.cpp"
 echo '#pragma once' > "$core/new file.h"
-check_clean planux-codex-dirclean planux-codex-desktop-dirclean
+check_clean planux-plaagent-core-dirclean planux-plaagent-desktop-dirclean
 check_clean
 rm "$core/new file.h"
-check_clean planux-codex-dirclean planux-codex-desktop-dirclean
-echo changed >> "$source_dir/package/planux-codex-desktop/planux-codex-desktop.mk"
-check_clean planux-codex-desktop-dirclean
+check_clean planux-plaagent-core-dirclean planux-plaagent-desktop-dirclean
+echo changed >> "$source_dir/package/planux-plaagent-desktop/planux-plaagent-desktop.mk"
+check_clean planux-plaagent-desktop-dirclean
 plaagent_ref=next
-check_clean planux-codex-desktop-dirclean
+check_clean planux-plaagent-desktop-dirclean
 pladesk_ref=updated
 check_clean planux-pladesk-dirclean
 echo changed >> "$source_dir/package/planux-freerdp3/planux-freerdp3.mk"
@@ -236,7 +236,7 @@ check_clean planux-base-dirclean planux-session-dirclean planux-greeter-dirclean
 echo changed >> "$source_dir/package/planux-nvidia/install.py"
 check_clean planux-nvidia-dirclean
 desktop_ref=next
-check_clean planux-desktop-preview-dirclean planux-codex-desktop-dirclean
+check_clean planux-desktop-preview-dirclean planux-plaagent-desktop-dirclean
 echo changed >> "$source_dir/package/planux-session/start-session.c"
 check_clean planux-session-dirclean
 echo 'Session policy, shared desktop paths and component invalidation passed'

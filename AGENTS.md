@@ -74,7 +74,7 @@ and verification, use checks and tests that leave system images untouched.
 
 打开文件、选择文件夹、批量选取和另存为时，优先复用当前系统的选择窗口。Plaos 会话由访达通过 XDG Desktop Portal 的公共 `org.freedesktop.portal.FileChooser` 接口提供窗口。内置应用、第一方应用和可适配的第三方软件遵循同一原则。
 
-- 独立 Qt 应用参考 Planux Codex，链接 `Planux::FileDialogs`，在创建 `QGuiApplication` 前调用 [PlanuxFileDialogs::configure()](distro/qt-common/PlanuxFileDialogs.h)。QML 使用 `QtQuick.Dialogs` 的 `FolderDialog` 和 `FileDialog`，保留原生对话框支持。其他工具包使用相应的原生选择接口。
+- 独立 Qt 应用参考 PlaAgent，链接 `Planux::FileDialogs`，在创建 `QGuiApplication` 前调用 [PlanuxFileDialogs::configure()](distro/qt-common/PlanuxFileDialogs.h)。QML 使用 `QtQuick.Dialogs` 的 `FolderDialog` 和 `FileDialog`，保留原生对话框支持。其他工具包使用相应的原生选择接口。
 - 应用负责传入父窗口、初始目录、单选或多选模式及文件类型过滤条件。只在确认后处理返回的 URL，取消时保留原有路径、草稿和配置。最近项目和云工作区可保留快捷菜单。不要在应用内另写目录浏览窗口、复制访达界面，或直接调用私有的 `org.freedesktop.impl.portal` 后端。
 - 在 Plaos 会话中验证请求确实到达访达，覆盖目录选择、文件单选和多选、过滤、取消及含中文和空格的路径。无 Plaos 会话时沿用所在平台的标准选择器。网页上传使用浏览器的文件选择接口。
 

@@ -11,13 +11,12 @@ from pathlib import Path
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", help="ext4 root filesystem")
-    parser.add_argument("--codex-only", action="store_true", help="check the command-line image")
+    parser.add_argument("--cli-only", action="store_true", help="check the command-line image")
     args = parser.parse_args()
     required = {
         "/sbin/init": True,
         "/bin/planux-sh": True,
         "/bin/dash": True,
-        "/usr/bin/codex": True,
         "/usr/bin/btop": True,
         "/usr/bin/gh": True,
         "/usr/share/licenses/gh/LICENSE": False,
@@ -27,9 +26,9 @@ def main():
         "/usr/bin/bwrap": True,
     }
     expected_links = {}
-    excluded = ["/usr/lib/planux-codex/bin/codex", "/usr/lib/planux-codex/bin/codex-exec-server",
+    excluded = ["/usr/bin/codex", "/usr/bin/codex-computer", "/usr/lib/planux-codex/bin/codex", "/usr/lib/planux-codex/bin/codex-exec-server",
                 "/usr/lib/planux-codex/bin/codex-code-mode-host"]
-    if not args.codex_only:
+    if not args.cli_only:
         for resource in ("compose.dir", "locale.alias", "en_US.UTF-8/Compose",
                          "zh_CN.UTF-8/Compose", "iso8859-1/Compose"):
             required["/usr/share/X11/locale/" + resource] = False
@@ -117,11 +116,11 @@ def main():
             "/etc/pam.d/passwd": False,
             "/usr/bin/dbus-run-session": True,
             "/usr/bin/plaos-desktop-compositor": True,
-            "/usr/bin/codex-computer": True,
+            "/usr/bin/plaagent-computer": True,
             "/usr/libexec/plaos-computer": True,
             "/usr/libexec/plaos-computer-view": True,
-            "/etc/codex/skills/plaos-computer-use/SKILL.md": False,
-            "/etc/codex/skills/plaos-computer-use/agents/openai.yaml": False,
+            "/etc/plaagent/skills/plaos-computer-use/SKILL.md": False,
+            "/etc/plaagent/skills/plaos-computer-use/agents/openai.yaml": False,
             "/usr/lib/qt6/plugins/platforms/libqplaos-drm.so": False,
             "/usr/libexec/planux-run-plaos": True,
             "/usr/libexec/planux-plaos-shell": True,
@@ -240,7 +239,7 @@ def main():
                 required[f"/lib/firmware/nvidia/{version}/{kind}_{chip}.bin"] = False
     interpreter = "/lib64/ld-linux-x86-64.so.2"
     failures = []
-    if not args.codex_only:
+    if not args.cli_only:
         def read_text(path):
             return subprocess.run(["debugfs", "-R", f'cat "{path}"', args.image],
                                   capture_output=True, text=True, check=True).stdout
@@ -275,10 +274,10 @@ def main():
         )
         if f'Fast link dest: "{destination}"' not in link.stdout:
             failures.append(f"missing or incorrect link: {path}")
-    # All profiles and bundled Codex executables use the same glibc loader.
+    # All profiles and bundled PlaAgent executables use the same glibc loader.
     with tempfile.TemporaryDirectory(prefix="planux-elf-") as directory:
         elf_paths = ["/sbin/init", "/bin/planux-sh", "/bin/dash", "/usr/libexec/plaagent-core", "/usr/bin/bwrap", "/usr/bin/btop"]
-        if not args.codex_only:
+        if not args.cli_only:
             elf_paths.extend(["/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/libexec/plaagent",
                               "/usr/libexec/pladesk"])
             elf_paths.extend(["/opt/planux-gcc/bin/gcc", "/opt/planux-gcc/bin/g++"])
@@ -297,7 +296,7 @@ def main():
     if failures:
         raise SystemExit("Built-in applications check failed:\n" + "\n".join(failures))
     applications = ["PlaAgent C++ CLI", "btop", "GitHub CLI"]
-    if not args.codex_only:
+    if not args.cli_only:
         applications.extend(["Placode", "PlaAgent", "PlaDesk", "Plafox", "plaverge", "Mihomo", "nvitop"])
     print("Built-in applications present: " + ", ".join(applications))
 

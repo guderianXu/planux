@@ -31,7 +31,7 @@ Finding classifyDev(const Entry &e, qint64 newest, qint64 now) {
                                                     {".aider.tags.cache.v3", "Aider 代码索引"},
                                                     {".aider.tags.cache.v4", "Aider 代码索引"},
                                                     {".aider.tags.cache", "Aider 代码索引"},
-                                                    {".codex-tmp", "Codex 临时目录"},
+                                                    {".codex-tmp", "旧版开发工具临时目录"},
                                                     {".torchinductor", "TorchInductor 编译缓存"},
                                                     {"torch_extensions", "PyTorch 扩展缓存"},
                                                     {"torchinductor_cache", "TorchInductor 编译缓存"},

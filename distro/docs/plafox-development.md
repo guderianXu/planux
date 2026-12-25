@@ -54,7 +54,7 @@ git submodule status -- 3rdparty/plafox
 | 渲染、DOM、JavaScript 引擎 | `3rdparty/plafox/layout/`、`dom/`、`js/src/` |
 | Cargo 构建工具的宿主链接逻辑 | `3rdparty/plafox/build/cargo-linker` |
 | GCC 与 Rust bindgen 适配 | `3rdparty/plafox/build/moz.configure/bindgen.configure`、`config/makefiles/rust.mk`、`third_party/rust/bindgen/` |
-| Planux Codex Browser 内置扩展 | `3rdparty/plafox/browser/extensions/planux/`、`browser/components/BrowserGlue.sys.mjs` |
+| PlaAgent Browser 内置扩展 | `3rdparty/plafox/browser/extensions/planux/`、`browser/components/BrowserGlue.sys.mjs` |
 | 编译选项、启动器和默认偏好 | `distro/package/planux-plafox/` |
 
 ## 构建如何读取修改

@@ -402,7 +402,7 @@ if __name__ == "__main__":
         (profile / "user.js").write_text(settings)
         env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=tmp, XDG_CACHE_HOME=tmp, XDG_DATA_HOME=tmp,
                    GDK_BACKEND="wayland", MOZ_ENABLE_WAYLAND="1")
-        env.pop("PLANUX_CODEX_BROWSER", None)
+        env.pop("PLANUX_PLAAGENT_BROWSER", None)
         passes = ("save", "private-window", "private", "other-port", "remove", "verify") if args.site_awake else (None,)
         for site_pass in passes:
             url, loaded = alternate if site_pass == "other-port" else primary

@@ -22,8 +22,8 @@ fi
 
 # Buildroot's dirclean leaves files installed under the old application name.
 # Only remove the discontinued client after verifying the PlaAgent launchers.
-if [ -n "${BR2_CONFIG:-}" ] && grep -qx 'BR2_PACKAGE_PLANUX_CODEX_DESKTOP=y' "$BR2_CONFIG"; then
-    /usr/bin/python3 -I "$(dirname "$0")/../../tools/remove-planux-codex.py" --target "$target_dir"
+if [ -n "${BR2_CONFIG:-}" ] && grep -qx 'BR2_PACKAGE_PLANUX_PLAAGENT_DESKTOP=y' "$BR2_CONFIG"; then
+    /usr/bin/python3 -I "$(dirname "$0")/../../tools/remove-legacy-agent.py" --target "$target_dir"
 fi
 
 # Buildroot removes headers and CMake packages during target-finalize.

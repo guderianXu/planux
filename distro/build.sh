@@ -56,7 +56,7 @@ br=(make -C "${buildroot_dir}" O="${output_dir}")
 source "${source_dir}/tools/package-cache.sh"
 refresh_base
 make -C "${buildroot_dir}" O="${output_dir}" -j"$(nproc)"
-python3 "${source_dir}/tools/check-builtin-apps.py" --codex-only "${output_dir}/images/rootfs.ext4"
+python3 "${source_dir}/tools/check-builtin-apps.py" --cli-only "${output_dir}/images/rootfs.ext4"
 
 exec 9>"${source_dir}/release/.image.lock"
 flock -n 9 || { echo 'Another image build is publishing a release.' >&2; exit 1; }

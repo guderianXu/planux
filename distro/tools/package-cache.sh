@@ -16,18 +16,18 @@ refresh_package() {
 }
 
 refresh_base() {
-  local base codex codex_tree package
+  local base agent_core agent_core_tree package
   base=$(input_digest "$source_dir/package/planux-base" "$source_dir"/src/{Makefile,LICENSE,*.c,*.h})
-  codex=$(input_digest "$source_dir/package/planux-codex")
+  agent_core=$(input_digest "$source_dir/package/planux-plaagent-core")
   local core="${PLANUX_PLAAGENT_SOURCE_DIR:-$source_dir/../3rdparty/plaagent}/plaagent-core"
   [[ -f "$core/main.cpp" && -f "$core/CMakeLists.txt" ]] || { echo "Missing PlaAgent C++ sources in $core" >&2; return 1; }
-  codex_tree=$(input_digest "$core") || return 1
+  agent_core_tree=$(input_digest "$core") || return 1
   refresh_package planux-base "$base" "$(grep -E '^BR2_PACKAGE_(PLANUX_DESKTOP_PREVIEW|COREUTILS)=' "$output_dir/.config")"
   for package in coreutils p7zip; do
     grep -qx "BR2_PACKAGE_${package^^}=y" "$output_dir/.config" || continue
     refresh_package "$package" "$(input_digest "$source_dir/tools/command-tools.mk")"
   done
-  refresh_package planux-codex "$codex" "$codex_tree"
+  refresh_package planux-plaagent-core "$agent_core" "$agent_core_tree"
   refresh_package planux-btop "$(input_digest "$source_dir/package/planux-btop")"
   refresh_package planux-gh "$(input_digest "$source_dir/package/planux-gh")"
 }
@@ -109,7 +109,7 @@ refresh_desktop() {
   for package in qt6declarative qt6shadertools qt6svg; do
     refresh_package "$package" "$development" "$qt"
   done
-  packages=(planux-clash-verge planux-desktop-preview planux-refind planux-portal planux-codex-desktop planux-webengine planux-placode planux-dbusmenu planux-librime planux-rime-data
+  packages=(planux-clash-verge planux-desktop-preview planux-refind planux-portal planux-plaagent-desktop planux-webengine planux-placode planux-dbusmenu planux-librime planux-rime-data
             planux-session planux-greeter planux-desktop-menu planux-cjk-font planux-inter planux-player
             planux-nvidia planux-cuda planux-ninja python-nvidia-ml-py python-nvitop)
   for package in ncurses python3 util-linux libopenssl sqlite openssh; do
@@ -137,7 +137,7 @@ refresh_desktop() {
       planux-clash-verge) refresh_package "$package" "$recipe" "$clash_ref" "$style" ;;
       planux-desktop-preview) refresh_package "$package" "$recipe" "$desktop_ref" "$style" "$qt" "$placv_ref" "$placv_inputs" \
         "$(input_digest "$source_dir/qt-common")" "$(input_digest "$source_dir/package/planux-portal/plaos-portals.conf")" ;;
-      planux-codex-desktop) refresh_package "$package" "$recipe" "$plaagent_ref" "$(input_digest "$PLANUX_PLAAGENT_SOURCE_DIR")" "$desktop_ref" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
+      planux-plaagent-desktop) refresh_package "$package" "$recipe" "$plaagent_ref" "$(input_digest "$PLANUX_PLAAGENT_SOURCE_DIR")" "$desktop_ref" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-player) refresh_package "$package" "$recipe" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-refind) refresh_package "$package" "$recipe" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-OnDark.svg")" ;;

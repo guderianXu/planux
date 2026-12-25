@@ -13,7 +13,7 @@ description: 在 Planux 的 Plaos 独立工作区验证刚编译的项目桌面�
 - 普通命令环境不提供主桌面的 Wayland 连接。不要自行启动 Weston、查找主桌面套接字或给命令补上主桌面环境变量。若找不到项目工具，检查是否为 PlaAgent 本地可写项目、桌面控制是否启用、服务是否就绪。
 - 项目预览支持 Wayland 共享内存，以及驱动允许时通过 DMA-BUF 提交的 Vulkan 画面。SDL3 和 Vulkan 程序也应先用 `plaos_open_project` 实测，等待首帧后截图验证。若工作区提前退出，仅报告实际错误和未验证项。不能仅凭窗口消失判断显卡不支持 Vulkan，也不能把进程启动成功当成画面验收通过。
 
-- PlaAgent 和 `codex-computer` 默认授权临时工作区。先查找 `plaos` 的 `open`、`status` 和 `screenshot`。缺少工具时，提示用户检查 Wayland 和桌面控制连接。若已关闭，可在桌面菜单选择“启用控制”，或在 Wayland 终端运行 `codex-computer`。切换连接会关闭临时工作区。不要擅自改配置、启动第二个 PlaAgent 或改用主桌面输入。
+- PlaAgent 和 `plaagent-computer` 默认授权临时工作区。先查找 `plaos` 的 `open`、`status` 和 `screenshot`。缺少工具时，提示用户检查 Wayland 和桌面控制连接。若已关闭，可在桌面菜单选择“启用控制”，或在 Wayland 终端运行 `plaagent-computer`。切换连接会关闭临时工作区。不要擅自改配置、启动第二个 PlaAgent 或改用主桌面输入。
 - 继续已知任务时先查原工作区的 `status`。新任务用 `open(app="plafox")` 或 `open(app="notes")`。记录返回的整数 `workspace`，后续每次调用都传它。单个服务最多三个工作区，编号仅在当前连接有效。Plafox 使用临时配置，无法接续主浏览器的标签页和登录状态。
 - 只有返回 `pending` 时才请用户在预览窗核对应用和编号，选择“允许本次”或“拒绝”。只用 `status` 确认进展，避免密集轮询。遇到拒绝、关闭或未知编号就停下，不自动重开。
 - 等到 `state="running"` 且 `ready=true`，先用 `screenshot` 观察界面。若应用启动失败，报告原因。返回的画面可发送给模型，涉及密码、验证码或隐私内容时请用户接管，处理完并移开敏感内容后再交还。

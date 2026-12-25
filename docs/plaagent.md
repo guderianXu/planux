@@ -12,7 +12,7 @@ Planux 发行版额外提供 Plaos 的桌面集成。
 | 仓库 | 维护内容 | 交付方式 |
 | --- | --- | --- |
 | **plaagent** | 工作区、对话、模型服务、额度、技能、权限交互、图片、桌面和网页界面 | 独立构建、测试和发布 Linux 应用 |
-| **plaagent-core** | C++20 CLI、会话、技能、MCP 和已支持的 app-server 请求 | 位于 PlaAgent 仓库，Planux 通过 `planux-codex` 包独立编译 |
+| **plaagent-core** | C++20 CLI、会话、技能、MCP 和已支持的 app-server 请求 | 位于 PlaAgent 仓库，Planux 通过 `planux-plaagent-core` 包独立编译 |
 | **plaos** | 窗口控件、输入路由、终端组件、访达和桌面环境 | 在 Planux 构建时提供平台组件 |
 | **planux** | PlaAgent 版本、CLI 编译配方、安装路径、Qt 启动入口、系统菜单、门户、桌面控制服务和系统测试 | `3rdparty/plaagent` 加发行版打包配方 |
 
@@ -20,7 +20,7 @@ Planux 发行版额外提供 Plaos 的桌面集成。
 修改执行策略、增加 CLI 协议字段或修改沙箱行为，在 `3rdparty/plaagent/plaagent-core` 中完成。
 在 Planux 根目录运行 `git submodule update --init -- 3rdparty/plaagent`，
 一次检出客户端与核心。命令行版只需 Qt Core 和 Network，无需编译桌面应用。
-[CLI 开发说明](../distro/docs/codex-development.md) 介绍本地快照、版本升级和发布顺序。
+[CLI 开发说明](../distro/docs/plaagent-development.md) 介绍本地快照、版本升级和发布顺序。
 
 ## 当前目录结构
 
@@ -45,7 +45,7 @@ plaagent/
 └── tests/                桌面、网页和协议测试
 ```
 
-[QML 资源清单](../3rdparty/plaagent/qml/sources.cmake) 将组件映射到原有的 `qrc:/codex/` 命名空间。
+[QML 资源清单](../3rdparty/plaagent/qml/sources.cmake) 将组件映射到原有的 `qrc:/plaagent/` 命名空间。
 新增组件时应注册相对路径，并保持文件名唯一。
 
 ## 运行方式
@@ -89,7 +89,7 @@ Android 通过网页端使用相同的问题卡片。模型需要支持工具调
 按顺序交给模型。如果模型正在生成文字，核心保留已输出的部分，带着回答重新请求模型。
 停止任务会撤销待答问题，迟到的回复不会进入下一轮。
 
-**模型服务与执行引擎分开处理。** 第一版仅适配 Codex 引擎，官方账户、本地模型
+**模型服务与执行引擎分开处理。** 第一版仅适配 PlaAgent 引擎，官方账户、本地模型
 和第三方兼容接口沿用现有服务配置。保留旧的 `planux_` 服务 ID。由引擎报告
 模型能力，界面按能力显示额度、思考强度和 Fast。未来有第二个执行引擎时，
 再根据真实差异提取公共接口。历史会话保留原有服务绑定，不自动切换目标端点。
@@ -102,7 +102,7 @@ Android 通过网页端使用相同的问题卡片。模型需要支持工具调
 不需要开启桌面控制。网页端浏览器使用隔离框架，不代理主机网络，站点可以拒绝嵌入。
 网页终端在「视图 → 隔离终端」申请，必须在主机「设置 → 网页访问」核对申请码和项目路径，
 逐次批准。只读项目包括隐藏文件，临时目录可写，网络隔离。主机可随时撤销；
-失联 60 秒或授权满 30 分钟即关闭。该限制只针对终端，不改变 Codex 任务权限。
+失联 60 秒或授权满 30 分钟即关闭。该限制只针对终端，不改变 PlaAgent 任务权限。
 
 **按对话分配工具。** 即使目录相同，桌面端每个对话的终端进程、分屏、浏览器标签页和
 WebKit 临时站点数据也互相独立。首次发送消息沿用该草稿的工具；退出应用不持久化进程。
@@ -127,15 +127,15 @@ Planux 打包配方传入 `-DPLAAGENT_PLANUX=ON`、Plaos 源码目录和 `qt-com
 ## 分仓后的开发与发布
 
 1. **应用开发。** 在 `3rdparty/plaagent` 内修改桌面、网页和应用测试。Qt 源码在 `src/` 和 `qml/`，网页资源在 `web/`，测试在 `tests/`。
-   Planux 的 `distro/package/planux-codex-desktop/` 只保留发行版配置和打包规则。
+   Planux 的 `distro/package/planux-plaagent-desktop/` 只保留发行版配置和打包规则。
 2. **验证与更新。** 在应用仓库提交并推送，再在 Planux 用 `git add -- 3rdparty/plaagent` 更新版本。
    桌面构建读取索引里固定的提交，用 `git archive` 导出源码。未提交的子模块修改只用于本地开发与测试。
-   在 Planux 运行 `bash distro/tests/codex-desktop.sh` 验证桌面集成，在已安装的系统里运行 `python3 3rdparty/plaagent/tests/codex-web.py` 验证网页端。
+   在 Planux 运行 `bash distro/tests/plaagent-desktop.sh` 验证桌面集成，在已安装的系统里运行 `python3 3rdparty/plaagent/tests/plaagent-web.py` 验证网页端。
 3. **统一名称。** 应用入口为 `/usr/bin/plaagent`，桌面文件为 `plaagent.desktop`。
    不安装独立的旧版或验收版入口。
    启动器只显示一个图标。保留桌面 Qt 设置标识、通信套接字和运行锁。
    原生核心和桌面端共享 `~/.plaagent` 下的账号、模型配置和会话，首次使用需重新登录。
-   不读取 `CODEX_HOME`，不自动导入或更改旧目录。
+   不读取旧版主目录变量，不自动导入或更改旧目录。
 4. **发布记录。** 原版请求清单见 [协议基线](../3rdparty/plaagent/tests/app-server-methods.txt)。请求名识别与行为验证分别记录。
    打包缓存同时跟踪应用、平台依赖和配方。记录验证过的应用版本与 CLI 版本组合，
    出现回归时可以回退指针，无需回退用户数据。
