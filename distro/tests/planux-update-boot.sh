@@ -37,7 +37,14 @@ args=(--unshare-user --uid 0 --gid 0 --unshare-pid --unshare-net --unshare-ipc
       --tmpfs /tmp --dir /sbin --symlink lib /lib64
       --ro-bind "$tmp/etc" /etc --ro-bind "$tmp/var" /var --bind "$tmp/home" /home
       --bind "$tmp/slots" /.planux-updates)
-for d in usr bin lib libexec; do
+# An upgraded host has a locked /usr/local submount inside a user namespace.
+# Use a plain fixture for the new /usr, just like an extracted slot.
+mkdir -p "$slot/system/usr/local"
+for d in bin lib lib64 share; do
+    ln -s "/runtime-usr/$d" "$slot/system/usr/$d"
+done
+args+=(--ro-bind /usr /usr --ro-bind /usr /runtime-usr)
+for d in bin lib libexec; do
     args+=(--ro-bind "/$d" "/$d" --ro-bind "/$d" "/.planux-updates/$id/system/$d")
 done
 timeout -k 3 45 bwrap "${args[@]}" --clearenv --setenv PATH /usr/bin:/bin -- "/.planux-updates/$id/boot"

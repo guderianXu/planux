@@ -583,7 +583,31 @@ def space_check(info):
     require(info['free_mib'] > 20 * 1024 + used // MIB, '系统盘剩余空间不足以保留两个版本及服务数据')
 
 
-def stage(info, fw, image, expected):
+def check_recovery(info, fw, verified, accepted_slot):
+    active = info['active']
+    require(bool(verified) != bool(accepted_slot), '请明确选择独立备份或指定已确认的回退版本')
+    if accepted_slot:
+        require(re.fullmatch('[0-9a-f]{16}', accepted_slot) and accepted_slot == active,
+                '免备份试启动必须指定本次正在运行的已确认版本')
+    if not active:
+        return
+    previous = load(STORE / active / 'meta.json')
+    require(previous['phase'] == 'confirmed', '当前版本尚未确认')
+    if accepted_slot:
+        require((previous['id'], previous['root'], previous['esp'], previous['kernel']) ==
+                (active, info['root'], info['esp'], info['kernel'])
+                and previous['loader'] == rf'\EFI\Planux\update-{active}.efi'
+                and fw.numbers('BootCurrent') == [previous['entry']],
+                '当前启动项与已确认的回退版本不符')
+        fw.on_disk(previous['entry'], previous['loader'])
+        require(digest(regular(STORE / active / 'boot')) == previous['bootstrap'],
+                '回退版本的启动程序已变化')
+        with esp_mount(info) as base:
+            require(digest(regular(base / f'update-{active}.efi')) == previous['efi_digest'],
+                    '回退版本的内核已变化')
+
+
+def stage(info, fw, image, expected, accepted_slot=None):
     space_check(info)
     order = fw.numbers('BootOrder')
     require(order and fw.numbers('BootCurrent') == order[:1] and not fw.numbers('BootNext'),
@@ -598,6 +622,7 @@ def stage(info, fw, image, expected):
     shutil.copyfile(HELPER, slot / 'boot')
     (slot / 'boot').chmod(0o700)
     meta.update(id=ident, root=info['root'], esp=info['esp'], previous=info['active'],
+                unbacked_trial_from=accepted_slot,
                 order=order, fallback=fallback, loader=rf'\EFI\Planux\update-{ident}.efi',
                 system_hash=tree_hash(slot / 'system'), bootstrap=digest(slot / 'boot'))
     os.sync()
@@ -616,6 +641,8 @@ def transition(slot, info, fw, action, healthy=False):
     if action == 'trial':
         require(phase in ('staged', 'arming') and info['active'] == meta['previous']
                 and current == old[:1] and order == old and not pending, '不能从当前状态安排试启动')
+        if meta.get('unbacked_trial_from'):
+            check_recovery(info, fw, False, meta['unbacked_trial_from'])
         require(digest(slot / 'boot') == meta['bootstrap'] and tree_hash(slot / 'system') == meta['system_hash'],
                 '暂存内容已变化')
         space_check(info)
@@ -706,10 +733,8 @@ def manage(args):
         private_mounts()
         fw = Firmware(info)
         if args.command == 'stage':
-            require(args.backup_verified, '请先验证独立备份可恢复，暂存不会自动备份用户数据')
-            if info['active']:
-                require(load(STORE / info['active'] / 'meta.json')['phase'] == 'confirmed', '当前版本尚未确认')
-            return stage(info, fw, args.image, args.sha256)
+            check_recovery(info, fw, args.backup_verified, args.accept_shared_data_risk)
+            return stage(info, fw, args.image, args.sha256, args.accept_shared_data_risk)
         require(re.fullmatch('[a-f0-9]{16}', args.id), '版本 ID 格式错误')
         return transition(directory(STORE / args.id), info, fw, args.command,
                           args.command == 'confirm' and args.verified and health(info))
@@ -726,7 +751,10 @@ def main():
         p.add_argument('--image', type=Path, required=True)
         p.add_argument('--sha256', required=True, help='通过可信渠道独立核对的镜像 SHA-256')
         if name == 'stage':
-            p.add_argument('--backup-verified', action='store_true', help='已验证独立备份和恢复路径')
+            recovery = p.add_mutually_exclusive_group(required=True)
+            recovery.add_argument('--backup-verified', action='store_true', help='已验证独立备份和恢复路径')
+            recovery.add_argument('--accept-shared-data-risk', metavar='ACTIVE_SLOT',
+                                  help='仅本次免备份试启动，指定已确认的当前版本 ID。回滚无法恢复共享文件')
         else:
             p.add_argument('--report', type=Path, help='仅创建新文件，保存系统目录差异清单')
     for name in ('trial', 'confirm', 'rollback'):

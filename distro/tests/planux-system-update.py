@@ -102,6 +102,32 @@ class Slots(unittest.TestCase):
         self.fw.values.update(BootNext=[], BootCurrent=['0005'])
         self.info.update(active=self.slot.name, kernel='new')
 
+    def test_recovery_choice_is_explicit_and_slot_bound(self):
+        check = U['check_recovery']
+        check(self.info, self.fw, True, None)
+        for verified, slot in [(False, None), (True, self.slot.name), (False, self.slot.name)]:
+            with self.assertRaises(ValueError):
+                check(self.info, self.fw, verified, slot)
+        self.info.update(active=self.slot.name, kernel='new')
+        with patch.dict(ENV, STORE=self.slot.parent):
+            with self.assertRaises(ValueError):
+                check(self.info, self.fw, False, self.slot.name)
+            kernel = self.root / f'update-{self.slot.name}.efi'
+            kernel.write_text('recovery')
+            self.meta.update(entry='0004', loader=rf'\EFI\Planux\{kernel.name}',
+                             efi_digest=U['digest'](kernel))
+            U['persist'](self.slot, self.meta, 'confirmed')
+            check(self.info, self.fw, False, self.slot.name)
+            with self.assertRaises(ValueError):
+                check(self.info, self.fw, False, 'a' * 16)
+            self.fw.values['BootCurrent'] = ['0005']
+            with self.assertRaises(ValueError):
+                check(self.info, self.fw, False, self.slot.name)
+            self.fw.values['BootCurrent'] = ['0004']
+            kernel.write_text('changed')
+            with self.assertRaises(ValueError):
+                check(self.info, self.fw, False, self.slot.name)
+
     def test_trial_confirm_rollback(self):
         self.step('trial')
         self.assertEqual(self.fw.numbers('BootOrder'), ['0004', '0002'])
