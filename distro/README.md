@@ -455,6 +455,10 @@ working NVIDIA driver and NVML. Use `nvidia-smi` to check the driver.
 Open **Placode** from the application launcher or run `placode .` to edit the
 current directory. The desktop build uses the [Placode source](https://github.com/guderianXu/placode)
 pinned at `3rdparty/placode`, including Simplified Chinese and file icons.
+The default Qt Quick application shares PlaAgent's Qt WebEngine libraries and
+uses its own Node 24 service. Set PLANUX_WEBENGINE_HEADERS to the Qt WebEngine
+6.140.1 SDK include directory containing QtWebEngineCore and QtWebEngineQuick
+if they are absent from the staging sysroot. Existing Electron profiles remain intact.
 The Linux x86-64 build host needs Python 3, a C++ compiler, pkg-config and
 development headers for X11, libxkbfile, libsecret and Kerberos.
 

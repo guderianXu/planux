@@ -89,12 +89,17 @@ def main():
             "/lib/firmware/rtl_nic/rtl8168h-2.fw": False,
             "/lib/firmware/intel/iwlwifi/iwlwifi-so-a0-hr-b0-89.ucode": False,
             "/usr/bin/placode": True,
-            "/usr/lib/placode/placode": True,
-            "/usr/lib/placode/resources/app/out/cli.js": False,
-            "/usr/lib/placode/resources/app/out/main.js": False,
-            "/usr/lib/placode/resources/app/product.json": False,
-            "/usr/lib/placode/resources/app/extensions/vscode-icons/icons.json": False,
-            "/usr/lib/placode/resources/app/extensions/vscode-language-pack-zh-hans/translations/main.i18n.json": False,
+            "/usr/libexec/placode-qt/placode-qt": True,
+            "/usr/libexec/placode-qt/node": True,
+            "/usr/libexec/placode-qt/app/out/server-main.js": False,
+            "/usr/libexec/placode-qt/app/out/vs/code/browser/workbench/workbench.js": False,
+            "/usr/libexec/placode-qt/app/product.json": False,
+            "/usr/libexec/placode-qt/app/extensions/vscode-icons/icons.json": False,
+            "/usr/libexec/placode-qt/app/out/nls.zh-cn.js": False,
+            "/usr/libexec/placode-qt/app/extensions/plaagent/extension.js": False,
+            "/usr/libexec/placode-qt/app/extensions/placode-native/out/main.js": False,
+            "/usr/libexec/planux-rdp-peer": True,
+            "/usr/libexec/planux-rdp-broker": True,
             "/usr/share/applications/placode.desktop": False,
             "/usr/share/pixmaps/placode.png": False,
             "/usr/bin/pladesk": True,
@@ -294,7 +299,7 @@ def main():
             elf_paths.extend(["/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/libexec/plaagent",
                               "/usr/libexec/pladesk"])
             elf_paths.extend(["/opt/planux-gcc/bin/gcc", "/opt/planux-gcc/bin/g++"])
-            elf_paths.extend(["/usr/lib/placode/placode", "/usr/lib/plafox/plafox", "/usr/libexec/plaverge", "/usr/bin/jq"])
+            elf_paths.extend(["/usr/libexec/placode-qt/placode-qt", "/usr/libexec/placode-qt/node", "/usr/lib/plafox/plafox", "/usr/libexec/plaverge", "/usr/bin/jq"])
         for path in elf_paths:
             binary = Path(directory) / Path(path).name
             subprocess.run(

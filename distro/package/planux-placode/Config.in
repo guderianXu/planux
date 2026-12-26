@@ -2,16 +2,9 @@ config BR2_PACKAGE_PLANUX_PLACODE
 	bool "Placode"
 	depends on BR2_x86_64 && BR2_TOOLCHAIN_USES_GLIBC
 	depends on BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW
-	depends on BR2_PACKAGE_LIBGTK3_X11 && BR2_PACKAGE_LIBGTK3_WAYLAND
-	depends on BR2_PACKAGE_LIBNSPR_ARCH_SUPPORT
-	select BR2_PACKAGE_ALSA_LIB
-	select BR2_PACKAGE_CUPS
+	depends on BR2_PACKAGE_PLANUX_WEBENGINE && BR2_PACKAGE_QT6DECLARATIVE
 	select BR2_PACKAGE_DASH
-	select BR2_PACKAGE_LIBNSS
 	select BR2_PACKAGE_LIBSECRET
-	select BR2_PACKAGE_XLIB_LIBXCOMPOSITE
-	select BR2_PACKAGE_XLIB_LIBXDAMAGE
-	select BR2_PACKAGE_XLIB_LIBXKBFILE
 	help
-	  Planux code editor with Simplified Chinese localization and
-	  bundled file icons. Builds on a Linux x86-64 glibc host.
+	  Qt Quick code editor using the shared WebEngine runtime and a
+	  private Node 24 service. Builds on a Linux x86-64 glibc host.

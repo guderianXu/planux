@@ -109,7 +109,7 @@ refresh_desktop() {
   for package in qt6declarative qt6shadertools qt6svg; do
     refresh_package "$package" "$development" "$qt"
   done
-  packages=(planux-clash-verge planux-desktop-preview planux-refind planux-portal planux-plaagent-desktop planux-webengine planux-placode planux-dbusmenu planux-librime planux-rime-data
+  packages=(planux-remote-desktop planux-clash-verge planux-desktop-preview planux-refind planux-portal planux-plaagent-desktop planux-webengine planux-placode planux-dbusmenu planux-librime planux-rime-data
             planux-session planux-greeter planux-desktop-menu planux-cjk-font planux-inter planux-player
             planux-nvidia planux-cuda planux-ninja python-nvidia-ml-py python-nvitop)
   for package in ncurses python3 util-linux libopenssl sqlite openssh; do
@@ -144,7 +144,10 @@ refresh_desktop() {
       planux-greeter) refresh_package "$package" "$recipe" "$style" \
         "$(input_digest "$source_dir/../3rdparty/plaos/linux-desktop/greeter-compositor")" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-Intro.svg")" ;;
-      planux-placode) refresh_package "$package" "$recipe" "$placode_ref" ;;
+      planux-remote-desktop) refresh_package "$package" "$recipe" "$freerdp_inputs" "$qt" \
+        "$(grep -E '^BR2_PACKAGE_(LIBOPENH264|INTEL_MEDIADRIVER|PULSEAUDIO|FFMPEG)' "$output_dir/.config" || :)" ;;
+      planux-placode) refresh_package "$package" "$recipe" "$placode_ref" "$qt" \
+        "$(input_digest "$source_dir/qt-common" "$source_dir/package/planux-webengine")" ;;
       *) refresh_package "$package" "$recipe" ;;
     esac
   done

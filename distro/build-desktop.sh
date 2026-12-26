@@ -62,7 +62,7 @@ placode_submodule=3rdparty/placode
 placode_checkout="${repo_dir}/${placode_submodule}"
 if ! placode_ref=$(git -C "${repo_dir}" rev-parse --verify ":${placode_submodule}" 2>/dev/null) ||
     [[ ! -e ${placode_checkout}/.git ]] ||
-    ! git -C "${placode_checkout}" cat-file -e "${placode_ref}:src/mainImpl.ts" 2>/dev/null; then
+    ! git -C "${placode_checkout}" cat-file -e "${placode_ref}:qt/CMakeLists.txt" 2>/dev/null; then
   printf 'Initialize the pinned Placode source: git submodule update --init -- %s\n' "${placode_submodule}" >&2
   exit 1
 fi
@@ -139,7 +139,7 @@ required=(BR2_TOOLCHAIN_USES_GLIBC BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAG
     BR2_PACKAGE_PLANUX_GREETER BR2_PACKAGE_PLANUX_REFIND BR2_PACKAGE_PLANUX_DESKTOP_MENU
     BR2_PACKAGE_DOSFSTOOLS_MKFS_FAT BR2_PACKAGE_E2FSPROGS BR2_PACKAGE_EFIBOOTMGR
     BR2_PACKAGE_UTIL_LINUX_UNSHARE BR2_PACKAGE_UTIL_LINUX_BINARIES BR2_PACKAGE_TZDATA
-    BR2_PACKAGE_PLANUX_PLADESK BR2_PACKAGE_PLANUX_FREERDP3 BR2_PACKAGE_LIBSECRET
+    BR2_PACKAGE_PLANUX_PLADESK BR2_PACKAGE_PLANUX_REMOTE_DESKTOP BR2_PACKAGE_PLANUX_FREERDP3 BR2_PACKAGE_LIBSECRET
     BR2_PACKAGE_PLANUX_PLACODE BR2_PACKAGE_PLANUX_PLAAGENT_CORE BR2_PACKAGE_PLANUX_PLAAGENT_DESKTOP BR2_PACKAGE_PLANUX_WEBENGINE BR2_PACKAGE_PLANUX_BTOP BR2_PACKAGE_PLANUX_CLASH_VERGE BR2_PACKAGE_PLANUX_PLAFOX
     BR2_PACKAGE_LIBGTK3_X11
     BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_RADEONSI
