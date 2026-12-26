@@ -1,0 +1,6 @@
+#!/bin/dash
+set -eu
+export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software PLAOS_SHELL_RENDER_MODE=software
+export PLAOS_SHELL_RENDER_TELEMETRY_JSON="$XDG_RUNTIME_DIR/plaos/shell-render.json"
+unset PLANUX_REMOTE_DESKTOP
+exec /usr/bin/plaos-desktop-shell "$@"

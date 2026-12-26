@@ -63,6 +63,7 @@ launch() {
     done
     set +f
     export PLANUX_DESKTOP=plaos QT_QPA_PLATFORM=plaos-drm
+    if [ -f /etc/planux-rdp/enabled ]; then export PLANUX_REMOTE_DESKTOP=1; fi
     export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Plaos
     export PLAOS_DESKTOP_SESSION_MODE=standalone PLAOS_DESKTOP_RENDER_MODE="$mode"
     export PLAOS_LOGIN_PLATFORM_STATE_JSON="$run/platform.json"

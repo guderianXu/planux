@@ -1,0 +1,53 @@
+#!/usr/bin/python3 -I
+"""Publish the connected client's PCM as an input, never as speaker output."""
+import os
+import signal
+import sys
+import subprocess
+import tempfile
+import time
+
+def ctl(*args):
+    return subprocess.run(['/usr/bin/pactl', *args], capture_output=True, text=True,
+                          timeout=2, check=True).stdout.strip()
+
+def stop(*args):
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM,stop)
+runtime=os.environ['XDG_RUNTIME_DIR']
+with tempfile.TemporaryDirectory(dir=runtime,prefix='rdp-input-') as directory:
+    name='planux_mic_'+str(os.getpid())
+    path=directory+'/pcm'
+    os.mkfifo(path,0o600)
+    pipe=os.open(path,os.O_RDWR|os.O_NONBLOCK)
+    module=None
+    try:
+        for _ in range(30):
+            try:
+                old=ctl('get-default-source')
+                break
+            except subprocess.SubprocessError:
+                time.sleep(.05)
+        else:
+            sys.exit(1)
+        module=ctl('load-module','module-pipe-source','source_name='+name,
+                   'file='+path,'channels=2','rate=44100','format=s16le',
+                   'source_properties=device.description=Planux-RDP-Microphone')
+        ctl('set-default-source',name)
+        while True:
+            data=os.read(0,4096)
+            if not data:
+                break
+            try:
+                os.write(pipe,data)
+            except BlockingIOError:
+                pass
+    finally:
+        os.close(pipe)
+        if module:
+            try:
+                if ctl('get-default-source')==name and old:
+                    ctl('set-default-source',old)
+            finally:
+                ctl('unload-module',module)

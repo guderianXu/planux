@@ -27,6 +27,7 @@ define PLANUX_SESSION_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/planux-update-extract $(TARGET_DIR)/usr/libexec/planux-update-extract
 	$(INSTALL) -D -m 0755 $(@D)/lock-setup $(TARGET_DIR)/usr/sbin/lock-setup
 	$(INSTALL) -D -m 0644 $(@D)/passwd.pam $(TARGET_DIR)/etc/pam.d/passwd
+	$(INSTALL) -D -m 0644 $(@D)/chpasswd.pam $(TARGET_DIR)/etc/pam.d/chpasswd
 	$(INSTALL) -D -m 0644 $(@D)/sudo.pam $(TARGET_DIR)/etc/pam.d/sudo
 	$(INSTALL) -D -m 0440 $(@D)/sudoers-planux $(TARGET_DIR)/etc/sudoers.d/planux-session
 	$(INSTALL) -D -m 0755 $(@D)/planux-admin $(TARGET_DIR)/usr/bin/planux-admin

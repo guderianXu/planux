@@ -23,7 +23,7 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -Wl,--gc-sections \
 echo 'Power daemon peer checks for Plaos passed'
 gcc -std=c11 -Wall -Wextra -Werror "$pkg/lock-native.c" -o request
 g++ -fPIC -std=c++17 -Wall -Wextra -Werror -I. -I"$native" "$native/native_lock.cpp" \
-    "$root/distro/tests/plaos-lock.cpp" $(pkg-config --cflags --libs Qt6Core libdrm libinput) -o lock
+    "$root/distro/tests/plaos-lock.cpp" $(pkg-config --cflags --libs Qt6Gui libdrm libinput) -o lock
 ./lock
 echo 'PAM, idle lock, wake input, background work, preference updates, seat changes and sleep lease passed'
 

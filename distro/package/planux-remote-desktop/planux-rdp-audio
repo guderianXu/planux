@@ -1,0 +1,83 @@
+#!/usr/bin/python3 -I
+"""Run as the desktop owner. No microphone source is ever selected."""
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+def ctl(*args):
+    result = subprocess.run(['/usr/bin/pactl', *args], capture_output=True,
+                            text=True, timeout=2, check=True)
+    return result.stdout.strip()
+
+def move(source, destination):
+    for item in json.loads(ctl('-f', 'json', 'list', 'short', 'sink-inputs')):
+        if str(item['sink']) == str(source):
+            try:
+                ctl('move-sink-input', str(item['index']), destination)
+            except subprocess.SubprocessError:
+                pass
+
+def number(name):
+    return next((s['index'] for s in json.loads(ctl('-f', 'json', 'list', 'short', 'sinks'))
+                 if s['name'] == name), None)
+
+stopping = False
+def stop(*args):
+    global stopping
+    stopping = True
+
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+module = reader = old = server = None
+try:
+    runtime = os.environ.get('XDG_RUNTIME_DIR', '')
+    if runtime == '/run/planux-rdp/' + str(os.getuid()):
+        # Isolated workspaces have no hardware session or user audio daemon.
+        # Never fall back to a physical user's monitor or default device.
+        socket = runtime + '/pulse/native'
+        os.environ['PULSE_SERVER'] = 'unix:' + socket
+        server = subprocess.Popen([
+            '/usr/bin/pulseaudio', '-n', '--daemonize=no', '--exit-idle-time=-1',
+            '--load=module-native-protocol-unix socket=' + socket,
+            '--load=module-null-sink sink_name=planux_virtual channels=2 rate=48000'],
+            stdout=subprocess.DEVNULL)
+        for _ in range(60):
+            if stopping or server.poll() is not None:
+                sys.exit(1)
+            try:
+                if ctl('get-default-sink') == 'planux_virtual':
+                    break
+            except subprocess.SubprocessError:
+                pass
+            time.sleep(.05)
+        else:
+            sys.exit(1)
+    old = ctl('get-default-sink')
+    target = old
+    if sys.argv[1] == 'exclusive':
+        target = 'planux_rdp_' + str(os.getpid())
+        module = ctl('load-module', 'module-null-sink', 'sink_name=' + target,
+                     'channels=2', 'rate=48000', 'sink_properties=device.description=Planux-RDP')
+        ctl('set-default-sink', target)
+        move(number(old), target)
+    if not stopping:
+        reader = subprocess.Popen(['/usr/bin/parec', '--raw', '--format=s16le', '--channels=2',
+            '--rate=48000', '--latency-msec=35', '--device=' + target + '.monitor'])
+        while not stopping and reader.poll() is None and os.getppid() != 1:
+            time.sleep(.025)
+finally:
+    if reader and reader.poll() is None:
+        reader.terminate()
+    if server and server.poll() is None:
+        server.terminate()
+        server.wait(timeout=1)
+    if module:
+        try:
+            if ctl('get-default-sink') == target:
+                ctl('set-default-sink', old)
+            move(number(target), old)
+        finally:
+            ctl('unload-module', module)

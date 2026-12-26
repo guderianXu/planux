@@ -29,6 +29,9 @@ while read -r device directory rest; do
 done < /proc/mounts
 "$shm_mounted" || mount -t tmpfs -o mode=1777,nosuid,nodev,noexec tmpfs /dev/shm
 # Start at the login screen on subsequent boots and immediately after initial setup.
+if [ -f /etc/planux-rdp/enabled ] && [ -x /usr/libexec/planux-rdp-broker ]; then
+    (umask 077; exec /usr/bin/python3 -I /usr/libexec/planux-rdp-broker </dev/null >>/var/log/planux-rdp.log 2>&1) &
+fi
 /usr/libexec/planux-sshd || echo 'Planux: SSH startup failed.' >&2
 /usr/libexec/planux-greeter
 /usr/libexec/planux-sshd || echo 'Planux: SSH startup failed.' >&2

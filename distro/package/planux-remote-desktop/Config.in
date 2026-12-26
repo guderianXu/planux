@@ -1,0 +1,12 @@
+config BR2_PACKAGE_PLANUX_REMOTE_DESKTOP
+	bool "Planux RDP service"
+	depends on BR2_PACKAGE_PLANUX_SESSION
+	depends on BR2_PACKAGE_QT6BASE_NETWORK && BR2_PACKAGE_FFMPEG_SWSCALE
+	default y
+	select BR2_PACKAGE_PLANUX_FREERDP3
+	select BR2_PACKAGE_LIBXKBCOMMON
+	select BR2_PACKAGE_LIBOPENH264 if BR2_PACKAGE_LIBOPENH264_ARCH_SUPPORTS && BR2_INSTALL_LIBSTDCPP && !BR2_STATIC_LIBS && BR2_TOOLCHAIN_HAS_THREADS
+	select BR2_PACKAGE_PYTHON3
+	help
+	  Install the native RDP listener, NLA worker and Plaos display adapter.
+	  No listener or credentials are enabled by default.

@@ -26,6 +26,11 @@ PID 1 选择会话，传给 `desktop-preview`。独立的 `planux-session` 包�
 合成器创建 Wayland 显示，启动 `planux-plaos-shell` 并传入
 `--qt-compositor-session`。
 
+[Planux 远程桌面](../distro/package/planux-remote-desktop/README.md) 在系统层管理
+控制台共享、同账号接管和独立会话。接管期间原合成器保留应用连接，实体屏幕保持锁定，
+远程输出按连接协商的尺寸渲染。管理员配置并启用后，服务在登录界面之前启动，
+控制台连接可在登录界面、物理桌面和原生锁屏之间切换。
+
 登录前只运行 [Plaos 登录合成器](../3rdparty/plaos/linux-desktop/greeter-compositor/main.cpp)。
 它以 `plaos-display` 身份通过 seatd 和 `plaos-drm` 管理显示与输入，使用软件渲染。
 认证代理向 `planux-greeter` 用户的界面传递已连接的 Wayland 文件描述符，密码仍由代理校验。

@@ -1,0 +1,264 @@
+#!/usr/bin/python3 -I
+"""One clipboard per desktop connection. Only stdin may name local sources."""
+import os
+import pathlib
+import selectors
+import shutil
+import socket
+import stat
+import struct
+import sys
+import tempfile
+from urllib.parse import unquote, urlsplit
+
+Path = pathlib.Path
+ENTRY = 592
+MAX_ITEMS = 16384
+CHUNK = 1024 * 1024
+MAX_LIST = 4 + MAX_ITEMS * ENTRY
+RESERVE = 256 * 1024 * 1024
+
+
+def check(ok):
+    if not ok:
+        raise ValueError("invalid clipboard request")
+
+
+def components(name):
+    check(len(name.encode("utf-16le")) <= 518)
+    parts = name.split("\\")
+    for p in parts:
+        check(p and len(os.fsencode(p)) <= 255 and not p.endswith((" ", ".")))
+        check(not any(ord(c) < 32 or c in '/:*?"<>|' for c in p))
+        stem = p.split(".")[0].upper()
+        check(stem not in ("CON", "PRN", "AUX", "NUL") and not
+              (stem.startswith(("COM", "LPT")) and stem[3:] in tuple("123456789")))
+    return parts
+
+
+def fingerprint(st):
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def open_path(path, directory):
+    # Open components relative to pinned parents, never following a replaced link.
+    flags = os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDONLY
+    check(path.is_absolute() and ".." not in path.parts and len(path.parts) > 1)
+    parent = os.open("/", flags | os.O_DIRECTORY)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, flags | os.O_DIRECTORY, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        return os.open(path.name, flags | (os.O_DIRECTORY if directory else 0), dir_fd=parent)
+    finally:
+        os.close(parent)
+
+
+class Offer:
+    def __init__(self, uris):
+        self.items = []
+        self.data = bytearray(4)
+        names = set()
+
+        def visit(path, name):
+            components(name)
+            check(len(self.items) < MAX_ITEMS and name.casefold() not in names)
+            names.add(name.casefold())
+            st = path.lstat()
+            folder = stat.S_ISDIR(st.st_mode)
+            check(folder or stat.S_ISREG(st.st_mode))
+            size = 0 if folder else st.st_size
+            entry = bytearray(ENTRY)
+            struct.pack_into("<I", entry, 0, 0x44)
+            struct.pack_into("<I", entry, 36, 0x10 if folder else 0x80)
+            struct.pack_into("<II", entry, 64, size >> 32, size & 0xffffffff)
+            encoded = name.encode("utf-16le")
+            entry[72:72+len(encoded)] = encoded
+            self.data.extend(entry)
+            self.items.append(None if folder else (path, fingerprint(st)))
+            if folder:
+                fd = open_path(path, True)
+                try:
+                    with os.scandir(fd) as entries:
+                        for child in entries:
+                            check("\\" not in child.name)
+                            visit(path / child.name, name + "\\" + child.name)
+                finally:
+                    os.close(fd)
+
+        for line in uris.splitlines():
+            if not line or line.startswith(b"#"):
+                continue
+            url = urlsplit(line.decode("utf-8"))
+            check(url.scheme == "file" and not (url.netloc or url.query or url.fragment))
+            path = Path(unquote(url.path, errors="strict"))
+            check(path.is_absolute() and path.name and "\\" not in path.name)
+            visit(path, path.name)
+        check(self.items)
+        struct.pack_into("<I", self.data, 0, len(self.items))
+
+    def read(self, index, offset, length):
+        check(index < len(self.items) and self.items[index] and 0 < length <= CHUNK)
+        path, stamp = self.items[index]
+        check(0 <= offset <= stamp[2] - length)
+        fd = open_path(path, False)
+        try:
+            check(fingerprint(os.fstat(fd)) == stamp)
+            data = os.pread(fd, length, offset)
+            check(len(data) == length and fingerprint(os.fstat(fd)) == stamp)
+            return data
+        finally:
+            os.close(fd)
+
+
+class Inbox:
+    def __init__(self, base, data):
+        count, = struct.unpack_from("<I", data)
+        check(0 < count <= MAX_ITEMS and len(data) == 4 + count * ENTRY)
+        self.temp = tempfile.TemporaryDirectory(prefix="transfer-", dir=base)
+        root = Path(self.temp.name)
+        self.roots = {}
+        self.items = []
+        self.file = None
+        self.index = self.offset = 0
+        total = 0
+        seen = set()
+        for i in range(count):
+            pos = 4 + i * ENTRY
+            attributes, = struct.unpack_from("<I", data, pos+36)
+            high, low = struct.unpack_from("<II", data, pos+64)
+            name = data[pos+72:pos+ENTRY].decode("utf-16le").split("\0", 1)[0]
+            parts = components(name)
+            check(not attributes & 0x400 and name.casefold() not in seen)
+            seen.add(name.casefold())
+            self.roots[parts[0]] = root / parts[0]
+            target = root.joinpath(*parts)
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if attributes & 0x10:
+                target.mkdir(mode=0o700, exist_ok=True)
+            else:
+                size = (high << 32) | low
+                total += size
+                if size:
+                    self.items.append((target, size))
+                else:
+                    target.touch(mode=0o600, exist_ok=False)
+        check(total + RESERVE <= shutil.disk_usage(root).free)
+
+    def write(self, data):
+        check(self.index < len(self.items))
+        path, size = self.items[self.index]
+        check(0 < len(data) <= min(CHUNK, size-self.offset))
+        if not self.file:
+            self.file = path.open("xb", buffering=0)
+        if self.offset % (16 * CHUNK) < len(data):
+            check(shutil.disk_usage(path.parent).free >= RESERVE + len(data))
+        check(self.file.write(data) == len(data))
+        self.offset += len(data)
+        if self.offset == size:
+            self.file.close()
+            self.file = None
+            self.index += 1
+            self.offset = 0
+
+    def finish(self):
+        check(self.index == len(self.items) and not self.file)
+        return "".join(p.as_uri() + "\r\n" for p in self.roots.values()).encode()
+
+    def close(self):
+        if self.file:
+            self.file.close()
+        self.temp.cleanup()
+
+
+def exact(stream, n):
+    data = bytearray()
+    while len(data) < n:
+        piece = os.read(stream.fileno(), n-len(data))
+        if not piece:
+            raise EOFError
+        data.extend(piece)
+    return data
+
+
+def notify(tag, data):
+    sys.stdout.buffer.write(struct.pack("<cI", tag, len(data)))
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+
+
+def run(sock):
+    os.umask(0o077)
+    base = Path.home() / ".cache" / "planux-rdp"
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    check(base.is_dir() and not base.is_symlink() and base.stat().st_uid == os.getuid()
+          and not (base.stat().st_mode & 0o022))
+    pending = current = offer = None
+    generation = 0
+    try:
+        with selectors.DefaultSelector() as sel, sock.makefile("rb", buffering=0) as wire:
+            sel.register(0, selectors.EVENT_READ)
+            sel.register(sock, selectors.EVENT_READ)
+            while True:
+                for key, _ in sel.select():
+                    if key.fd == 0:
+                        gen, n = struct.unpack("<II", exact(sys.stdin.buffer, 8))
+                        check(n <= 32 * CHUNK)
+                        uris = exact(sys.stdin.buffer, n)
+                        # A new desktop copy supersedes a download in progress.
+                        if pending:
+                            pending.close()
+                            pending = None
+                        generation, offer = gen, None
+                        if uris:
+                            try:
+                                offer = Offer(uris)
+                                notify(b"L", struct.pack("<I", gen) + offer.data)
+                            except (ValueError, OSError):
+                                notify(b"!", struct.pack("<I", gen))
+                        continue
+                    tag, n = struct.unpack("<cI", exact(wire, 5))
+                    check(n <= (MAX_LIST if tag == b"B" else CHUNK))
+                    data = exact(wire, n)
+                    reply = b""
+                    try:
+                        if tag in (b"B", b"X"):
+                            if pending:
+                                pending.close()
+                                pending = None
+                            if tag == b"B":
+                                pending = Inbox(base, data)
+                        elif tag == b"W" and pending:
+                            pending.write(data)
+                        elif tag == b"D" and pending:
+                            urls = pending.finish()
+                            if current:
+                                current.close()
+                            current, pending = pending, None
+                            notify(b"U", urls)
+                        elif tag == b"R" and offer:
+                            gen, index, offset, length = struct.unpack("<IIQI", data)
+                            check(gen == generation)
+                            reply = offer.read(index, offset, length)
+                        else:
+                            raise ValueError
+                    except (ValueError, OSError, struct.error, OverflowError):
+                        if pending and tag != b"R":
+                            pending.close()
+                            pending = None
+                        sock.sendall(struct.pack("<I", 0xffffffff))
+                        continue
+                    sock.sendall(struct.pack("<I", len(reply)) + reply)
+    finally:
+        for item in (pending, current):
+            if item:
+                item.close()
+
+
+if __name__ == "__main__":
+    try:
+        with socket.socket(fileno=int(sys.argv[1])) as channel:
+            run(channel)
+    except (EOFError, BrokenPipeError, ConnectionResetError):
+        pass
