@@ -858,6 +858,84 @@ static void test_storage_protection(struct lid_watch *lid)
     assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "D") && !closed);
 }
 
+static void test_deferred_snapshot(struct lid_watch *lid)
+{
+    const char *board = "/sys/class/dmi/id/board_name";
+    const char *vendor = "/sys/class/dmi/id/sys_vendor";
+    const char *gpu = "/sys/bus/pci/drivers/nvidia/0000:02:00.0/device";
+
+    assert(!power_defer_snapshot());
+    fixture(board, "FX507VV");
+    fixture(vendor, "ASUSTeK COMPUTER INC.");
+    assert(!power_defer_snapshot());
+    fixture("/sys/bus/pci/drivers/nvidia/0000:01:00.0/device", "0x1234");
+    assert(!power_defer_snapshot());
+    fixture(gpu, "0x28e0");
+    fixture(vendor, "Another vendor");
+    assert(!power_defer_snapshot());
+    fixture(vendor, "ASUSTeK COMPUTER INC.");
+    fixture(board, "FX507VVX");
+    assert(!power_defer_snapshot());
+    fixture(board, "FX507VV");
+    assert(power_defer_snapshot());
+
+    // The failing sequence was a hybrid sleep with a live desktop on AC.
+    // Avoid even selecting disk/suspend. Preserve the final open-lid veto.
+    fixture(AC_ONLINE, "1");
+    reset(1, "100");
+    duration = 121;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M"));
+    assert(alarms == 1 && alarm_at == 7300 && !wake_writes && !mode);
+    contains(LAST_WAKE, "memory [s2idle] deep");
+    reset(1, "100");
+    assert(!power_suspend() && !strcmp(transitions, "M") && alarms == 1);
+    reset(1, "100");
+    no_alarm = 1;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "D"));
+    contains(LAST_LID, "disk trigger: wake timer unavailable");
+    reset(1, "100");
+    cancel_on_arm = 1;
+    assert(!power_suspend_later(still_closed, lid) && !attempts);
+    reset(1, "100");
+    open_after = 0;
+    ram_alarm = 1;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "MD"));
+    contains(LAST_LID, "disk trigger: deadline");
+    reset(1, "100");
+    ram_alarm = 1;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M"));
+    fixture(AC_ONLINE, "0");
+
+    reset(1, "90");
+    open_after = 0;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "MMMD"));
+    contains(LAST_LID, "disk trigger: repeated wakes");
+    reset(1, "90");
+    fail_state = 1;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "MD"));
+    contains(LAST_LID, "disk trigger: memory suspend failed");
+    reset(1, "13");
+    next_charge = "12";
+    open_after = 0;
+    ram_alarm = 1;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "MD"));
+    assert(alarms == 1 && alarm_at == 400);
+    contains(LAST_LID, "disk trigger: battery reserve");
+    reset(1, "12");
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "D"));
+    reset(1, "12");
+    cancel_on_mode = 1;
+    assert(!power_suspend_later(still_closed, lid) && !attempts && mode == 'D');
+    reset(0, "90");
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M") && !alarms);
+
+    // Removal or rebinding of the device must immediately lift the quirk.
+    assert(!unlink(gpu) && !power_defer_snapshot());
+    reset(1, "90");
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "H"));
+    puts("FX507VV timed memory sleep, open veto, alarm, low battery and disk rescue passed");
+}
+
 int main(void)
 {
     int pipes[2];
@@ -872,6 +950,7 @@ int main(void)
     test_resume(lid);
     test_cycles(lid);
     test_storage_protection(lid);
+    test_deferred_snapshot(lid);
     reset(0, "90");
     duration = 20;
     assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M") && !alarms);

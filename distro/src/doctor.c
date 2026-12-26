@@ -195,6 +195,9 @@ static void report_sleep(void)
     }
     const char *blocker = power_hibernate_blocker();
     printf("Disk hibernation: %s\n", blocker ? blocker : "ready");
+    printf("Initial sleep: %s\n", blocker ? "memory only" :
+           power_defer_snapshot() ? "memory, then timed hibernation (FX507VV NVIDIA)" :
+                                    "hybrid (disk snapshot and memory)");
     printf("Lid hibernation deadline: %u seconds\n", power_delay());
     printf("Disk restores recorded: %s\n",
            attribute("/sys/power", "hibernate_restore_count", value, sizeof(value)));

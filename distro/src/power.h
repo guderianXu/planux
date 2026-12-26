@@ -16,6 +16,7 @@ struct battery {
 int power_read(const char *path, char *value, size_t size);
 void power_enable_swap(void);
 int power_can_hibernate(void);
+int power_defer_snapshot(void);
 const char *power_hibernate_blocker(void);
 void power_set_sleep_lease(int fd);
 void power_lid_status(const char *stage, int error);

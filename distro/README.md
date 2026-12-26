@@ -812,10 +812,21 @@ its existing root partition. An unencrypted volume stores the session
 unencrypted. For a dedicated swap partition on new media, use
 `PLANUX_UEFI_SWAP_MIB`. Check the active resume target with `doctor`.
 
-With resume swap active, `suspend` saves the session to disk before
-suspending to memory. If power is lost, boot the same system disk to
-recover the session. Leave the kernel and filesystems unchanged while
-a session is hibernating.
+With resume swap active, the usual `suspend` policy writes a recovery
+image before suspending to memory. If power is lost after a successful
+save, boot the same system disk to recover the session. Leave the kernel
+and filesystems unchanged while a session is hibernating.
+
+Check `Initial sleep` in `doctor`. On the ASUS FX507VV with the RTX 4060
+(PCI device 28e0) bound to the NVIDIA driver, the desktop lost the
+internal panel on wake from [Linux hybrid sleep](https://docs.kernel.org/admin-guide/pm/sleep-states.html).
+The driver reported a channel restore failure before the first display
+probe. On this hardware, closing the lid, choosing Sleep or running
+`suspend` uses memory first and keeps the timed hibernation and battery
+checks. The first suspend skips the disk snapshot. Sudden loss of power
+before the later save can lose work. If the alarm cannot be armed with a
+valid resume target, the system goes directly to disk. Use `hibernate`
+for an immediate save and power-off.
 
 Use `suspend --then-hibernate` to power off after two hours of sleep.
 Early wake cancels the deadline. The kernel parameter
@@ -823,7 +834,7 @@ Early wake cancels the deadline. The kernel parameter
 Use `hibernate` to save the session and power off immediately.
 
 On a laptop, the Planux C power process listens for the Linux lid switch.
-A closed lid starts safe sleep when resume swap is active. Opening the
+A closed lid starts the hardware-specific sleep policy above. Opening the
 lid wakes the machine if the firmware exposes it as a wake source. A
 timer checks the battery during sleep. Planux saves the session to disk
 and powers down after two hours with the lid still closed. On battery it

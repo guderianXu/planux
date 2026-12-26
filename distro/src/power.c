@@ -95,6 +95,35 @@ int power_can_hibernate(void)
     return !power_hibernate_blocker();
 }
 
+// On the FX507VV with the RTX 4060 bound to nvidia, waking from the
+// kernel's disk/suspend sequence failed in nv_restore_user_channels and
+// left the internal panel unusable. Keep the RTC deadline and disk rescue,
+// but use a single suspend operation before that deadline. Probe on demand
+// since a driver need not be bound when the power daemon starts.
+int power_defer_snapshot(void)
+{
+    char value[80];
+    if (power_read("/sys/class/dmi/id/board_name", value, sizeof(value)) ||
+        strcmp(value, "FX507VV") ||
+        power_read("/sys/class/dmi/id/sys_vendor", value, sizeof(value)) ||
+        strcmp(value, "ASUSTeK COMPUTER INC."))
+        return 0;
+
+    glob_t devices = {0};
+    int match = 0;
+    if (!glob("/sys/bus/pci/drivers/nvidia/*:*/device", GLOB_NOSORT, NULL, &devices)) {
+        for (size_t i = 0; i < devices.gl_pathc; ++i) {
+            if (!power_read(devices.gl_pathv[i], value, sizeof(value)) &&
+                !strcmp(value, "0x28e0")) {
+                match = 1;
+                break;
+            }
+        }
+    }
+    globfree(&devices);
+    return match;
+}
+
 void power_enable_swap(void)
 {
     struct resume_target target;
@@ -424,6 +453,8 @@ static int enter_sleep(enum sleep_target target, struct wake_report *report,
 
 int power_suspend(void)
 {
+    // Menu and command-line sleep must avoid the same hybrid path as the lid.
+    if (power_defer_snapshot()) return power_suspend_later(NULL, NULL);
     int fd = lock_transition();
     if (fd < 0) return -1;
     return close_with_result(fd, enter_sleep(power_can_hibernate() ? HYBRID : MEMORY,
@@ -594,6 +625,7 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline)
     struct lid_report cycle = {.start = power_uptime(), .initial_sleep = suspended_ms()};
     if (!deadline) deadline = cycle.start + power_delay();
     int can_save = power_can_hibernate(), rapid_wakes = 0;
+    enum sleep_target initial = can_save && !power_defer_snapshot() ? HYBRID : MEMORY;
     struct battery battery = read_battery(lid_closed ? &cycle.initial : NULL);
     struct wake_report report = {0};
     while (!lid_closed || lid_closed(lid, 0)) {
@@ -607,17 +639,18 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline)
         else if (lid_closed && lease_valid()) prepare_lid_wake(&cycle.guard, battery);
         time_t wake = battery_alarm(battery, now, deadline);
         int slept = disk ? suspend_once(DISK, lid_closed, lid, &report) :
-                    can_save ? suspend_until(HYBRID, wake, lid_closed, lid, &report) :
+                    can_save ? suspend_until(initial, wake, lid_closed, lid, &report) :
                                suspend_once(MEMORY, lid_closed, lid, &report);
         if (slept == ALARM_UNAVAILABLE) {
-            // On battery the next check is not guaranteed. Save and power
-            // down now rather than relying on the user to reopen in time.
-            if (lid_closed && battery.discharging && !battery.external_power) {
+            // A deferred snapshot without a timer would have no protection
+            // if the charger were disconnected. Never retry via hybrid here.
+            if (initial == MEMORY ||
+                (lid_closed && battery.discharging && !battery.external_power)) {
                 deadline = now;
                 cycle.disk_reason = "wake timer unavailable";
                 continue;
             }
-            slept = suspend_once(HYBRID, lid_closed, lid, &report);
+            slept = suspend_once(initial, lid_closed, lid, &report);
         }
         int ram_fallback = 0;
         if (slept == SUSPEND_FAILED && disk && lid_closed && errno != ECANCELED) {
@@ -686,7 +719,7 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline)
         }
         if (fallback) {
             fprintf(stderr, "Planux: suspend failed; saving session to disk\n");
-            cycle.disk_reason = "hybrid sleep failed";
+            cycle.disk_reason = initial == MEMORY ? "memory suspend failed" : "hybrid sleep failed";
             deadline = power_uptime();
             continue;
         }
