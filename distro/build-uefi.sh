@@ -4,6 +4,7 @@ set -euo pipefail
 source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 cache_dir=${PLANUX_CACHE_DIR:-"${HOME}/.cache/planux-dist"}
+[[ $cache_dir == /* ]] || cache_dir="$PWD/$cache_dir"
 source "${source_dir}/tools/desktop-paths.sh"
 desktop_dir="${source_dir}/release/${desktop_release}"
 buildroot_dir="${cache_dir}/buildroot-2026.08.1"
@@ -84,9 +85,14 @@ if [[ ! -f ${kernel_src}/.planux-source-ready ]]; then
   touch "${kernel_src}/.planux-source-ready"
 fi
 
-KCONFIG_CONFIG="${kernel_out}/.config" "${kernel_src}/scripts/kconfig/merge_config.sh" \
-  -m -O "${kernel_out}" "${source_dir}/board/x86_64/linux.config" \
-  "${source_dir}/board/x86_64/linux-uefi.fragment"
+# merge_config.sh creates scratch files in its working directory even with
+# -O. The checkout may be mounted read-only by the native release builder.
+(
+  cd "${kernel_out}"
+  KCONFIG_CONFIG="${kernel_out}/.config" "${kernel_src}/scripts/kconfig/merge_config.sh" \
+    -m -O "${kernel_out}" "${source_dir}/board/x86_64/linux.config" \
+    "${source_dir}/board/x86_64/linux-uefi.fragment"
+)
 console_options='console=tty0 quiet'
 "${kernel_src}/scripts/config" --file "${kernel_out}/.config" --set-str CMDLINE \
   "root=PARTUUID=${root_partuuid} rootfstype=ext4 rootwait=25 rw ${console_options}${boot_options}"
