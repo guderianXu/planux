@@ -308,6 +308,15 @@ public:
         if(!server.listen(path)) qWarning()<<"Remote display:"<<server.errorString();
     }
     ~Display() override {
+        // Accepted sockets are children of server. Its destructor can emit
+        // disconnected after the keyboard state and watchdog are gone.
+        // A retiring compositor must not dispatch synthetic input or layout
+        // callbacks into its partially destroyed window.
+        server.close();
+        if (stream) {
+            QObject::disconnect(stream, nullptr, this, nullptr);
+            stream->abort();
+        }
         if(keys) xkb_state_unref(keys);
         if(map) xkb_keymap_unref(map);
         if(ctx) xkb_context_unref(ctx);

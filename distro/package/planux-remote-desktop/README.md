@@ -80,6 +80,8 @@ Windows 连接时先经过 CredSSP 网络级身份验证，然后由独立的 PA
 
 脚本默认开启声音与剪贴板，可分别加 `-NoAudio`、`-NoClipboard` 关闭。需要使用本机麦克风时加 `-Microphone`。窗口调整停止约 180 毫秒后发送新尺寸。使用 `-Check -CheckResize` 可在同一连接里缩小窗口并恢复，使用 `-Check -FullScreen -CheckSeconds 45` 可做全屏测试。请在空闲会话运行，接管会锁定本地屏幕。
 
+已建立连接后，若 Windows 控件报告协议错误 3334（0xD06），`connect.ps1` 在同一个 SSH 隧道上最多重连两次，分别等待 1.5 秒和 3 秒。关闭窗口即可取消。脚本不会重放输入，认证失败、主动退出和 `-Check` 验证期间均不重试。直接运行 mstsc 不使用这套重连逻辑。用 `powershell.exe -NoProfile -File distro/tests/remote-client.ps1` 可离线验证重试条件。
+
 测试应保持画面持续变化。日志中 `Intel frames` 统计硬编帧，`direct` 统计直接写入共享槽的采集次数，`interval` 为客户端每段时间确认的帧数。确认速率不能直接代表显示器实际呈现速率。
 
 ## 验收

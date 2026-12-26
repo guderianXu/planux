@@ -11,6 +11,12 @@ param(
     [switch]$CheckResize
 )
 $ErrorActionPreference='Stop'
+function Get-PlanuxRetryDelay([int]$Reason,[int]$Attempts,[bool]$Established,[bool]$Checking) {
+    # Only retry the observed client protocol failure, never authentication
+    # errors, sign-out, an intentional disconnect or an interrupted check.
+    if ($Checking -or !$Established -or $Reason -ne 3334 -or $Attempts -ge 2) { return 0 }
+    return 1500 * (1 + $Attempts)
+}
 # A shortcut launched from PowerShell 7 can inherit its incompatible module
 # paths. Load the DPAPI cmdlet from the Windows PowerShell host itself.
 Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1')
@@ -29,9 +35,25 @@ Add-Type -TypeDefinition @'
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
 public class PlanuxRdpClient:AxHost {
+    // IMsTscAxEvents::OnDisconnected belongs to this control, unlike the
+    // machine-wide Windows log which also includes unrelated RDP sessions.
+    private readonly System.Guid eventsId = new System.Guid("336d5562-efa8-482e-8cb3-c5c0fc7a7db6");
+    private readonly System.Action<int> disconnected;
+    public int Reason { get; private set; }
+    public void ResetReason() { Reason = 0; }
+    protected override void CreateSink() {
+        base.CreateSink();
+        ComEventsHelper.Combine(GetOcx(), eventsId, 4, disconnected);
+    }
+    protected override void DetachSink() {
+        ComEventsHelper.Remove(GetOcx(), eventsId, 4, disconnected);
+        base.DetachSink();
+    }
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr context);
-    public PlanuxRdpClient():base("8B918B82-7985-4C24-89DF-C33AD2BBFBCD"){}
+    public PlanuxRdpClient():base("8B918B82-7985-4C24-89DF-C33AD2BBFBCD"){
+        disconnected = delegate(int code) { Reason = code; };
+    }
     public object Client { get {return GetOcx();} }
     // Diagnostic only. Control versions without this child class can
     // still connect, but must not report a verified one-to-one viewport.
@@ -98,6 +120,11 @@ try {
     $form.StartPosition='Manual'
     $form.ClientSize=New-Object Drawing.Size($width,$height)
     $form.Location=New-Object Drawing.Point(($area.Left+[int](($area.Width-$form.Width)/2)),($area.Top+[int](($area.Height-$form.Height)/2)))
+    if ($Check -and !$FullScreen) {
+        $form.Opacity=0
+        $form.ShowInTaskbar=$false
+        $form.Location=New-Object Drawing.Point(-6000,-6000)
+    }
     $ax=New-Object PlanuxRdpClient
     $ax.Dock='Fill'
     $form.Controls.Add($ax)
@@ -128,6 +155,8 @@ try {
     $c.Connect()
 
     $connected=$false
+    $verified=$false
+    $attempts=0
     $pending=''
     $lastSize="${width}x${height}"
     $step=0
@@ -137,6 +166,7 @@ try {
         if ($c.Connected -eq 1) {
             if (!$connected) {
                 $started=[datetime]::UtcNow
+                $form.Text="Planux RDP - $Profile"
             }
             $connected=$true
             $elapsed=([datetime]::UtcNow-$started).TotalSeconds
@@ -173,16 +203,38 @@ try {
                 elseif ($actual -ne $lastSize) { throw "RDP output $actual does not match the requested $lastSize." }
                 else { Write-Output "Verified RDP output $actual" }
                 Write-Output "Connected $width x $height"
+                $verified=$true
                 $c.Disconnect()
                 break
             }
         }
         if ($c.Connected -eq 0) {
+            $reason=$ax.Reason
+            $delay=Get-PlanuxRetryDelay $reason $attempts $connected $Check
+            if ($delay) {
+                ++$attempts
+                $form.Text="Planux RDP - reconnecting ($attempts/2)"
+                $wait=[Diagnostics.Stopwatch]::StartNew()
+                while ($wait.ElapsedMilliseconds -lt $delay -and $form.Visible -and !$tunnel.HasExited) {
+                    [Windows.Forms.Application]::DoEvents()
+                    Start-Sleep -Milliseconds 40
+                }
+                if (!$form.Visible -or $tunnel.HasExited) { break }
+                $ax.ResetReason()
+                $connected=$false
+                $pending=''
+                $lastSize="${width}x${height}"
+                $c.AdvancedSettings2.ClearTextPassword=[Net.NetworkCredential]::new('',$secure).Password
+                $c.Connect()
+                continue
+            }
+            if ($reason -eq 3334 -or $Check) { throw "RDP disconnected (reason $reason, retries $attempts)." }
             if (!$connected) { throw 'RDP connection failed. Check the profile and whether this account is already connected.' }
             break
         }
         Start-Sleep -Milliseconds 16
     }
+    if ($Check -and !$verified) { throw 'RDP connection ended before verification completed.' }
 } catch {
     if ($Check) { throw }
     [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'Planux RDP')

@@ -20,4 +20,11 @@ if [[ ${1:-} == --with-channels ]]; then
     "${CXX:-c++}" -std=c++17 -fPIC -Wall -Wextra -Werror "$root/tests/remote-clipboard.cpp" \
         $(pkg-config --cflags --libs Qt6Gui) -o "$test_bin"
     "$test_bin"
+    "${CXX:-c++}" -std=c++17 -fPIC -Wall -Wextra -Werror "$root/tests/remote-display.cpp" \
+        $(pkg-config --cflags --libs Qt6Quick Qt6Network xkbcommon) -o "$test_bin"
+    if [[ $EUID == 0 ]]; then
+        "$test_bin"
+    else
+        unshare -Ur "$test_bin"
+    fi
 fi
