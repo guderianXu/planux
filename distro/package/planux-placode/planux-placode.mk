@@ -73,6 +73,11 @@ endef
 define PLANUX_PLACODE_INSTALL_TARGET_CMDS
 	DESTDIR=$(TARGET_DIR) $(HOST_DIR)/bin/cmake --install $(PLANUX_PLACODE_QT)
 	$(INSTALL) -m 0755 $(@D)/tools/bin/node $(PLANUX_PLACODE_ROOT)/node
+	# The universal npm package also carries incompatible ELF, Mach-O and PE files.
+	for bins in $(PLANUX_PLACODE_ROOT)/node_modules/.pnpm/@vscode+ripgrep-universal@*/node_modules/@vscode/ripgrep-universal/bin; do \
+		test -x "$$bins/linux-x64/rg" || exit 1; \
+		find "$$bins" -mindepth 1 -maxdepth 1 -type d ! -name linux-x64 -exec rm -rf -- {} +; \
+	done
 	# Incremental upgrades must not ship the previous Electron runtime.
 	$(RM) -r $(TARGET_DIR)/usr/lib/placode
 endef
