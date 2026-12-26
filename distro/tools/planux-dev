@@ -148,41 +148,20 @@ def build_shell(repo, folder, jobs):
     if not (module / ".git").exists() or git(module, "rev-parse", "HEAD") != git(repo, "rev-parse", ":3rdparty/plaos"):
         raise SystemExit("Check the pinned Plaos checkout with init --plaos")
     log = folder / "build.log"
-    # Run the package's own preparation hook in a disposable tree. Only
-    # propagate changed files so Ninja keeps unaffected object files.
-    with tempfile.TemporaryDirectory(dir=folder) as tmp:
-        stage = Path(tmp)
-        shutil.copytree(module / "linux-desktop", stage / "linux-desktop",
-                        ignore=shutil.ignore_patterns("build", "build-*", ".git"))
-        (stage / "distro").symlink_to(repo / "distro")
-        (stage / "prepare.mk").write_text(r"""
-BR2_EXTERNAL_PLANUX_PATH := distro
-INSTALL := install
-PLANUX_WINDOW_STYLE := python3 distro/window-style/generate.py
-APPLY_PATCHES = ./patches
-include distro/package/planux-desktop-preview/planux-desktop-preview.mk
-.PHONY: prepare
-prepare:
-	$(PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE)
-""")
-        script = stage / "patches"
-        script.write_text("""#!/bin/sh
-set -eu
-dest=$1
-pkg=$2
-shift 2
-for p do
-    echo "$p"
-    patch --batch --forward --fuzz=0 -p1 -d "$dest" < "$pkg/$p"
-done
-""")
-        script.chmod(0o700)
-        logged(["make", "-C", stage, "-f", "prepare.mk", "prepare"], log)
-        source = folder / "source"
-        logged(["rsync", "-rc", "--delete", str(stage / "linux-desktop") + "/", source], log)
-    out = folder / "ninja"
+    source = module / "linux-desktop"
+    out = source / "build"
+    out.mkdir(exist_ok=True)
+    with (out / ".build.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return compile_shell(repo, source, out, folder, log, jobs)
+
+
+def compile_shell(repo, source, out, folder, log, jobs):
     vterm = folder / "vterm" if (folder / "vterm/lib/libvterm.a").exists() else Path("/usr")
     configure = ["cmake", "-S", source, "-B", out, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug",
+            "-DPLANUX_DISTRO_DIR=" + str(repo / "distro"),
+            "-DPLANUX_CLEANER_ONLY=OFF", "-DPLAOS_BUILD_PLANUX_UTILITIES=OFF",
+            "-DPLAOS_BUILD_LAUNCH_PROBE=OFF", "-DCMAKE_BUILD_WITH_INSTALL_RPATH=OFF", "-DCMAKE_INSTALL_RPATH=",
             "-DBUILD_TESTING=OFF", "-DPLAOS_DESKTOP_ENABLE_WAYLAND=OFF",
             "-DPLAOS_DESKTOP_ENABLE_QT_COMPOSITOR=OFF",
             "-DPLAOS_DESKTOP_ENABLE_QT_COMPOSITOR_CLIENT=ON",
@@ -190,11 +169,9 @@ done
             "-DWAYLAND_PROTOCOLS_DIR=/usr/share/wayland-protocols",
             "-DPLANUX_WAYLAND_PROTOCOLS_DIR=/usr/share/wayland-protocols",
             "-DVTERM_ROOT=" + os.getenv("VTERM_ROOT", str(vterm))]
-    stamp = folder / "configure.json"
-    options = json.dumps(list(map(str, configure)))
-    if not (out / "build.ninja").exists() or not stamp.exists() or stamp.read_text() != options:
-        logged(configure + ["-UVTERM_INCLUDE_DIR", "-UVTERM_STATIC_LIBRARY"], log)
-        stamp.write_text(options)
+    # The same tree also serves full desktop builds. Always set this profile
+    # before asking Ninja for the shell, even when its sources did not change.
+    logged(configure + ["-UVTERM_INCLUDE_DIR", "-UVTERM_STATIC_LIBRARY"], log)
     logged(["cmake", "--build", out, "--target", SHELL_BIN, "-j", str(jobs)], log)
     return out / SHELL_BIN
 

@@ -2,17 +2,11 @@
 # Build the packaged Finder views with a private home and a real directory model.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-pkg="$root/distro/package/planux-desktop-preview"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
-python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
-for patch in "$pkg"/[0-9]*.patch; do
-    patch --batch --fuzz=0 -s -p1 < "$patch"
-done
+bash "$root/distro/tests/plaos-source.sh"
 qml=linux-desktop/qml/PlaosDesktop
-cp "$pkg"/DockMenuSymbol.qml "$qml/"
 cp -r linux-desktop/qml/shared "$qml/WindowControls"
 python3 "$root/distro/window-style/generate.py" qml > "$qml/WindowControls/WindowStyle.qml"
 cat > "$qml/WindowControls/qmldir" <<'EOF'
@@ -64,8 +58,13 @@ cp "$root/distro/tests/finder-scroll.cpp" .
 cmake -S . -B build -G Ninja
 cmake --build build -j 4
 export HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config" XDG_DATA_HOME="$work/home/.local/share"
-export XDG_RUNTIME_DIR="$work" QT_QPA_PLATFORM=xcb QML_DISABLE_DISK_CACHE=1 QT_SCALE_FACTOR=1
+export XDG_RUNTIME_DIR="$work" QML_DISABLE_DISK_CACHE=1 QT_SCALE_FACTOR=1
 if [[ -z ${QSG_RHI_BACKEND:-} ]]; then export QT_QUICK_BACKEND=software; fi
 mkdir -p "$HOME"
 unset PLAOS_FINDER_ROOT
-timeout 60 xvfb-run -a -s '-screen 0 1024x768x24' build/scroll-test
+if command -v xvfb-run >/dev/null && [[ ${QT_QPA_PLATFORM:-xcb} != offscreen ]]; then
+    QT_QPA_PLATFORM=xcb timeout 60 xvfb-run -a -s '-screen 0 1024x768x24' build/scroll-test
+else
+    echo 'Testing Finder with the offscreen Qt platform (no X11 input coverage)'
+    QT_QPA_PLATFORM=offscreen timeout 60 build/scroll-test
+fi

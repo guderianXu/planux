@@ -10,9 +10,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 mkdir -p bin run
-git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
-python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
-for patch in "$pkg"/[0-9]*.patch; do patch --batch --fuzz=0 -s -p1 < "$patch"; done
+bash "$root/distro/tests/plaos-source.sh"
 test -f linux-desktop/qml/PlaosDesktop/TopBar.qml
 grep -q 'URI PlaosDesktop$' linux-desktop/CMakeLists.txt
 grep -q 'org.plaos.Finder' linux-desktop/src/finder/file_manager_service.cpp
@@ -41,7 +39,7 @@ for header in libseat.h libudev.h; do
 done
 plaos_host_moc -DPLANUX_SEATD "$native/logind_bridge.h" -o moc.cpp
 g++ -std=c++17 -fPIC -DPLANUX_SEATD -I. -I"$native" -Wall -Wextra -Werror \
-    "$root/distro/tests/plaos-seat.cpp" "$native/logind_bridge.cpp" "$pkg/seat_session.cpp" moc.cpp \
+    "$root/distro/tests/plaos-seat.cpp" "$native/logind_bridge.cpp" "$native/seat_session.cpp" moc.cpp \
     $(pkg-config --cflags --libs Qt6Core Qt6DBus) -o seat
 ./seat
 echo 'Plaos device handoff, stale descriptors and seat disconnect passed'

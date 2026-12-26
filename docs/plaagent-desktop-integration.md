@@ -4,9 +4,9 @@
 
 ## 当前实现
 
-- [Shell 集成补丁](../distro/package/planux-desktop-preview/0110-plaagent.patch) 提供访达入口、截图投递、Dock 和顶栏。桌面与网页进程各自注册 `org.plaos.PlaAgent.Desktop` 和 `org.plaos.PlaAgent.Web`。Shell 在登录会话内汇总状态，无需额外常驻进程。关闭执行端不会把正在运行的任务转移到另一端。
+- [Shell 集成](../3rdparty/plaos/linux-desktop/src/plaagent_status.h) 提供访达入口、截图投递、Dock 和顶栏。桌面与网页进程各自注册 `org.plaos.PlaAgent.Desktop` 和 `org.plaos.PlaAgent.Web`。Shell 在登录会话内汇总状态，无需额外常驻进程。关闭执行端不会把正在运行的任务转移到另一端。
 - [PlaAgent 接口](../3rdparty/plaagent/src/platform/desktopintegration.h) 使用对象路径 `/org/plaos/PlaAgent` 和接口 `org.plaos.PlaAgent1`。无参信号 `Changed` 提醒 Shell 调用 `Snapshot`，`Reveal` 根据本轮临时标识请求打开会话。任务仅由执行端发布，额度优先取桌面当前账号，通知只提供查看入口。
-- 访达通过 `plaagent --open-project <目录>` 打开项目。[Placode 内置扩展](../3rdparty/placode/qt/plaagent/extension.js) 使用 `plaagent --selection [项目目录]`，从标准输入读取至多 256 KiB 的 UTF-8 文本。[系统截图](../distro/package/planux-desktop-preview/0111-screenshot-tools.patch) 通过异步 `Compose` 将至多 12 MiB 的 PNG 以只读文件描述符交给运行中的实例，不覆盖剪贴板。服务未运行或会话总线不支持文件描述符时，通过 `plaagent --screenshot` 从标准输入接收。超时不重复投递。接收端按请求去重，目标选择和提交由 [分享弹窗](../3rdparty/plaagent/qml/app/IncomingShare.qml) 处理。
+- 访达通过 `plaagent --open-project <目录>` 打开项目。[Placode 内置扩展](../3rdparty/placode/qt/plaagent/extension.js) 使用 `plaagent --selection [项目目录]`，从标准输入读取至多 256 KiB 的 UTF-8 文本。[系统截图](../3rdparty/plaos/linux-desktop/compositor/screenshot_ui.cpp) 通过异步 `Compose` 将至多 12 MiB 的 PNG 以只读文件描述符交给运行中的实例，不覆盖剪贴板。服务未运行或会话总线不支持文件描述符时，通过 `plaagent --screenshot` 从标准输入接收。超时不重复投递。接收端按请求去重，目标选择和提交由 [分享弹窗](../3rdparty/plaagent/qml/app/IncomingShare.qml) 处理。
 - 「设置 → 桌面控制 → 系统联动」分别管理项目、代码、截图入口，角标、顶栏、任务标题、额度和三类通知。关闭任务标题后，Shell 只收到任务序号。额度读取失败、过期或十分钟未更新时隐藏。
 - 单条通知打开对应会话并尝试定位该轮回复。失效轮次保留会话并提示。待批通知只定位，完成审批后撤回。每个执行端合并 1.2 秒内完成的后台任务，点击后可从完成列表选择目标。任务失败单独提醒，主动停止不发送完成通知。
 - 独立桌面上运行的临时工作区在对话输入框上方显示预览卡。点击画面打开原预览窗，卡片支持暂停、接管、继续、交还和二次确认结束。收起卡片停止读取缩略图，原预览窗最小化时仍会暂停工作区。切换会话保留各自的工作区进程。网页服务和共享浏览器配置不导出此预览。
@@ -72,9 +72,9 @@
 | [Sessions.qml](../3rdparty/plaagent/qml/session/Sessions.qml)、[Client.qml](../3rdparty/plaagent/qml/session/Client.qml)、[WebSession.qml](../3rdparty/plaagent/qml/session/WebSession.qml) | 提取桌面和网页进程共用的任务发布逻辑。现有 tasks 含未读项，不能直接拿长度当运行数。 |
 | [TaskControl.qml](../3rdparty/plaagent/qml/session/TaskControl.qml)、[livereply.h](../3rdparty/plaagent/src/session/livereply.h) | 继续负责跨端控制权与审批校验。系统只提供定位入口。手机已处理时刷新状态，旧通知不得作用于下一条请求。 |
 | [Quota.qml](../3rdparty/plaagent/qml/session/Quota.qml)、[main.cpp](../3rdparty/plaagent/src/main.cpp) | 复用现有额度状态和重置提醒。新增任务通知，分开配置。现有提醒未提供任务操作按钮。 |
-| [FinderMenuContext.qml](../3rdparty/plaos/linux-desktop/qml/MacosDesktop/FinderMenuContext.qml)、[Placode 扩展](../3rdparty/placode/extensions) | 访达按当前选择发布命令。Placode 使用内置扩展注册编辑器操作，避免修改编辑器内核。 |
-| [Dock.qml](../3rdparty/plaos/linux-desktop/qml/MacosDesktop/Dock.qml)、[TopBar.qml](../3rdparty/plaos/linux-desktop/qml/MacosDesktop/TopBar.qml)、[应用生命周期](application-lifecycle.md) | Shell 订阅同一状态模型，按应用身份关联。后台服务不冒充窗口，不更改 ApplicationModel 对运行、退出、无响应的判断。 |
-| [通知服务](../3rdparty/plaos/linux-desktop/src/linux_adapters/notification_service.cpp)、[截图接入](../distro/package/planux-desktop-preview/0100-wsl-clipboard.patch) | 复用 Notify、替换 ID、ActionInvoked 和已有截图结果。截图在进入剪贴板前取得当前结果，不读取用户之后复制的内容。 |
+| [FinderMenuContext.qml](../3rdparty/plaos/linux-desktop/qml/PlaosDesktop/FinderMenuContext.qml)、[Placode 扩展](../3rdparty/placode/extensions) | 访达按当前选择发布命令。Placode 使用内置扩展注册编辑器操作，避免修改编辑器内核。 |
+| [Dock.qml](../3rdparty/plaos/linux-desktop/qml/PlaosDesktop/Dock.qml)、[TopBar.qml](../3rdparty/plaos/linux-desktop/qml/PlaosDesktop/TopBar.qml)、[应用生命周期](application-lifecycle.md) | Shell 订阅同一状态模型，按应用身份关联。后台服务不冒充窗口，不更改 ApplicationModel 对运行、退出、无响应的判断。 |
+| [通知服务](../3rdparty/plaos/linux-desktop/src/linux_adapters/notification_service.cpp)、[截图接入](../3rdparty/plaos/linux-desktop/compositor/wsl_clipboard.h) | 复用 Notify、替换 ID、ActionInvoked 和已有截图结果。截图在进入剪贴板前取得当前结果，不读取用户之后复制的内容。 |
 | [桌面控制约定](../distro/package/planux-desktop-preview/computer/skills/plaos-computer-use/SKILL.md) | 首版沿用临时 Plafox 和便笺、单服务最多三个工作区的约束。编号只在当前连接有效。工作区不继承主浏览器登录态。 |
 
 ## 数据流与权限
@@ -123,4 +123,4 @@
 | 3 | 共用目标选择器、Placode 选区和截图投递 | 中文及空格路径、未保存选区、多附件、目标切换、取消、重复投递、不可用模型均不误发。 |
 | 4 | 独立工作区预览及接管联动 | 主桌面持续打字、移动光标和复制时不受影响。验证拒绝、断连、三工作区上限、交还和旧编号失效。 |
 
-实施时保持 PlaAgent 与 Placode 可独立构建。Shell 适配随 Planux 桌面包补丁链交付，功能验证分开记录接口测试、桌面实测、部署状态。无需为上述步骤构建系统镜像。
+实施时保持 PlaAgent 与 Placode 可独立构建。Shell 适配随 PlaOS 源码交付，功能验证分开记录接口测试、桌面实测、部署状态。无需为上述步骤构建系统镜像。

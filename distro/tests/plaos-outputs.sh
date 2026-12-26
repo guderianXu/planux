@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-p=$root/distro/package/planux-desktop-preview
+p=$root/3rdparty/plaos/linux-desktop/compositor
 t=$(mktemp -d)
 trap 'rm -rf -- "$t"' EXIT
 cd "$t"

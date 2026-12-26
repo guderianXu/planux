@@ -1,6 +1,6 @@
 # Planux 内置桌面应用
 
-Planux 用 `distro/package/planux-desktop-preview/0050-desktop-apps.patch` 接入 Plaos，新增组件放在同目录的 `apps/`。从固定版本的 Plaos 源码构建时，打包脚本会先应用补丁，再复制组件。
+内置应用的 [C++ 控制器](../3rdparty/plaos/linux-desktop/src/planux_apps.cpp) 和 [QML 组件](../3rdparty/plaos/linux-desktop/qml/PlaosDesktop/) 由 PlaOS 直接维护。桌面主 CMake 入口编译所选模块，独立系统工具通过各自的源码目录接入。
 
 ## 系统设置
 

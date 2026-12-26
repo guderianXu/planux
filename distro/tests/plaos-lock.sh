@@ -21,7 +21,7 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -Wl,--gc-sections \
     "$root/distro/tests/plaos-lock-power.c" -o power
 ./power
 echo 'Power daemon peer checks for Plaos passed'
-gcc -std=c11 -Wall -Wextra -Werror "$pkg/lock-native.c" -o request
+gcc -std=c11 -Wall -Wextra -Werror "$native/lock-native.c" -o request
 g++ -fPIC -std=c++17 -Wall -Wextra -Werror -I. -I"$native" "$native/native_lock.cpp" \
     "$root/distro/tests/plaos-lock.cpp" $(pkg-config --cflags --libs Qt6Gui libdrm libinput) -o lock
 ./lock

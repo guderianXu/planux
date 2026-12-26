@@ -43,7 +43,7 @@ planux-dev rollback player
 
 ## 访达、设置、Dock 和顶栏
 
-这四部分是同一个 `plaos-desktop-shell` 的内置组件。`finder`、`settings`、`dock`、`topbar` 都指向 `shell`，共用构建缓存和发布历史。每次发布都包含当前源码里的全部 Shell 改动。回退会一起回退。工具在临时目录按桌面包 Makefile 的顺序打补丁并生成样式，按内容同步到构建目录，再让 Ninja 编译受影响的文件。没有重编合成器，也不改子模块工作树。
+这四部分是同一个 `plaos-desktop-shell` 的内置组件。`finder`、`settings`、`dock`、`topbar` 都指向 `shell`，共用构建缓存和发布历史。每次发布都包含当前源码里的全部 Shell 改动。回退会一起回退。工具持有桌面主构建目录的锁，直接从当前 PlaOS 源码配置 CMake，并在 `linux-desktop/build/` 下生成样式和编译 Shell。涉及合成器的更改还需要重新编译合成器。
 
 ```sh
 planux-dev init --plaos
@@ -54,7 +54,7 @@ planux-dev apply shell
 planux-dev session shell
 ```
 
-`deps shell` 下载仓库锁定的 libvterm，校验 SHA-256 后编译到当前仓库缓存。也可设置 `VTERM_ROOT` 指向包含 include/vterm.h 和 lib/libvterm.a 的目录。Shell 还需要 make、patch、rsync、Wayland 协议、PlaCV 和与本机匹配的 Qt 私有开发文件。先确认 Plaos 子模块与主仓库索引一致。已初始化的仓库无需反复执行 init。
+`deps shell` 下载仓库锁定的 libvterm，校验 SHA-256 后编译到当前仓库缓存。也可设置 `VTERM_ROOT` 指向包含 include/vterm.h 和 lib/libvterm.a 的目录。Shell 还需要 CMake、Ninja、Wayland 协议、PlaCV 和与本机匹配的 Qt 私有开发文件。先确认 Plaos 子模块与主仓库索引一致。已初始化的仓库无需反复执行 init。
 
 默认 session 在前台打开预览。Planux WSL 下用 `planux-dev session shell --wsl` 启动独立的 WSLg 嵌套桌面。它使用已安装的合成器和仓库内的启动脚本。未发布或回退到第一版之前时使用系统 Shell。另开终端，在相同仓库和相同 XDG 环境中执行以下操作。
 

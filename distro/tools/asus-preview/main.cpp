@@ -8,7 +8,7 @@ int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
     app.setDesktopFileName("planux-night");
     DesktopInputRouter router;
-    qmlRegisterType<TerminalSurface>("MacosTerminal",1,0,"TerminalSurface");
+    qmlRegisterType<TerminalSurface>("PlaosTerminal",1,0,"TerminalSurface");
     QQmlApplicationEngine engine;
     // TerminalWindow rejects native close events while shutting down tabs.
     // Do not send another close event via QGuiApplication::quit().
@@ -17,7 +17,7 @@ int main(int argc, char **argv) {
     engine.rootContext()->setContextProperty("inputRouter", &router);
     engine.loadData(R"(
 import QtQuick
-import MacosDesktop 1.0
+import PlaosDesktop 1.0
 TerminalWindow {
     width: Math.min(1170, Screen.desktopAvailableWidth - 32)
     height: Math.min(674, Screen.desktopAvailableHeight - 40)

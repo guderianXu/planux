@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-p=$root/distro/package/planux-desktop-preview
+p=linux-desktop/src
 src=linux-desktop
 source "$root/distro/tests/plaos-qt-host.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
-git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
-python3 "$p/prepare-plaos.py" linux-desktop
-mkdir PlaosDesktop plaos
-cp "$p/DisplayArrangement.qml" .
+bash "$root/distro/tests/plaos-source.sh"
+mkdir -p PlaosDesktop/WindowControls plaos
+python3 "$root/distro/window-style/generate.py" qml > PlaosDesktop/WindowControls/WindowStyle.qml
+printf '%s\n' 'module PlaosDesktop.WindowControls' 'singleton WindowStyle 1.0 WindowStyle.qml' \
+    > PlaosDesktop/WindowControls/qmldir
+cp "$src/qml/PlaosDesktop/DisplayArrangement.qml" .
 cp "$src"/qml/PlaosDesktop/{ThemeTokens,WifiSheetButton}.qml PlaosDesktop/
 printf '%s\n' 'module PlaosDesktop' 'singleton ThemeTokens 1.0 ThemeTokens.qml' \
     'WifiSheetButton 1.0 WifiSheetButton.qml' > PlaosDesktop/qmldir

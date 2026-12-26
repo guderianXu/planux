@@ -2,7 +2,7 @@
 # Exercise QML models and scheduling on the host without a DRM device.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-p=$root/distro/package/planux-desktop-preview
+p=$root/3rdparty/plaos/linux-desktop/compositor
 source "$root/distro/tests/plaos-qt-host.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT

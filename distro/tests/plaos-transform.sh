@@ -2,13 +2,10 @@
 # Host Qt and Vulkan only. Works with the lavapipe ICD under Xvfb.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-pkg="$root/distro/package/planux-desktop-preview"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
-git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
-python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
-for patch in "$pkg"/[0-9]*.patch; do patch --batch --fuzz=0 -s -p1 < "$patch"; done
+bash "$root/distro/tests/plaos-source.sh"
 cd linux-desktop/compositor
 version=$(pkg-config --modversion Qt6Gui)
 inc=${QT_PRIVATE_INCLUDE:-$(pkg-config --variable=includedir Qt6Gui)}
@@ -30,7 +27,6 @@ echo '<RCC><qresource prefix="/shaders"><file>output-color.vert.qsb</file><file>
 g++ -std=c++20 -fPIC "${flags[@]}" "$root/distro/tests/plaos-transform.cpp" output_color_pass.cpp \
     qrc.cpp $(pkg-config --cflags --libs Qt6Gui) -o transform
 ./transform
-cp "$pkg"/{output_workers.h,output_queue.h,output_device.h} .
 g++ -std=c++20 -fPIC "${flags[@]}" "$root/distro/tests/plaos-workers.cpp" output_color_pass.cpp \
     qrc.cpp $(pkg-config --cflags --libs Qt6Gui vulkan) -o workers
 timeout 30 ./workers

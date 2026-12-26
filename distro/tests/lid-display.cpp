@@ -1,7 +1,6 @@
 // Exercise the packaged display policy directly with an isolated DRM inventory.
 #include "drm_mode_selection.h"
-namespace PlaosLinuxDrm = MacosLinuxDrm;
-#include "../package/planux-desktop-preview/display_layout.h"
+#include "display_layout.h"
 #include <QTemporaryDir>
 #include <cassert>
 

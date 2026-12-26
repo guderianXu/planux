@@ -1,22 +1,14 @@
 #!/bin/bash
-# Run against the shipping Plaos patches in a disposable home. No system image.
+# Run against the Plaos sources in a disposable home. No system image.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-pkg=$root/distro/package/planux-desktop-preview
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-tar -C "$root/3rdparty/plaos" -cf - linux-desktop | tar xf -
-python3 "$pkg/prepare-plaos.py" linux-desktop
-for patch in "$pkg"/[0-9][0-9][0-9][0-9]-*.patch; do
-    patch --batch --fuzz=0 -s -p1 < "$patch"
-done
+bash "$root/distro/tests/plaos-source.sh"
 python3 "$root/distro/window-style/generate.py" cpp > linux-desktop/planuxwindowstyle.h
-cp "$pkg"/desktop_workspace.{cpp,h} linux-desktop/src/finder/
 qml=linux-desktop/qml/PlaosDesktop
 
-cp "$pkg"/apps/*.{cpp,h} linux-desktop/src/
-cp "$pkg"/apps/*.qml "$qml/"
 # Ubuntu 24.04 ships Qt 6.4. Only the per-corner decoration properties require 6.7.
 if ! pkg-config --atleast-version=6.7 Qt6Quick; then
     sed -i -E '/(top|bottom)(Left|Right)Radius:/d' "$qml/WindowFrame.qml"
@@ -81,7 +73,7 @@ endif()
 set(PLACV_BUILD_TESTS OFF CACHE BOOL "")
 set(PLACV_BUILD_EXAMPLES OFF CACHE BOOL "")
 add_subdirectory("${PLACV_SOURCE}" placv)
-target_include_directories(apps-test PRIVATE ${src} linux-desktop/compositor ${ARCHIVE_INCLUDE})
+target_include_directories(apps-test PRIVATE ${src} linux-desktop linux-desktop/compositor ${ARCHIVE_INCLUDE})
 target_link_libraries(apps-test PRIVATE Qt6::Quick Qt6::Test Qt6::DBus Qt6::Network PkgConfig::GIO ${ARCHIVE_LIB} vterm Qt6::Concurrent png exif webpdemux webpmux webp placv::placv)
 EOF
 cp "$root/distro/tests/plaos-apps.cpp" .

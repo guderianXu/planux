@@ -45,9 +45,11 @@ PID 1 选择会话，传给 `desktop-preview`。独立的 `planux-session` 包�
 
 ## 桌面名称与升级
 
-Planux 在固定版本的源码副本上运行 [prepare-plaos.py](../distro/package/planux-desktop-preview/prepare-plaos.py)，
-然后按桌面包的顺序应用补丁。开发工具与测试使用同一转换步骤。子模块保持上游目录结构，
-补丁中的 QML 路径使用 `linux-desktop/qml/PlaosDesktop`。
+[PlaOS 正式源码](../3rdparty/plaos/linux-desktop/)直接定义桌面标识、QML 模块、原生会话与硬件适配。
+发行版构建从 Git 固定的子模块版本导出 `linux-desktop`。开发工具与回归测试直接读取同一源码结构。
+独立构建时可用 `-DPLANUX_DISTRO_DIR=/path/to/planux/distro` 指定配套公共组件和样式参数。
+窗口样式仅生成在构建目录。详见[源码边界](../3rdparty/plaos/linux-desktop/docs/planux-source-integration.md)。
+
 会话使用 `XDG_CURRENT_DESKTOP=Plaos`，Qt 平台和输入法插件分别使用
 `plaos-drm` 和 `plaos-wayland`，访达导出 `org.plaos.Finder`。
 升级时要一起更新 Shell、合成器、锁屏客户端、插件、会话脚本和依赖这些接口的应用。
@@ -316,7 +318,7 @@ seatd 比设备节点先恢复时，按 100、200、400、800 毫秒间隔重试
 - `bash distro/tests/vulkan-pacing.sh` 模拟图形队列选择和驱动拒绝，检查 60/144 Hz 独立调度、局部更新和过期帧。
 - `bash distro/tests/vulkan-fence.sh` 用 Vulkan 队列测试栅栏，模拟逐屏队列绑定、提交中移除副屏、设备丢失和超时，检查旧令牌不会产生新的呈现确认。
 
-- `bash distro/tests/plaos-native.sh` 对固定源码应用发行版补丁，测试模拟席位的设备
+- `bash distro/tests/plaos-native.sh` 在隔离目录中编译 Plaos 源码，测试模拟席位的设备
   交接、失效描述符和断连，再用模拟渲染报告检查 Vulkan、软件模式和原生回退。
   需要普通用户、Qt 6 开发工具、C++ 编译器、libseat 和 libudev 头文件及 jq。
   缺少头文件或 jq 时，脚本可从已有的桌面工具链读取。

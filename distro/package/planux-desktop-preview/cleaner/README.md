@@ -4,9 +4,9 @@ Planux 自有设计。Plaos 的窗口与菜单规范、系统设置的储存空�
 
 ## 构建与接入
 
-源码由 `planux-desktop-preview.mk` 放入固定版本的 Plaos 桌面源树，`0095-cleaner.patch` 接入 CMake、BentoGrid、GeneralSettingsPane、FinderContent。访达卷面板由同包的 `apps/FinderTools.qml` 提供。所有桌面入口调用 `PlanuxApps::openCleaner`，参数作为独立的绝对路径传递。列表与空间透视统一使用 Planux::Finder。传入原始绝对路径，由公共接口完整编码后调用访达 ShowItems。失败时仅向访达请求打开父目录，失败原因在窗口内显示。
+PlaOS 主 CMake 入口从本目录直接构建磁盘清理。BentoGrid、GeneralSettingsPane 和 FinderContent 的入口在 PlaOS 源码内维护。访达卷面板由 `qml/PlaosDesktop/FinderTools.qml` 提供。所有桌面入口调用 `PlanuxApps::openCleaner`，参数作为独立的绝对路径传递。列表与空间透视统一使用 Planux::Finder。传入原始绝对路径，由公共接口完整编码后调用访达 ShowItems。失败时仅向访达请求打开父目录，失败原因在窗口内显示。
 
-完整软件包随桌面安装可执行文件、desktop 项和 SVG。验证模式在已打补丁并复制应用源文件的桌面主 CMake 入口使用 `-DPLANUX_CLEANER_ONLY=ON`，构建 `planux-cleaner` 与 `cleaner-check`。持有桌面 build/.build.lock 后在同一构建树运行 CTest。验证模式单独启用窗口取帧，发行构建不包含取帧逻辑。依赖 Qt 6 Quick、Concurrent、DBus、SQLite 及 Linux statx 挂载 ID 和 openat2。
+完整软件包随桌面安装可执行文件、desktop 项和 SVG。验证模式在 PlaOS 桌面主 CMake 入口使用 `-DPLANUX_CLEANER_ONLY=ON`，构建 `planux-cleaner` 与 `cleaner-check`。持有桌面 build/.build.lock 后在同一构建树运行 CTest。验证模式单独启用窗口取帧，发行构建不包含取帧逻辑。依赖 Qt 6 Quick、Concurrent、DBus、SQLite 及 Linux statx 挂载 ID 和 openat2。
 
 ## 操作边界
 

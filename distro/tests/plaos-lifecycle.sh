@@ -1,17 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-pkg="$root/distro/package/planux-desktop-preview"
 source "$root/distro/tests/plaos-qt-host.sh"
 runner=${QML_RUNNER:-"${PLANUX_CACHE_DIR:-$HOME/.cache/planux-dist}/$desktop_output/host/bin/qml"}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
-python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
-for change in "$pkg"/[0-9]*.patch; do
-    patch -s --batch --fuzz=0 -p1 < "$change"
-done
+bash "$root/distro/tests/plaos-source.sh"
 cd linux-desktop
 g++ -std=c++17 -fPIC -Isrc/applications "$root/distro/tests/plaos-lifecycle.cpp" \
     $(pkg-config --cflags --libs Qt6Core) -o "$work/lifecycle"

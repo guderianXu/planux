@@ -1,19 +1,12 @@
 #!/bin/bash
-# Run against the shipping Plaos patches in a disposable home. No system image.
+# Run against the Plaos sources in a disposable home. No system image.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-pkg=$root/distro/package/planux-desktop-preview
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
-python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
-for patch in "$pkg"/[0-9][0-9][0-9][0-9]-*.patch; do
-    patch --batch --fuzz=0 -s -p1 < "$patch"
-done
-cp "$pkg"/desktop_workspace.{cpp,h} linux-desktop/src/finder/
+bash "$root/distro/tests/plaos-source.sh"
 qml=linux-desktop/qml/PlaosDesktop
-cp "$pkg"/{DesktopWorkspace,DockMenuSymbol}.qml "$qml/"
 mkdir -p "$qml/WindowControls"
 python3 "$root/distro/window-style/generate.py" qml > "$qml/WindowControls/WindowStyle.qml"
 printf '%s\n' 'module PlaosDesktop.WindowControls' 'singleton WindowStyle 1.0 WindowStyle.qml' > "$qml/WindowControls/qmldir"

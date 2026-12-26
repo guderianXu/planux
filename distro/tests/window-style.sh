@@ -2,24 +2,18 @@
 # Load the packaged frame in isolation, without building a desktop image.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-pkg="$root/distro/package/planux-desktop-preview"
 source "$root/distro/tests/plaos-qt-host.sh"
 runner=${QML_RUNNER:-"${PLANUX_CACHE_DIR:-$HOME/.cache/planux-dist}/$desktop_output/host/bin/qml"}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 comp=linux-desktop/compositor
-git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
-python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
-for change in "$pkg"/[0-9]*.patch; do
-    patch -s --batch --fuzz=0 -p1 < "$change"
-done
+bash "$root/distro/tests/plaos-source.sh"
 python3 "$root/distro/window-style/generate.py" cpp > linux-desktop/planuxwindowstyle.h
-g++ -std=c++17 -fPIC -I"$comp" "$root/distro/tests/window-snap.cpp" \
+g++ -std=c++17 -fPIC -Ilinux-desktop -I"$comp" "$root/distro/tests/window-snap.cpp" \
     $(pkg-config --cflags --libs Qt6Core) -o snap
 ./snap
 src=linux-desktop/qml
-cp "$pkg/DockMenuSymbol.qml" "$src/PlaosDesktop/"
 cd "$src"
 mv shared PlaosDesktop/WindowControls
 cp ../compositor/qml/System*.qml PlaosDesktop/

@@ -1,7 +1,6 @@
 # Plaos 应用生命周期
 
-桌面程序的启动跟踪由桌面包补丁 `0109-application-lifecycle.patch` 中的
-`ApplicationModel` 维护。右键 Dock 中已登记的应用，选择「运行状态…」，
+桌面程序的启动跟踪由 PlaOS 的 [ApplicationModel](../3rdparty/plaos/linux-desktop/src/applications/application_model.cpp) 维护。右键 Dock 中已登记的应用，选择「运行状态…」，
 查看窗口数、进程角色、可执行文件名和 PID。对话框按应用 ID 查询，不使用窗口标题。
 旧的列表状态仍用于 Dock 运行标记、激活和窗口菜单；新接入使用
 `lifecycleFor(desktopId)` 和 `applicationStateChanged`。
@@ -46,7 +45,7 @@
 
 ## 验收
 
-- `bash distro/tests/plaos-lifecycle.sh --with-model`：从 Plaos 源码应用桌面补丁，测试状态、真实子进程、退出码、PID 复用、异步启动及弹窗操作。省略参数可跳过较慢的模型编译。
+- `bash distro/tests/plaos-lifecycle.sh --with-model`：直接编译 Plaos 源码，测试状态、真实子进程、退出码、PID 复用、异步启动及弹窗操作。省略参数可跳过较慢的模型编译。
 - `bash distro/tests/window-style.sh` 和 `bash distro/tests/plaos-minimize.sh`：窗口和最小化回归。
 - 实机核对：在 Plaos 分别启动 Electron 和 Tauri 应用，核对进程归属、最小化、恢复、关闭至托盘和正常退出。
   使用可控的测试应用验证迟到窗口、暂停和恢复消息循环、渲染器异常退出、普通重启、单次兼容重启。

@@ -23,7 +23,7 @@ test -x install/libexec/planux-actions/mount-readonly
 test -r install/share/planux/actions/mount-readonly.txt
 export PLANUX_CACHE_DIR=${PLANUX_CACHE_DIR:-$HOME/.cache/planux-dist}
 export HOME="$work" XDG_CONFIG_HOME="$work/.config"
-timeout 15 dbus-run-session -- /usr/bin/python3 "$root/distro/tests/storage-mock.py" "$work/build/check-storage"
+timeout 15 dbus-run-session -- "${PLANUX_STORAGE_TEST_PYTHON:-/usr/bin/python3}" "$root/distro/tests/storage-mock.py" "$work/build/check-storage"
 python3 -I - "$work/install/libexec/planux-volume-info" <<'PY'
 from pathlib import Path
 import runpy, subprocess, sys
@@ -52,7 +52,7 @@ PY
 source "$root/distro/tests/plaos-qt-host.sh"
 runner=${QML_RUNNER:-"${PLANUX_CACHE_DIR:-$HOME/.cache/planux-dist}/$desktop_output/host/bin/qml"}
 mkdir -p PlaosDesktop
-cp "$pkg/../apps/FinderTools.qml" PlaosDesktop/
+cp "$root/3rdparty/plaos/linux-desktop/qml/PlaosDesktop/FinderTools.qml" PlaosDesktop/
 printf '%s\n' 'module PlaosDesktop' 'FinderTools 1.0 FinderTools.qml' > PlaosDesktop/qmldir
 cat > check.qml <<'QML'
 import QtQuick

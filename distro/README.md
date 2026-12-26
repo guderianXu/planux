@@ -494,7 +494,7 @@ image builds. Right-click Plafox in the Dock to open a new window.
 
 Use the Dock menu to select a specific window or restore a minimized window.
 Run `bash distro/tests/dock-windows.sh` to check application identity, window
-snapshots, idle settings and process exit tracking offscreen. It needs patch,
+snapshots, idle settings and process exit tracking offscreen. It needs
 CMake, Ninja, a C++20 compiler, pkg-config and development files for
 GIO, X11, Wayland and Qt 6.4+ (Quick, Network, Test and Wayland support),
 Qt Quick QML modules and the SVG image plugin. It leaves system images untouched.

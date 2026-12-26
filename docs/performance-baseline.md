@@ -53,7 +53,7 @@ Plaos 通用桌面组件的最低版本是 Qt 6.4。原生会话和 Wayland 合�
 
 ## Vulkan 客户端图像交接
 
-Plaos 原生 Vulkan 会话启用 GPU 客户端。补丁 `0032-vulkan-client-submissions.patch` 让同一个合成器客户端导入服务在渲染线程上复用一对命令缓冲和栅栏。每次接收或归还 DMA-BUF 仍重新录制当前图像的屏障，提交后等待该次栅栏完成。等待失败时禁止复用。输出端继续使用独立的逐图像提交资源。
+Plaos 原生 Vulkan 会话启用 GPU 客户端。PlaOS 的 GPU 客户端提交逻辑让同一个合成器客户端导入服务在渲染线程上复用一对命令缓冲和栅栏。每次接收或归还 DMA-BUF 仍重新录制当前图像的屏障，提交后等待该次栅栏完成。等待失败时禁止复用。输出端继续使用独立的逐图像提交资源。
 
 在 Linux 上安装 C++17 编译器、pkg-config、Qt 6 Core、GBM、libdrm、Vulkan 开发包和 Vulkan 驱动。使用支持 `VK_EXT_queue_family_foreign` 与 `VK_KHR_external_memory_fd` 的设备。安装 Khronos 验证层后可运行以下测试。
 
@@ -61,7 +61,7 @@ Plaos 原生 Vulkan 会话启用 GPU 客户端。补丁 `0032-vulkan-client-subm
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation bash distro/tests/vulkan-client.sh
 ```
 
-测试在临时目录应用发行版补丁，使用两张合成图像交替接收和归还，分别在每次完成后销毁资源或保留资源。通过链接器包装 Vulkan 函数，统计实际分配调用。另测栅栏创建失败、未完成提交的重复使用保护和输出端提交。2026-12-12 在 WSL 2 的 Mesa Lavapipe 上启用验证层，得到以下结果。
+测试在临时目录编译 PlaOS 源码，使用两张合成图像交替接收和归还，分别在每次完成后销毁资源或保留资源。通过链接器包装 Vulkan 函数，统计实际分配调用。另测栅栏创建失败、未完成提交的重复使用保护和输出端提交。2026-12-12 在 WSL 2 的 Mesa Lavapipe 上启用验证层，得到以下结果。
 
 | 策略 | 图像交接 | 命令缓冲分配 | 栅栏创建 |
 |---|---:|---:|---:|
@@ -81,7 +81,7 @@ jq '.gpu_client_dmabuf | {imports, acquires, releases, failures, client_barrier_
 
 ## Vulkan 空闲帧调度与平台状态
 
-补丁 `0034-vulkan-idle-scheduling.patch` 让原生 Vulkan 会话在首帧呈现、暂停、恢复等状态切换时立即发布平台状态。后续帧、指针移动和硬件光标计数变化共用一个 250 毫秒的单次定时器。连续事件不会推迟已安排的写入。最后一次更新完成后定时器停止，写入失败可再尝试一次。启用 `PLAOS_LOGIN_TIMING_TELEMETRY` 的采样会话和软件渲染会话仍使用周期定时器。没有状态文件路径时不用定时器。
+PlaOS 的事件驱动调度让原生 Vulkan 会话在首帧呈现、暂停、恢复等状态切换时立即发布平台状态。后续帧、指针移动和硬件光标计数变化共用一个 250 毫秒的单次定时器。连续事件不会推迟已安排的写入。最后一次更新完成后定时器停止，写入失败可再尝试一次。启用 `PLAOS_LOGIN_TIMING_TELEMETRY` 的采样会话和软件渲染会话仍使用周期定时器。没有状态文件路径时不用定时器。
 
 输出可用通知在 GUI 线程执行现有的帧调度检查。只有场景需要绘制且没有待完成的呈现时，才会安排单次帧定时器。回调内不会直接渲染，也不会把可用通知当作呈现完成。
 
@@ -92,13 +92,13 @@ bash distro/tests/vulkan-pacing.sh
 bash distro/tests/plaos-native.sh
 ```
 
-第一项将补丁前后的实际调度方法分别编入 Qt 事件循环测试。2026-12-12 在 WSL 2 上，向无变化场景发送 512 次可用通知，额外投递的 Qt 调用从 512 次降至 0 次，两组都没有触发绘制。平台计时器在 1.1 秒静止窗口中，周期模式触发 4 次，按需模式触发 0 次。连续 512 次更新合并为一次，读取到最后的计数。第二项用模拟输出验证启动、首次呈现检查和回退。
+第一项将渲染器的调度方法直接编入 Qt 事件循环测试。要运行历史对照，可将 `PLAOS_PACING_BASELINE` 指向此前版本的 `compositor_vulkan_renderer.cpp`。2026-12-12 在 WSL 2 上，向无变化场景发送 512 次可用通知，额外投递的 Qt 调用从 512 次降至 0 次，两组都没有触发绘制。平台计时器在 1.1 秒静止窗口中，周期模式触发 4 次，按需模式触发 0 次。连续 512 次更新合并为一次，读取到最后的计数。第二项用模拟输出验证启动、首次呈现检查和回退。
 
 这些计数只覆盖被测的 Qt 事件和定时器。实机测空闲功耗时应取消设置 `PLAOS_LOGIN_TIMING_TELEMETRY`，保持输入和画面静止。在最后一次更新后等一秒，再对照 `$XDG_RUNTIME_DIR/plaos/platform.json` 的修改时间和 `presentedFrames`。鼠标移动可以只更新光标计数，不必增加桌面呈现次数。
 
 ## Vulkan 栅栏与显示提交
 
-补丁 `0036-vulkan-fence-wakeup.patch` 把原生输出的第一次栅栏检查安排在下一轮 Qt 事件循环。已经完成的提交可直接进入显示队列。对于尚未完成的 Vulkan 栅栏，一个可复用的工作线程负责等待，GUI 线程收到通知后再检查图像所有权、撤销状态和提交标识。只有仍有效且已完成的帧才能交给 KMS。显示完成仍由实际翻页事件确认。
+PlaOS 原生输出模块把原生输出的第一次栅栏检查安排在下一轮 Qt 事件循环。已经完成的提交可直接进入显示队列。对于尚未完成的 Vulkan 栅栏，一个可复用的工作线程负责等待，GUI 线程收到通知后再检查图像所有权、撤销状态和提交标识。只有仍有效且已完成的帧才能交给 KMS。显示完成仍由实际翻页事件确认。
 
 原来的 1 毫秒定时器只在有待处理的提交时轮询。新路径保留 2 秒超时保护。只有不能提供可等待栅栏的适配器仍按 1 毫秒重试。拆除图像池时先等工作线程结束，再释放栅栏和设备资源。
 
@@ -108,13 +108,13 @@ bash distro/tests/plaos-native.sh
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation bash distro/tests/vulkan-fence.sh
 ```
 
-测试使用真实 Vulkan 队列与栅栏，替代图像池和 DRM 显示设备，分别编译补丁前后的分配器。2026-12-12 在 WSL 2、Qt 6.12.0 和 Mesa Lavapipe 上，人为延迟约 40 毫秒的一次对照中，GUI 定时器触发 36 → 1 次，栅栏状态查询 36 → 2 次，后台等待 0 → 1 次，两组都只提交一次。栅栏预先完成时，两组均只检查一次，新路径没有启动后台等待。
+测试使用真实 Vulkan 队列与栅栏，替代图像池和 DRM 显示设备，编译当前分配器。要运行历史对照，可将 `PLAOS_FENCE_BASELINE` 指向旧版 `vulkan_output_platform.cpp` 的绝对路径。2026-12-12 在 WSL 2、Qt 6.12.0 和 Mesa Lavapipe 上，人为延迟约 40 毫秒的一次对照中，GUI 定时器触发 36 → 1 次，栅栏状态查询 36 → 2 次，后台等待 0 → 1 次，两组都只提交一次。栅栏预先完成时，两组均只检查一次，新路径没有启动后台等待。
 
 轮询次数随调度负载变化。测试还覆盖撤销、暂停、等待超时和设备丢失。上述数字用于验证事件处理次数，无法推算真实 GPU 的呈现延迟、帧率或功耗。
 
 ## Vulkan 合成器局部重绘
 
-原生 Vulkan 输出默认启用 `0037-vulkan-damage.patch`。合成器合并同一 GPU 客户端在采样前提交的 Wayland 损伤区域，映射到输出像素并向外扩一像素，覆盖线性过滤和小数坐标。无法精确换算的源裁剪或翻转会扩大到整个窗口内容。
+原生 Vulkan 输出默认启用局部重绘。合成器合并同一 GPU 客户端在采样前提交的 Wayland 损伤区域，映射到输出像素并向外扩一像素，覆盖线性过滤和小数坐标。无法精确换算的源裁剪或翻转会扩大到整个窗口内容。
 
 窗口平移时，合成器合并窗口新旧位置的可见边界，包括标题栏、阴影和超出父窗口的可见子项。同帧移动多个窗口或更新客户端内容时，用覆盖所有变化的最小外接矩形裁剪。每张输出图像记录上次绘制的帧号，复用时将最多五个中间帧的变化一并补画，支持 2、4、6 张图像轮换。局部绘制保留裁剪框外的颜色，框内从背景开始重画，恢复旧位置露出的内容和上层透明叠加。
 
@@ -128,7 +128,7 @@ jq '.damage' "$XDG_RUNTIME_DIR/plaos/vulkan.json"
 
 `partial_enabled` 表示开关状态，`fallback_reason` 说明回退策略。`full_redraws` 和 `partial_redraws` 记录两类绘制次数，其中 `partial_moves` 只统计本帧包含窗口平移的局部绘制，每帧最多计一次。`last_clip` 按 x、y、宽、高记录最近的裁剪框，全量时为四个零。`pixels_outside_clip` 累计局部帧中裁剪框外的像素数，不能直接换算为显存流量或功耗。
 
-独立测试使用已有的 Planux x86_64 glibc 工具链和启用 Vulkan 的 Qt 6.12.0，需可用的 Wayland 会话和 Vulkan 驱动。脚本在临时目录应用桌面补丁，有 Mesa Lavapipe 且未指定驱动时优先使用它。验证层需单独提供，计时请关闭验证层。
+独立测试使用已有的 Planux x86_64 glibc 工具链和启用 Vulkan 的 Qt 6.12.0，需可用的 Wayland 会话和 Vulkan 驱动。脚本在临时目录读取 PlaOS 源码，有 Mesa Lavapipe 且未指定驱动时优先使用它。验证层需单独提供，计时请关闭验证层。
 
 ```sh
 bash distro/tests/vulkan-damage.sh
@@ -138,7 +138,7 @@ bash distro/tests/vulkan-damage.sh --profile
 
 `--sync-validation` 要求主机提供 Khronos Vulkan 验证层，并启用同步校验。验证层缺失、出现同步错误或像素不一致时，测试会失败。可以同时传入 `--profile` 覆盖连续提交路径，启用校验时的耗时不用于性能比较。
 
-Planux 的 [Qt 6.12 Vulkan 补丁](../distro/patches-desktop/qt6base/6.12.0/0003-vulkan-color-attachment-sync.patch) 让颜色附件屏障覆盖局部重绘时的读取，并让清屏操作沿用纹理屏障已设置的布局。若缓存中的 Qt 源码尚未应用补丁，`vulkan-damage.sh` 和 `plaos-scenes.sh` 会使用 Ninja 记录的编译参数，在测试临时目录重编 Vulkan 后端并重新链接 QtGui，保留原 SDK。仅有 SDK 时直接测试其中的库。
+Planux 的 [Qt 6.12 Vulkan 补丁](../distro/patches-desktop/qt6base/6.12.0/0003-vulkan-color-attachment-sync.patch) 让颜色附件屏障覆盖局部重绘时的读取，并让清屏操作沿用纹理屏障已设置的布局。回归测试使用实机上已安装的 Qt 或指定 SDK 的现有 Qt 库。测试过程中不重新链接 Qt。用 `PLANUX_TEST_NATIVE_QT=1` 选择本机库，用 `PLANUX_TEST_NATIVE_QT=0` 选择 SDK。
 
 2026-12-13 在 WSL 2 和 Mesa Lavapipe 上，同一测试程序使用旧 QtGui 时报告 34 条先写后读冲突（`READ_AFTER_WRITE`）和 1 条连续写入冲突（`WRITE_AFTER_WRITE`）。换用修复后的 QtGui，两项均为 0，逐像素对照通过。
 
@@ -159,7 +159,7 @@ Planux 的 [Qt 6.12 Vulkan 补丁](../distro/patches-desktop/qt6base/6.12.0/0003
 
 ## Vulkan 窗口遮挡剔除
 
-原生输出默认启用 `0084-vulkan-occlusion.patch`。Qt Quick 同步后，合成器按从前到后的顺序合并 GPU 客户端表面的不透明区域。RGBX 内容可以覆盖整个矩形。带透明通道的内容只采用与当前缓冲区匹配、无需缩放或翻转的 Wayland 不透明区域，保留孔洞。线性过滤时只接受整面不透明的声明。半透明父项、局部裁剪、旋转、缩放和小数平移的表面不贡献遮挡。
+原生输出默认启用遮挡裁剪。Qt Quick 同步后，合成器按从前到后的顺序合并 GPU 客户端表面的不透明区域。RGBX 内容可以覆盖整个矩形。带透明通道的内容只采用与当前缓冲区匹配、无需缩放或翻转的 Wayland 不透明区域，保留孔洞。线性过滤时只接受整面不透明的声明。半透明父项、局部裁剪、旋转、缩放和小数平移的表面不贡献遮挡。
 
 完全被覆盖的客户端绘制节点会被跳过。部分露出的窗口按下文的可见区域裁剪。标题栏、阴影和子窗口仍按各自的层级绘制。客户端缓冲区继续更新，移动前景窗口后可以直接显示最新内容。截图、独立图层和无法确认绘制顺序的场景保留原绘制路径。
 
@@ -300,15 +300,15 @@ bash distro/tests/vulkan-pacing.sh
 
 顶栏在新壁纸解码成功后释放旧图，加载失败时仍显示上一张可用的壁纸。只有需要壁纸图层的可见面板才会请求高清资源。Dock 和控制中心的玻璃组件在不可见时解除背景纹理绑定，恢复时重新采样。触控板设置沿用 `AppWindow.presentationVisible` 判断窗口是否正在显示。窗口隐藏时暂停该页的数据订阅，演示区域完全滚出视口时也会停止动画绘制。
 
-在 Linux 上安装 Qt 6 Quick、Controls、Shapes、QtTest QML 模块、SVG 插件、`qmake6`、`qmltestrunner`、`qsb`、Xvfb、xauth、Python 3 及 Vulkan 和 OpenGL 驱动。下列命令在临时目录中应用 Planux 补丁，优先测试 Vulkan，再运行软件渲染和 OpenGL。设置 `PLANUX_TEST_API=vulkan` 可单独测试 Vulkan。测试会校验 Qt 实际使用的图形 API，意外回退会导致测试失败。
+在 Linux 上安装 Qt 6 Quick、Controls、Shapes、QtTest QML 模块、SVG 插件、`qmake6`、`qmltestrunner`、`qsb`、Xvfb、xauth、Python 3 及 Vulkan 和 OpenGL 驱动。下列命令在临时目录中验证 PlaOS 源码，优先测试 Vulkan，再运行软件渲染和 OpenGL。设置 `PLANUX_TEST_API=vulkan` 可单独测试 Vulkan。测试会校验 Qt 实际使用的图形 API，意外回退会导致测试失败。
 
 ```sh
 bash distro/tests/desktop-idle.sh
-bash distro/tests/desktop-idle.sh --profile-before
+PLAOS_IDLE_BASELINE=/path/to/previous/linux-desktop bash distro/tests/desktop-idle.sh --profile-before
 bash distro/tests/desktop-idle.sh --profile
 ```
 
-第一项验证壁纸切换、加载失败回退、玻璃背景恢复、触控板演示停绘和重新订阅。后两项分别跳过和启用 `0023-idle-surface-resources.patch`，其余补丁相同。每组启动三个独立的 QML 测试进程，加载两张 3840×2160 合成壁纸，将触控板演示完全滚出视口，等待 350 毫秒后读取测试进程的 PSS，再统计一秒内该 Canvas 的 `painted` 信号次数。脚本输出各次读数和中位数。
+第一项验证壁纸切换、加载失败回退、玻璃背景恢复、触控板演示停绘和重新订阅。后两项分别使用指定的历史源码目录和当前源码目录。每组启动三个独立的 QML 测试进程，加载两张 3840×2160 合成壁纸，将触控板演示完全滚出视口，等待 350 毫秒后读取测试进程的 PSS，再统计一秒内该 Canvas 的 `painted` 信号次数。脚本输出各次读数和中位数。
 
 这里的 PSS 包括 Qt 测试框架和同进程的渲染资源。绘制计数只覆盖触控板演示。Xvfb 下的 OpenGL 可由软件驱动提供。实机显存占用、整机功耗和桌面帧率需要分别测量。
 

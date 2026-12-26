@@ -5,6 +5,20 @@ src=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 
+# The desktop package consumes a normal PlaOS checkout. A second source
+# mutation pass would invalidate both the source revision and our regressions.
+desktop_pkg=$src/package/planux-desktop-preview
+if compgen -G "$desktop_pkg/*.patch" >/dev/null ||
+   grep -Eq 'APPLY_PATCHES|POST_RSYNC_HOOKS|PATCH_SOURCE|\$\(@D\)/linux-desktop/(src|qml|compositor|native-session)/' "$desktop_pkg/planux-desktop-preview.mk"; then
+    echo 'Desktop implementation belongs in the PlaOS repository' >&2
+    exit 1
+fi
+grep -q 'DPLANUX_DISTRO_DIR=' "$desktop_pkg/planux-desktop-preview.mk"
+for file in CMakeLists.txt cmake/Planux.cmake qml/PlaosDesktop/TopBar.qml src/planux_apps.cpp \
+        compositor/output_workers.h native-session/seat_session.cpp lock-preview/session-lock.cpp; do
+    test -f "$src/../3rdparty/plaos/linux-desktop/$file"
+done
+
 # An incremental upgrade may retain both generations in the Buildroot target.
 target="$tmp/agent-target"
 mkdir -p "$target"/{bin,etc,usr/bin,usr/libexec/{planux-codex-web,plaagent-web},usr/share/{applications,icons/hicolor/scalable/apps}}
@@ -206,6 +220,14 @@ check_clean
 sed -i 's/^BR2_PACKAGE_OPENSSH_SERVER=y$/# BR2_PACKAGE_OPENSSH_SERVER is not set/' "$output_dir/.config"
 echo BR2_PACKAGE_OPENSSH=y >> "$output_dir/.config"
 check_clean openssh-dirclean
+check_clean
+desktop_ref=updated
+check_clean planux-desktop-preview-dirclean planux-plaagent-desktop-dirclean
+check_clean
+echo changed >> "$source_dir/tools/plaos-wsl-gpu-probe.c"
+check_clean planux-desktop-preview-dirclean
+echo changed >> "$source_dir/tools/plaos-wsl-vulkan-probe.c"
+check_clean planux-desktop-preview-dirclean
 check_clean
 placv_ref=updated
 check_clean planux-placv-dirclean planux-desktop-preview-dirclean

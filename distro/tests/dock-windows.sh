@@ -2,18 +2,12 @@
 # Exercise the packaged Plaos window model with isolated Plaos snapshots.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-pkg="$root/distro/package/planux-desktop-preview"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 src=linux-desktop/src/applications
-git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
-python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
-for patch in "$pkg"/[0-9][0-9][0-9][0-9]-*.patch; do
-    patch --batch --fuzz=0 -s -p1 < "$patch"
-done
+bash "$root/distro/tests/plaos-source.sh"
 qml=linux-desktop/qml/PlaosDesktop
-cp "$pkg/DockMenuSymbol.qml" "$qml/"
 mkdir -p "$qml/WindowControls"
 python3 "$root/distro/window-style/generate.py" qml > "$qml/WindowControls/WindowStyle.qml"
 printf 'module PlaosDesktop.WindowControls\nsingleton WindowStyle 1.0 WindowStyle.qml\n' > "$qml/WindowControls/qmldir"
@@ -37,8 +31,7 @@ Item {
     Dock { id: bar; anchors.bottom: parent.bottom; backdropItem: wall }
 }
 EOF
-cp "$root/3rdparty/plaos/linux-desktop/data/assets"/dock-*.svg .
-cp "$pkg"/apps/dock-*.svg .
+cp linux-desktop/data/assets/dock-*.svg .
 cat > CMakeLists.txt <<'EOF'
 cmake_minimum_required(VERSION 3.20)
 project(dock_test LANGUAGES CXX)

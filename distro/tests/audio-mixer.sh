@@ -2,8 +2,8 @@
 # Run on Planux. Use a private server and synthetic devices, never the user's streams.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
-audio=$root/distro/package/planux-desktop-preview/audio
-source=$root/3rdparty/plaos/linux-desktop/qml/MacosDesktop
+audio=$root/3rdparty/plaos/linux-desktop/src
+source=$root/3rdparty/plaos/linux-desktop/qml/PlaosDesktop
 tmp=$(mktemp -d)
 trap 'if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || :; wait "$pid" || :; fi; rm -rf -- "$tmp"' EXIT
 cd "$tmp"
@@ -11,9 +11,9 @@ export LANG=C.UTF-8 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
 export HOME=$tmp XDG_RUNTIME_DIR=$tmp PULSE_RUNTIME_PATH=$tmp PULSE_SERVER=unix:$tmp/native
 unset DBUS_SESSION_BUS_ADDRESS DISPLAY WAYLAND_DISPLAY PULSE_COOKIE PULSE_SINK PULSE_SOURCE
 mkdir -p PlaosDesktop/WindowControls
-cp "$audio/AudioMixerPane.qml" .
+cp "$source/AudioMixerPane.qml" .
 for file in SettingsLayout ThemeTokens; do
-    sed 's/MacosDesktop/PlaosDesktop/g' "$source/$file.qml" > "PlaosDesktop/$file.qml"
+    cp "$source/$file.qml" PlaosDesktop/
     echo "singleton $file 1.0 $file.qml" >> PlaosDesktop/qmldir
 done
 python3 "$root/distro/window-style/generate.py" qml > PlaosDesktop/WindowControls/WindowStyle.qml

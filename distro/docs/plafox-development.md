@@ -150,7 +150,7 @@ python3 distro/tests/plafox-menu.py /usr/bin/plafox "$XDG_RUNTIME_DIR/plaos/stat
 蓝色方块的中心。在普通窗口、调整大小、全屏和退出全屏后各验证一次，每轮应有九个
 方块变绿。网页脚本直接调用 `click()` 不能验证合成器的指针映射。
 
-若普通窗口越靠右下偏差越大，检查 `0140-xdg-client-geometry.patch`。GTK 的
+若普通窗口越靠右下偏差越大，检查 PlaOS 合成器对 XDG 窗口有效几何的处理。GTK 的
 `xdg_surface.window_geometry` 可以排除阴影。窗口布局使用可见尺寸，主表面按
 `destinationSize` 保留阴影空间，子表面和输入都从同一个表面原点计算。
 

@@ -1,7 +1,7 @@
 // Keep the real allocator, timers, fence queries and Vulkan wait. Substitute
 // only the scanout pool, ownership submissions and the DRM handoff.
 #ifdef TEST_before
-#include "before.cpp"
+#include PLAOS_FENCE_BASELINE
 #else
 #include "vulkan_output_platform.cpp"
 #endif

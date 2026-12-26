@@ -48,7 +48,11 @@ public:
     struct { qint64 delayNs(qint64) const { return 0; } } m_deadline;
     static qint64 monotonicNs() { return 0; }
 };
-#include "scheduling.inc"
+#ifdef TEST_before
+#include "baseline.inc"
+#else
+#include "linux-desktop/compositor/vulkan_frame_scheduling.inc"
+#endif
 #include "vulkan-pacing.moc"
 
 static void runLoop(int ms)

@@ -8,12 +8,12 @@ case "$mode" in test|--profile-before|--profile) ;; *) exit 2 ;; esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-git -C "$root/3rdparty/plaos" archive HEAD linux-desktop | tar xf -
-python3 "$root/distro/package/planux-desktop-preview/prepare-plaos.py" linux-desktop
-for patch in "$pkg"/[0-9]*.patch; do
-    if [[ $mode == --profile-before && $patch == */0023-idle-surface-resources.patch ]]; then continue; fi
-    patch --batch --fuzz=0 -s -p1 < "$patch"
-done
+if [[ $mode == --profile-before ]]; then
+    # A baseline is a real previous source snapshot, independent of today's tree.
+    bash "$root/distro/tests/plaos-source.sh" "${PLAOS_IDLE_BASELINE:?Set PLAOS_IDLE_BASELINE to a previous linux-desktop export}"
+else
+    bash "$root/distro/tests/plaos-source.sh"
+fi
 if [[ $mode == test ]]; then
     (
         source "$root/distro/tests/plaos-qt-host.sh"
@@ -26,7 +26,6 @@ bin=$(qmake6 -query QT_INSTALL_BINS)
 runner=$(command -v qmltestrunner || echo "$bin/qmltestrunner")
 baker=$(command -v qsb || echo "$bin/qsb")
 qml=linux-desktop/qml/PlaosDesktop
-cp "$pkg/DockMenuSymbol.qml" "$pkg/moonveil.svg" "$qml/"
 mv linux-desktop/qml/shared "$qml/WindowControls"
 python3 "$root/distro/window-style/generate.py" qml > "$qml/WindowControls/WindowStyle.qml"
 cat > "$qml/WindowControls/qmldir" <<'EOF'
@@ -56,7 +55,7 @@ esac
 source_qml="$root/distro/tests/desktop-idle.qml"
 cp linux-desktop/data/assets/{dock-folder,dock-file}.svg .
 if [[ $mode == test ]]; then
-    cp "$pkg"/apps/dock-*.svg .
+    cp linux-desktop/data/assets/dock-*.svg .
     sed -i "s@qrc:/assets/fallback/dock-@file://$work/dock-@g" "$qml/DockTile.qml"
     cp linux-desktop/lock-preview/LockPreview.qml .
     cp "$pkg/assets/wallpapers/tide-moon.png" .

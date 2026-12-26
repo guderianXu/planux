@@ -81,7 +81,7 @@ WSLg 会话默认优先使用 Vulkan，通过 Mesa Dozen 访问 D3D12。若 Vulk
 
 WSLg 下，Plaos 桌面与 Windows 默认双向共享普通剪贴板，支持中文、表情、多行文本和图片。切回 Plaos 窗口时会更新剪贴板。普通应用使用 Ctrl+C 和 Ctrl+V，终端通常使用 Ctrl+Shift+C 和 Ctrl+Shift+V。此功能不传输文件，也不共享鼠标选中文字后用中键粘贴的内容。若需关闭共享，可运行 `wsl -d planux_os -- /bin/sh -c 'PLANUX_WSL_NO_CLIPBOARD=1 exec /usr/bin/plaos'`。
 
-开发时可运行 `bash distro/tools/build-plaos-wsl-gpu.sh <已有的桌面构建输出目录> <独立工作目录>` 编译 WSLg 专用驱动。将工作目录中 `wsl-gpu` 的内容安装到 WSL 发行版的 `/usr/lib/plaos-wsl/gpu/`，配合 `plaos-wsl` 启动器、`planux-plaos-shell` 和已依次应用桌面补丁（含 `0097-wsl-vulkan.patch`、`0098-wsl-vulkan-frame.patch`）的桌面与合成器使用。原生桌面继续使用自己的图形驱动和渲染策略。
+开发时可运行 `bash distro/tools/build-plaos-wsl-gpu.sh <已有的桌面构建输出目录> <独立工作目录>` 编译 WSLg 专用驱动。将工作目录中 `wsl-gpu` 的内容安装到 WSL 发行版的 `/usr/lib/plaos-wsl/gpu/`，配合 `plaos-wsl` 启动器、`planux-plaos-shell` 和从同一份 Plaos 源码构建的桌面与合成器使用。原生桌面继续使用自己的图形驱动和渲染策略。
 
 系统设置中的动态壁纸开关独立于高清模式。开启动态播放后，播放器按源视频比例解码，最高支持 3840×2160。WSLg 的 Vulkan 和 OpenGL 会话在 NVIDIA 驱动可用时优先使用 NVDEC 解码 HEVC 和 H.264。硬件解码不可用或失败时自动回退到系统 FFmpeg 软件解码。`--software` 同时关闭硬件渲染和硬件解码。实际帧率受视频格式、显存与系统内存间的拷贝和窗口尺寸影响。
 
