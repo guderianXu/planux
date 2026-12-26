@@ -334,7 +334,7 @@ void Controller::useProfile(QString id, bool download) {
     incoming.clear();
     target = id;
     auto item = entry(id);
-    if (!download && dir.exists(snapshot(item))) {
+    if (!download && !snapshot(item).isEmpty() && dir.exists(snapshot(item))) {
         pending = read(snapshot(item));
         launch();
     } else

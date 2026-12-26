@@ -22,6 +22,8 @@ void Controller::measure() {
         if (!r->error() && up >= 0 && down >= 0) {
             sessions = obj["connections"].toArray();
             stats["count"] = sessions.size();
+            if (obj["memory"].toInteger() > 0)
+                stats["memory"] = obj["memory"].toInteger();
             const auto ms = elapsed.isValid() ? elapsed.elapsed() : 0;
             if (lastUp >= 0 && ms > 0 && up >= lastUp && down >= lastDown) {
                 stats["up"] = (up - lastUp) * 1000.0 / ms;
@@ -52,7 +54,7 @@ void Controller::setWindowVisible(bool visible) {
         stats.clear();
         emit statsChanged();
     } else if (running()) {
-        meter.start(1000);
+        meter.start(lite ? 5000 : 1000);
         measure();
     }
 }

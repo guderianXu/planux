@@ -218,11 +218,12 @@ ColumnLayout {
                     anchors.centerIn: parent
                     visible: !list.count
                     spacing: 12
-                    Image {
+                    Glyph {
+                        kind: root.rulesPage ? "rules" : "connections"
+                        ink: root.theme.accent
+                        implicitWidth: 46
+                        implicitHeight: 46
                         Layout.alignment: Qt.AlignHCenter
-                        source: root.rulesPage ? '../icons/rules.png' : '../icons/connections.png'
-                        sourceSize: Qt.size(52, 52)
-                        mipmap: true
                     }
                     LabelText {
                         Layout.alignment: Qt.AlignHCenter

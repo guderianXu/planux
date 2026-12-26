@@ -13,7 +13,14 @@ QString startupFile() {
     return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/autostart/plaverge.desktop";
 }
 #endif
-bool valid(const QString &key, const QVariant &value) {
+}
+bool Controller::validOption(const QString &key, const QVariant &value) {
+    if (key == "stack")
+        return QStringList{"default","mixed","gvisor","system"}.contains(value.toString());
+    if (key == "mtu")
+        return QStringList{"auto","1280","1400","1500","9000"}.contains(value.toString());
+    if (key == "find-process-mode")
+        return QStringList{"strict","always","off"}.contains(value.toString());
     if (key == "log-level")
         return QStringList{"silent", "error", "warning", "info", "debug"}.contains(value.toString());
     if (key == "resolver") {
@@ -21,15 +28,15 @@ bool valid(const QString &key, const QVariant &value) {
         return value.toString().isEmpty() || (ip.protocol() == QAbstractSocket::IPv4Protocol &&
                 !ip.isMulticast() && ip != QHostAddress::AnyIPv4 && ip != QHostAddress::Broadcast);
     }
-    return key == "ipv6" || key == "unified-delay";
-}
+    return key == "ipv6" || key == "unified-delay" || key == "tcp-concurrent";
 }
 
 void Controller::readPreferences() {
     QSettings settings;
+    lite = settings.value("lite", false).toBool();
     for (auto it = options.begin(); it != options.end(); ++it) {
         auto value = settings.value("core/" + it.key(), it.value());
-        if (valid(it.key(), value))
+        if (validOption(it.key(), value))
             it.value() = it.value().userType() == QMetaType::Bool ? QVariant(value.toBool()) : QVariant(value.toString());
     }
 #ifdef Q_OS_WIN
@@ -42,7 +49,7 @@ void Controller::readPreferences() {
 void Controller::setOption(const QString &key, const QVariant &value) {
     if (running() || working() || recovering() || !options.contains(key))
         return;
-    if (!valid(key, value))
+    if (!validOption(key, value))
         return finish("请输入有效的 DNS 服务器 IPv4 地址");
     QSettings settings;
     settings.setValue("core/" + key, value);

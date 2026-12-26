@@ -411,11 +411,12 @@ ColumnLayout {
             anchors.centerIn: parent
             visible: !root.rowCount
             spacing: 12
-            Image {
+            Glyph {
+                kind: "proxies"
+                ink: root.theme.accent
+                implicitWidth: 46
+                implicitHeight: 46
                 anchors.horizontalCenter: parent.horizontalCenter
-                width: 66
-                height: 66
-                source: '../icons/proxies.png'
             }
             LabelText {
                 anchors.horizontalCenter: parent.horizontalCenter

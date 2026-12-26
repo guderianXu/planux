@@ -3,6 +3,7 @@
 #include <optional>
 #include "ProxyLease.h"
 #include "core/CoreRecovery.h"
+#include "core/LogBook.h"
 
 class Controller : public QObject {
     Q_OBJECT
@@ -61,16 +62,29 @@ class Controller : public QObject {
     Q_PROPERTY(int mixedPort MEMBER mixedPort NOTIFY changed)
     int mixedPort = 7897;
     Q_PROPERTY(QVariantMap options READ coreOptions NOTIFY changed)
-    QVariantMap options{{"ipv6", false}, {"unified-delay", false}, {"log-level", "info"}, {"resolver", ""}};
+    QVariantMap options{{"ipv6", false}, {"unified-delay", false}, {"log-level", "info"}, {"resolver", ""},
+                        {"tcp-concurrent", false}, {"find-process-mode", "strict"},
+                        {"stack", "default"}, {"mtu", "auto"}};
     QVariantMap coreOptions() const { return options; }
     Q_PROPERTY(bool autostart MEMBER autostart NOTIFY changed)
     bool autostart = false;
     void readPreferences();
+    static bool validOption(const QString &key, const QVariant &value);
+    Q_PROPERTY(bool lite MEMBER lite NOTIFY changed)
+    bool lite = false;
+    Q_PROPERTY(QString notice MEMBER notice NOTIFY noticeChanged)
+    QString notice;
+    void notify(const QString &text) { notice = text; emit noticeChanged(); }
+    bool logPending = false;
+    Q_PROPERTY(bool logPending MEMBER logPending NOTIFY changed)
     QString endpoint;
     bool stopping = false;
     CoreRecovery recovery;
     bool closing = false;
     Q_PROPERTY(bool recovering READ recovering NOTIFY changed)
+    LogBook logs;
+    Q_PROPERTY(LogBook *logs READ logModel CONSTANT)
+    LogBook *logModel() { return &logs; }
     QProcess core, validator;
     QTimer refresh, startup;
     QString secret = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -171,11 +185,24 @@ class Controller : public QObject {
     Q_INVOKABLE void editProfile(QString id, QString name, bool remove);
     Controller();
     ~Controller() override;
-    bool configured() const { return !active.isEmpty() && dir.exists(snapshot(entry(active))); }
+    bool configured() const {
+        auto file = snapshot(entry(active));
+        return !file.isEmpty() && QFileInfo(dir.filePath(file)).isFile();
+    }
     void initialize();
     Q_INVOKABLE void toggleTun(bool enabled);
     Q_INVOKABLE void setOption(const QString &key, const QVariant &value);
     Q_INVOKABLE void restartForTun();
+    Q_INVOKABLE void setLite(bool value);
+    Q_INVOKABLE void setLogLevel(QString level);
+    Q_INVOKABLE QString directory(QString key) const;
+    Q_INVOKABLE void openDirectory(QString key);
+    Q_INVOKABLE QString runtimeYaml() const;
+    Q_INVOKABLE QString diagnostics() const;
+    Q_INVOKABLE void copyText(const QString &text);
+    Q_INVOKABLE bool exportDiagnostics(const QUrl &url);
+    Q_INVOKABLE bool backup(const QUrl &url, const QVariantMap &ui);
+    Q_INVOKABLE QVariantMap restore(const QUrl &url);
     Q_INVOKABLE void setAutostart(bool enabled);
     Q_INVOKABLE void copyEnvironment(const QString &shell);
     Q_INVOKABLE void setPort(int port);
@@ -186,6 +213,7 @@ class Controller : public QObject {
     Q_INVOKABLE void setMode(QString value);
     Q_INVOKABLE void choose(QString group, QString node);
   signals:
+    void noticeChanged();
     void profilesChanged();
     void probeChanged();
     void rulesChanged();

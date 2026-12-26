@@ -105,6 +105,13 @@ void Controller::applyRunning() {
 }
 
 Controller::Controller() {
+    logs.append("应用", status);
+    connect(this, &Controller::changed, this, [this, last = status]() mutable {
+        if (status != last) {
+            last = status;
+            logs.append("应用", status);
+        }
+    });
     schedule.setSingleShot(true);
     schedule.setTimerType(Qt::VeryCoarseTimer);
     connect(&schedule, &QTimer::timeout, this, &Controller::checkSchedule);
@@ -125,7 +132,7 @@ Controller::Controller() {
     connect(&core, &QProcess::started, this, [this] {
         uptime.start();
         if (windowVisible)
-            meter.start(1000);
+            meter.start(lite ? 5000 : 1000);
     });
     connect(&core, &QProcess::finished, this, [this] {
         schedule.stop();
@@ -154,8 +161,7 @@ Controller::Controller() {
     });
     net.setProxy(QNetworkProxy::NoProxy);
     for (auto *p : {&core, &validator}) {
-        p->setStandardOutputFile(QProcess::nullDevice());
-        p->setStandardErrorFile(QProcess::nullDevice());
+        logs.attach(*p, p == &core ? "Mihomo" : "校验");
         connect(p, &QProcess::errorOccurred, this, [this](auto e) {
             if (e == QProcess::FailedToStart)
                 finish("无法启动 Mihomo");
@@ -244,6 +250,7 @@ void Controller::initialize() {
     indexError = !loadProfiles();
     if (indexError)
         return finish("订阅索引损坏，已禁止覆盖 profiles.json");
+    logs.initialize(dir.filePath("logs"), QSettings().value("logFiles", false).toBool());
     readPreferences();
     int port = QSettings().value("mixedPort", 7897).toInt();
     if (port >= 1024 && port <= 65535)

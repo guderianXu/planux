@@ -2,6 +2,7 @@ import "pages"
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Dialogs as Native
 
 ApplicationWindow {
     id: win
@@ -37,8 +38,8 @@ ApplicationWindow {
     readonly property bool live: backend.running
     readonly property bool canChangeTun: backend.tunAvailable && !backend.busy && !backend.recovering && (!live || !!backend.version)
     readonly property bool fresh: !live && !backend.configured && !backend.subscription
-    readonly property var pages: ["首页", "代理", "订阅", "连接", "规则", "设置"]
-    readonly property var icons: ["home", "proxies", "profiles", "connections", "rules", "settings"]
+    readonly property var pages: ["首页", "代理", "订阅", "连接", "规则", "设置", "日志", "测试"]
+    readonly property var icons: ["home", "proxies", "profiles", "connections", "rules", "settings", "logs", "tests"]
     readonly property var modes: ["rule", "global", "direct"]
     property int page: 0
     property alias compactSidebar: prefs.compact
@@ -94,7 +95,7 @@ ApplicationWindow {
     component Card: Rectangle {
         radius: 8
         color: ui.surface
-        border.color: ui.line
+        border.color: ui.dark ? ui.line : "transparent"
         Layout.fillWidth: true
     }
     component Act: Button {
@@ -127,24 +128,141 @@ ApplicationWindow {
         property int startPage: 0
         property int shellType: Qt.platform.os === "windows" ? 0 : 2
     }
+    function showNotice(message) {
+        toastLabel.text = message
+        toast.open()
+        toastTimer.restart()
+    }
+    Connections {
+        target: backend
+        function onNoticeChanged() { win.showNotice(backend.notice) }
+    }
+    Connections {
+        target: typeof planuxFinder === "undefined" ? null : planuxFinder
+        function onFinished(accepted, folderOnly) {
+            if (!accepted) win.showNotice(planuxFinder.notice)
+        }
+    }
+    function openDirectory(key) {
+        if (typeof planuxFinder !== "undefined") planuxFinder.openFolder(backend.directory(key))
+        else backend.openDirectory(key)
+    }
+    Popup {
+        id: toast
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        padding: 16
+        background: Rectangle { color: ui.ink; radius: 9 }
+        contentItem: Txt { id: toastLabel; color: ui.surface }
+        Timer { id: toastTimer; interval: 2700; onTriggered: toast.close() }
+    }
+    Native.FileDialog {
+        id: saveBackup
+        title: "保存本地备份（含明文节点和订阅凭据）"
+        fileMode: Native.FileDialog.SaveFile
+        nameFilters: ["PlaVerge (*.json)"]
+        defaultSuffix: "json"
+        onAccepted: {
+            const uiPrefs = { flags:prefs.flags, compact:prefs.compact, themeMode:prefs.themeMode, background:prefs.background,
+                              trayAction:prefs.trayAction, startPage:prefs.startPage, shellType:prefs.shellType }
+            win.showNotice(backend.backup(selectedFile,uiPrefs) ? "备份已保存，请妥善保管" : "备份失败，请检查订阅和保存位置")
+        }
+    }
+    Native.FileDialog {
+        id: importBackup
+        title: "恢复可信备份，合并订阅并应用设置"
+        nameFilters: ["PlaVerge (*.json)"]
+        onAccepted: {
+            const restored = backend.restore(selectedFile)
+            if (!restored.restored) {
+                win.showNotice("恢复失败，请检查文件格式、权限和核心状态")
+                return
+            }
+            const maximum = { flags:127, themeMode:2, trayAction:1, startPage:7, shellType:2 }
+            for (let key of Object.keys(maximum)) {
+                const v = restored[key]
+                if (Number.isInteger(v) && v >= (key === "flags" ? 1 : 0) && v <= maximum[key]) prefs[key] = v
+            }
+            for (let key of ["compact", "background"])
+                if (typeof restored[key] === "boolean") prefs[key] = restored[key]
+            win.showNotice(restored.saved ? "已合并订阅并恢复设置" : "已合并订阅，部分设置未能保存")
+        }
+    }
+    Native.FileDialog {
+        id: exportReport
+        title: "导出诊断信息"
+        fileMode: Native.FileDialog.SaveFile
+        nameFilters: ["文本文件 (*.txt)"]
+        defaultSuffix: "txt"
+        onAccepted: win.showNotice(backend.exportDiagnostics(selectedFile) ? "已导出诊断信息" : "导出失败")
+    }
+    Popup {
+        id: viewer
+        objectName: "runtimeViewer"
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(win.width - 64, 790)
+        height: Math.min(win.height - 70, 620)
+        padding: 20
+        modal: true
+        property bool report: false
+        function display(diagnostics) {
+            report = diagnostics
+            viewerText.text = report ? backend.diagnostics() : backend.runtimeYaml()
+            viewerText.cursorPosition = 0
+            open()
+        }
+        onClosed: viewerText.text = ""
+        background: Rectangle { color: ui.surface; border.color: ui.line; radius: 12 }
+        contentItem: ColumnLayout {
+            spacing: 12
+            RowLayout {
+                Txt { text: viewer.report ? "诊断信息" : win.live ? "运行配置" : "启动配置预览"; font.bold: true; font.pixelSize: 18; Layout.fillWidth: true }
+                Small { text: "复制"; enabled: !!viewerText.text; onClicked: backend.copyText(viewerText.text) }
+                Small { text: "导出"; visible: viewer.report; onClicked: exportReport.open() }
+                Small { text: "关闭"; onClicked: viewer.close() }
+            }
+            Txt {
+                text: viewer.report ? "不含日志、订阅地址和节点详情" : "已省略节点凭据和控制密钥，仍包含服务器地址与规则。"
+                color: win.muted
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                TextArea {
+                    id: viewerText
+                    textFormat: TextEdit.PlainText
+                    readOnly: true
+                    selectByMouse: true
+                    wrapMode: TextEdit.Wrap
+                    placeholderText: "未能读取当前配置"
+                    color: win.ink
+                    font.pixelSize: 14
+                    padding: 14
+                    background: Rectangle { color: ui.inset; radius: 8 }
+                }
+            }
+        }
+    }
     readonly property var cardNames: ["当前订阅", "当前代理", "网络设置", "代理模式", "流量统计", "内核信息", "系统信息"]
     component Toggle: Switch {
         id: control
         padding: 4
         indicator: Rectangle {
-            implicitWidth: 38
-            implicitHeight: 22
+            implicitWidth: 42
+            implicitHeight: 26
             x: control.leftPadding
             y: (control.height - height) / 2
-            radius: 11
+            radius: 13
             color: control.checked ? ui.primary : (ui.dark ? "#596374" : "#babfc9")
             opacity: control.enabled ? 1 : 0.45
             border.color: control.visualFocus ? win.ink : 'transparent'
             Rectangle {
-                width: 18
-                height: 18
+                width: 22
+                height: 22
                 y: 2
-                radius: 9
+                radius: 11
                 x: control.checked ? 18 : 2
                 Behavior on x {
                     NumberAnimation {
@@ -176,7 +294,24 @@ ApplicationWindow {
         Layout.fillWidth: true
         Layout.minimumHeight: 42
         spacing: 8
-        Txt { text: line.label; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+        property bool active: false
+        Rectangle {
+            visible: line.active
+            implicitWidth: 8
+            implicitHeight: 8
+            radius: 4
+            color: ui.success
+            Rectangle {
+                z: -1
+                x: -13
+                anchors.verticalCenter: parent.verticalCenter
+                width: line.width + 26
+                height: line.height
+                radius: 7
+                color: Qt.alpha(ui.success, ui.dark ? 0.16 : 0.08)
+            }
+        }
+        Txt { text: line.label; font.pixelSize: 15; Layout.fillWidth: true; Layout.minimumWidth: 0 }
     }
     component Small: Act {
         implicitHeight: 32
@@ -186,9 +321,9 @@ ApplicationWindow {
     component Choice: ComboBox {
         id: choice
         Layout.preferredWidth: 140
-        implicitHeight: 34
+        implicitHeight: 36
         opacity: enabled ? 1 : 0.55
-        background: Rectangle { radius: 6; color: ui.inset; border.color: choice.activeFocus ? win.blue : ui.line }
+        background: Rectangle { radius: 5; color: ui.surface; border.color: choice.activeFocus || choice.hovered ? win.blue : ui.dark ? ui.line : "#c7c9ce" }
         contentItem: Txt { text: choice.displayText; leftPadding: 6; rightPadding: 20 }
         indicator: Item {
             width: 10
@@ -216,31 +351,11 @@ ApplicationWindow {
                 margins: 14
             }
             spacing: 10
-            Rectangle {
-                implicitWidth: 38
-                implicitHeight: 38
-                radius: 7
-                color: Qt.alpha(panel.accent, 0.09)
-                Image {
-                    visible: ["▤", "◎", "⇄", "◇"].includes(panel.symbol)
-                    anchors.centerIn: parent
-                    width: 29
-                    height: 29
-                    mipmap: true
-                    source: visible ? "icons/" + ({
-                            "▤": "profiles",
-                            "◎": "proxies",
-                            "⇄": "settings",
-                            "◇": "rules"
-                        })[panel.symbol] + ".png" : ""
-                }
-                Txt {
-                    visible: !["▤", "◎", "⇄", "◇"].includes(panel.symbol)
-                    anchors.centerIn: parent
-                    text: panel.symbol
-                    color: panel.accent
-                    font.pixelSize: 21
-                }
+            Glyph {
+                kind: ({"▤":"profiles","◎":"proxies","⇄":"settings","◇":"rules","↗":"traffic","M":"chip","i":"info"})[panel.symbol] || "info"
+                ink: win.ink
+                Layout.preferredWidth: 21
+                Layout.preferredHeight: 21
             }
             Txt {
                 text: panel.heading
@@ -287,7 +402,8 @@ ApplicationWindow {
         function onStatsChanged() {
             const s = backend.stats;
             win.history = s.down === undefined ? [] : win.history.slice(-59).concat([s]);
-            plot.requestPaint();
+            if (plot.visible) plot.requestPaint();
+            if (spark.visible) spark.requestPaint();
         }
     }
     function speed(n) {
@@ -329,7 +445,7 @@ ApplicationWindow {
         Rectangle {
             Layout.fillHeight: true
             objectName: "sidebar"
-            Layout.preferredWidth: prefs.compact ? 76 : win.width < 920 ? 146 : 170
+            Layout.preferredWidth: prefs.compact ? 68 : win.width < 920 ? 154 : win.width < 1150 ? 184 : 200
             color: ui.rail
             Rectangle {
                 anchors.right: parent.right
@@ -341,59 +457,64 @@ ApplicationWindow {
                 anchors.fill: parent
                 anchors.margins: 10
                 spacing: 6
-                Image {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.topMargin: 10
-                    Layout.bottomMargin: 2
-                    source: "icons/plaverge.png"
-                    mipmap: true
-                    sourceSize: Qt.size(128, 128)
-                    Layout.preferredWidth: prefs.compact ? 44 : 62
-                    Layout.preferredHeight: prefs.compact ? 44 : 62
-                }
-                Txt {
-                    Layout.alignment: Qt.AlignHCenter
-                    visible: !prefs.compact
-                    text: "PlaVerge"
-                    font.bold: true
-                    font.pixelSize: 16
-                    Layout.bottomMargin: 12
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 48
+                    Layout.leftMargin: prefs.compact ? 4 : 7
+                    Layout.bottomMargin: 7
+                    spacing: 8
+                    Image {
+                        source: "icons/plaverge.png"
+                        mipmap: true
+                        sourceSize: Qt.size(100,100)
+                        Layout.preferredWidth: 36
+                        Layout.preferredHeight: 36
+                    }
+                    Txt {
+                        visible: !prefs.compact
+                        text: "PlaVerge"
+                        font.bold: true
+                        font.pixelSize: 20
+                    }
+                    Item { Layout.fillWidth: true }
                 }
                 Repeater {
-                    model: win.pages
+                    model: [0,1,2,3,4,6,7,5]
                     Button {
                         id: nav
-                        required property int index
-                        required property string modelData
+                        required property int modelData
+                        readonly property string title: win.pages[modelData]
                         Layout.fillWidth: true
-                        implicitHeight: 44
-                        readonly property bool active: win.page === index
-                        Accessible.name: modelData
+                        implicitHeight: win.height < 685 ? 39 : 47
+                        readonly property bool active: win.page === modelData
+                        Accessible.name: nav.title
                         ToolTip.visible: prefs.compact && hovered
-                        ToolTip.text: modelData
+                        ToolTip.text: nav.title
                         ToolTip.delay: 250
-                        onClicked: win.page = index
+                        onClicked: win.page = nav.modelData
+                        padding: 0
                         background: Rectangle {
-                            radius: 11
+                            radius: 9
+                            border.color: nav.visualFocus ? win.blue : "transparent"
                             color: nav.active ? ui.selected : nav.hovered ? ui.hover : "transparent"
                         }
                         contentItem: Row {
-                            leftPadding: prefs.compact ? (width - 27) / 2 : win.width < 920 ? 7 : 13
-                            spacing: 14
-                            Image {
+                            leftPadding: prefs.compact ? (width - 23) / 2 : win.width < 920 ? 12 : 15
+                            spacing: win.width < 920 ? 20 : 32
+                            Glyph {
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: 27
-                                height: 27
-                                mipmap: true
-                                source: "icons/" + win.icons[nav.index] + ".png"
+                                width: 23
+                                height: 23
+                                ink: win.ink
+                                kind: win.icons[nav.modelData]
                             }
                             Txt {
                                 anchors.verticalCenter: parent.verticalCenter
                                 visible: !prefs.compact
-                                text: nav.modelData
-                                font.bold: nav.active
-                                color: nav.active ? win.blue : win.ink
-                                font.pixelSize: 15
+                                text: nav.title
+                                font.bold: true
+                                font.letterSpacing: 3
+                                font.pixelSize: 16
                             }
                         }
                     }
@@ -412,11 +533,23 @@ ApplicationWindow {
                         radius: 8
                         color: fold.hovered || fold.visualFocus ? ui.hover : "transparent"
                     }
-                    contentItem: Txt {
-                        text: prefs.compact ? "»" : "«   收起侧栏"
-                        font.pixelSize: prefs.compact ? 20 : 13
-                        horizontalAlignment: Text.AlignHCenter
-                        color: fold.hovered ? win.blue : win.muted
+                    contentItem: Row {
+                        leftPadding: (width - (prefs.compact ? 16 : 76))/2
+                        spacing: 5
+                        Glyph {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 16; height: 16
+                            kind: "fold"
+                            rotation: prefs.compact ? 180 : 0
+                            ink: win.muted
+                        }
+                        Txt {
+                            anchors.verticalCenter: parent.verticalCenter
+                            visible: !prefs.compact
+                            text: "收起侧栏"
+                            font.pixelSize: 13
+                            color: win.muted
+                        }
                     }
                     Shortcut { sequence: "Ctrl+B"; onActivated: fold.clicked() }
                 }
@@ -425,114 +558,162 @@ ApplicationWindow {
                     color: ui.line
                     height: 1
                 }
-                Repeater {
-                    model: prefs.compact ? [] : ["down", "up"]
-                    Txt {
-                        required property string modelData
-                        Layout.leftMargin: 12
-                        color: modelData === "down" ? win.blue : ui.success
-                        text: (modelData === "down" ? "↓   " : "↑   ") + win.speed(backend.stats[modelData])
+                Canvas {
+                    id: spark
+                    visible: !prefs.compact
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 8
+                    Layout.rightMargin: 8
+                    Layout.preferredHeight: win.height < 685 ? 25 : 39
+                    onVisibleChanged: if (visible) requestPaint()
+                    onPaint: {
+                        const c = getContext("2d"), points = win.history.slice(-30)
+                        c.clearRect(0,0,width,height)
+                        const peak = Math.max(1,...points.map(p=>Math.max(p.up,p.down)))
+                        for (const k of ["up","down"]) {
+                            c.beginPath()
+                            c.strokeStyle = k === "up" ? ui.upload : win.blue
+                            c.lineWidth = 1.8
+                            c.lineJoin = "round"
+                            if (points.length < 2) {
+                                c.globalAlpha = 0.35
+                                const y = height/2 + (k === "up" ? -3 : 3)
+                                c.moveTo(0,y)
+                                c.lineTo(width,y)
+                            } else {
+                                c.globalAlpha = 1
+                                points.forEach((p,i) => {
+                                    const x = width*i/(points.length-1), y = height-2-p[k]*(height-4)/peak
+                                    if (i) c.lineTo(x,y)
+                                    else c.moveTo(x,y)
+                                })
+                            }
+                            c.stroke()
+                        }
                     }
                 }
-                Txt {
-                    Layout.leftMargin: 12
-                    visible: !prefs.compact
-                    text: "Mihomo"
-                    font.bold: true
+                Repeater {
+                    model: prefs.compact ? [] : ["up","down"]
+                    RowLayout {
+                        required property string modelData
+                        readonly property color tint: modelData === "down" ? win.blue : ui.upload
+                        readonly property var reading: win.speed(backend.stats[modelData]).split(" ")
+                        Layout.leftMargin: 10
+                        Layout.rightMargin: 9
+                        Layout.fillWidth: true
+                        Txt { text: modelData === "down" ? "↓" : "↑"; color: tint; font.pixelSize: 18 }
+                        Txt { text: reading[0]; color: tint; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 15 }
+                        Txt { text: reading[1] || "KB/s"; font.pixelSize: 12 }
+                    }
                 }
-                Txt {
-                    Layout.leftMargin: 12
-                    Layout.bottomMargin: 13
-                    text: prefs.compact ? "●" : live ? "●  运行中" : "●  未运行"
-                    Layout.alignment: prefs.compact ? Qt.AlignHCenter : Qt.AlignLeft
-                    Layout.rightMargin: 12
-                    color: live ? ui.success : win.muted
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: prefs.compact ? 17 : 10
+                    Layout.rightMargin: 8
+                    Layout.bottomMargin: 6
+                    Rectangle { width: 9; height: 9; radius: 5; color: win.live ? ui.success : win.muted }
+                    Txt { visible: !prefs.compact; Layout.fillWidth: true; text: win.live ? "运行中" : "未运行"; font.pixelSize: 13 }
+                    Txt { visible: !prefs.compact; text: backend.stats.memory ? Math.round(backend.stats.memory/1048576) + " MB" : "Mihomo"; font.pixelSize: 12; color: win.muted }
                 }
             }
         }
         ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.margins: win.width < 920 ? 14 : 18
-            spacing: 12
-            RowLayout {
-                Txt {
-                    text: win.page === 1 ? "代理组" : win.pages[win.page]
-                    font.bold: true
-                    font.pixelSize: 22
-                }
-                Item {
-                    Layout.fillWidth: true
-                }
-                Txt {
-                    visible: win.page !== 1
-                    text: backend.status
-                    color: win.muted
-                    Layout.maximumWidth: 300
-                    Layout.minimumWidth: 0
-                }
-                Row {
-                    visible: win.page === 1
-                    spacing: 2
-                    Repeater {
-                        model: ["规则", "全局", "直连"]
-                        Button {
-                            id: modeBtn
-                            required property string modelData
-                            required property int index
-                            readonly property bool chosen: backend.mode === win.modes[index]
-                            implicitWidth: 60
-                            implicitHeight: 34
-                            enabled: win.live
-                            contentItem: Txt {
-                                text: modeBtn.modelData
-                                horizontalAlignment: Text.AlignHCenter
-                                color: modeBtn.chosen ? win.blue : win.muted
-                            }
-                            background: Rectangle {
-                                radius: 8
-                                color: modeBtn.chosen ? ui.selected : modeBtn.hovered ? ui.hover : "transparent"
-                            }
-                            onClicked: backend.setMode(win.modes[index])
-                        }
+            Layout.leftMargin: 11
+            Layout.rightMargin: 11
+            Layout.bottomMargin: 10
+            spacing: 11
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: -11
+                Layout.rightMargin: -11
+                Layout.preferredHeight: 62
+                color: ui.rail
+                Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: ui.line }
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 20
+                    anchors.rightMargin: 16
+                    spacing: 10
+                    Txt {
+                        text: win.pages[win.page]
+                        font.bold: true
+                        font.pixelSize: 22
                     }
-                }
-                Act {
-                    visible: win.page === 1
-                    text: "刷新节点"
-                    soft: true
-                    enabled: live
-                    onClicked: backend.reload()
-                }
-                Act {
-                    white: true
-                    horizontalPadding: 12
-                    visible: win.page === 0
-                    text: "自定义首页 ▾"
-                    onClicked: customize.open()
-                    Menu {
-                        id: customize
-                        y: parent.height
+                    Item {
+                        Layout.fillWidth: true
+                    }
+                    Txt {
+                        visible: win.page !== 1
+                        text: backend.status
+                        color: win.muted
+                        Layout.maximumWidth: 300
+                        Layout.minimumWidth: 0
+                    }
+                    Row {
+                        visible: win.page === 1
+                        spacing: 2
                         Repeater {
-                            model: win.cardNames
-                            MenuItem {
-                                required property int index
+                            model: ["规则", "全局", "直连"]
+                            Button {
+                                id: modeBtn
                                 required property string modelData
-                                text: modelData
-                                checkable: true
-                                checked: !!(prefs.flags & (1 << index))
-                                enabled: prefs.flags !== (1 << index)
-                                onTriggered: prefs.flags ^= (1 << index)
+                                required property int index
+                                readonly property bool chosen: backend.mode === win.modes[index]
+                                implicitWidth: 60
+                                implicitHeight: 34
+                                enabled: win.live
+                                contentItem: Txt {
+                                    text: modeBtn.modelData
+                                    horizontalAlignment: Text.AlignHCenter
+                                    color: modeBtn.chosen ? win.blue : win.muted
+                                }
+                                background: Rectangle {
+                                    radius: 8
+                                    color: modeBtn.chosen ? ui.selected : modeBtn.hovered ? ui.hover : "transparent"
+                                }
+                                onClicked: backend.setMode(win.modes[index])
                             }
                         }
                     }
-                }
-                Act {
-                    id: power
-                    visible: win.page === 0
-                    text: backend.recovering ? "取消恢复" : live ? "停止核心" : win.fresh ? "添加订阅" : "启动核心"
-                    enabled: !backend.busy
-                    onClicked: win.activateCore()
+                    Act {
+                        visible: win.page === 1
+                        text: "刷新节点"
+                        soft: true
+                        enabled: live
+                        onClicked: backend.reload()
+                    }
+                    Act {
+                        white: true
+                        horizontalPadding: 12
+                        visible: win.page === 0
+                        text: "自定义首页"
+                        onClicked: customize.open()
+                        Menu {
+                            id: customize
+                            y: parent.height
+                            Repeater {
+                                model: win.cardNames
+                                MenuItem {
+                                    required property int index
+                                    required property string modelData
+                                    text: modelData
+                                    checkable: true
+                                    checked: !!(prefs.flags & (1 << index))
+                                    enabled: prefs.flags !== (1 << index)
+                                    onTriggered: prefs.flags ^= (1 << index)
+                                }
+                            }
+                        }
+                    }
+                    Act {
+                        id: power
+                        visible: win.page === 0
+                        text: backend.recovering ? "取消恢复" : live ? "停止核心" : win.fresh ? "添加订阅" : "启动核心"
+                        enabled: !backend.busy
+                        onClicked: win.activateCore()
+                    }
                 }
             }
             ScrollView {
@@ -659,7 +840,7 @@ ApplicationWindow {
                                 Metric {
                                     label: "上传速率"
                                     reading: win.speed(backend.stats.up)
-                                    accent: ui.success
+                                    accent: ui.upload
                                 }
                                 Metric {
                                     label: "活跃连接"
@@ -669,9 +850,10 @@ ApplicationWindow {
                             }
                             Canvas {
                                 id: plot
+                                onVisibleChanged: if (visible) requestPaint()
                                 Connections {
                                     target: win
-                                    function onDarkChanged() { plot.requestPaint() }
+                                    function onDarkChanged() { plot.requestPaint(); spark.requestPaint() }
                                 }
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
@@ -693,7 +875,7 @@ ApplicationWindow {
                                     for (const key of ["down", "up"]) {
                                         c.beginPath();
                                         c.lineWidth = 2;
-                                        c.strokeStyle = key === "down" ? ui.accent : ui.success;
+                                        c.strokeStyle = key === "down" ? ui.accent : ui.upload;
                                         const left = width * (60 - points.length) / 59;
                                         points.forEach((p, i) => {
                                             const x = left + width * i / 59, y = (height - 3) * (1 - p[key] / peak) + 1;
@@ -707,7 +889,7 @@ ApplicationWindow {
                                         c.lineTo(left, height);
                                         c.closePath();
                                         const g = c.createLinearGradient(0, 0, 0, height);
-                                        g.addColorStop(0, Qt.alpha(key === "down" ? ui.accent : ui.success, 0.28));
+                                        g.addColorStop(0, Qt.alpha(key === "down" ? ui.accent : ui.upload, 0.28));
                                         g.addColorStop(1, "transparent");
                                         c.fillStyle = g;
                                         c.fill();
@@ -800,8 +982,21 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 onActivate: win.activateCore()
             }
+            Logs {
+                theme: ui
+                visible: win.page === 6
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+            }
+            Diagnostics {
+                theme: ui
+                visible: win.page === 7
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+            }
             ScrollView {
                 id: settingsView
+                objectName: "settingsView"
                 visible: win.page === 5
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -810,8 +1005,8 @@ ApplicationWindow {
                 readonly property bool editable: !win.live && !backend.busy && !backend.recovering
                 GridLayout {
                     objectName: "settingsGrid"
-                    width: settingsView.availableWidth - 10
-                    columns: width >= 820 ? 2 : 1
+                    width: settingsView.availableWidth - 6
+                    columns: width >= 800 ? 2 : 1
                     columnSpacing: 14
                     rowSpacing: 14
                     ColumnLayout {
@@ -823,6 +1018,7 @@ ApplicationWindow {
                             heading: "系统设置"
                             Setting {
                                 label: "虚拟网卡模式"
+                                active: backend.tun && win.live && !!backend.version
                                 Small {
                                     objectName: "tunElevation"
                                     visible: Qt.platform.os === "windows" && !backend.tunAvailable
@@ -854,6 +1050,7 @@ ApplicationWindow {
                             }
                             Setting {
                                 label: "系统代理"
+                                active: backend.systemProxy
                                 Txt { visible: !win.live && !backend.systemProxy; text: "需先启动核心"; font.pixelSize: 12; color: win.muted }
                                 Toggle {
                                     Accessible.name: "系统代理"
@@ -898,7 +1095,7 @@ ApplicationWindow {
                         }
                         Section {
                             heading: "内核设置"
-                            Txt { text: settingsView.editable ? "下次启动核心时生效" : "停止核心后可修改"; color: win.muted; font.pixelSize: 12 }
+                            Txt { text: settingsView.editable ? "日志级别即时生效，其余下次启动生效" : "运行中仅可修改日志级别"; color: win.muted; font.pixelSize: 12 }
                             Setting {
                                 label: "DNS 覆盖"
                                 TextField {
@@ -952,16 +1149,60 @@ ApplicationWindow {
                                 label: "日志级别"
                                 Choice {
                                     Accessible.name: "日志级别"
-                                    enabled: settingsView.editable
+                                    enabled: !backend.busy && !backend.logPending && !backend.recovering && (!win.live || !!backend.version)
                                     model: ["silent", "error", "warning", "info", "debug"]
                                     currentIndex: model.indexOf(backend.options["log-level"])
-                                    onActivated: backend.setOption("log-level", currentText)
+                                    onActivated: backend.setLogLevel(currentText)
                                 }
                             }
                             Setting {
                                 label: "混合代理端口"
                                 Txt { text: "127.0.0.1:" + backend.mixedPort; color: win.muted }
                                 Small { text: "修改"; enabled: settingsView.editable; onClicked: portEditor.open() }
+                            }
+                            Setting {
+                                label: "TCP 并发连接"
+                                Toggle {
+                                    Accessible.name: "TCP 并发连接"
+                                    enabled: settingsView.editable
+                                    checked: backend.options["tcp-concurrent"]
+                                    onClicked: {
+                                        backend.setOption("tcp-concurrent", checked)
+                                        checked = Qt.binding(() => backend.options["tcp-concurrent"])
+                                    }
+                                }
+                            }
+                            Setting {
+                                label: "进程匹配"
+                                Choice {
+                                    Accessible.name: "进程匹配"
+                                    enabled: settingsView.editable
+                                    readonly property var keys: ["strict","always","off"]
+                                    model: ["按规则需要","始终匹配","关闭"]
+                                    currentIndex: keys.indexOf(backend.options["find-process-mode"])
+                                    onActivated: backend.setOption("find-process-mode", keys[currentIndex])
+                                }
+                            }
+                            Setting {
+                                label: "虚拟网卡协议栈"
+                                Choice {
+                                    Accessible.name: "虚拟网卡协议栈"
+                                    enabled: settingsView.editable
+                                    readonly property var keys: ["default","gvisor","mixed","system"]
+                                    model: ["平台默认","gVisor","Mixed","System"]
+                                    currentIndex: keys.indexOf(backend.options.stack)
+                                    onActivated: backend.setOption("stack", keys[currentIndex])
+                                }
+                            }
+                            Setting {
+                                label: "虚拟网卡 MTU"
+                                Choice {
+                                    Accessible.name: "虚拟网卡 MTU"
+                                    enabled: settingsView.editable
+                                    model: ["自动","1280","1400","1500","9000"]
+                                    currentIndex: backend.options.mtu === "auto" ? 0 : model.indexOf(backend.options.mtu)
+                                    onActivated: backend.setOption("mtu", currentIndex ? currentText : "auto")
+                                }
                             }
                         }
                     }
@@ -974,17 +1215,39 @@ ApplicationWindow {
                             heading: "PlaVerge 基础设置"
                             Setting {
                                 label: "主题模式"
-                                RowLayout {
-                                    spacing: 3
-                                    Repeater {
-                                        model: ["跟随系统", "浅色", "深色"]
-                                        Small {
-                                            required property string modelData
-                                            required property int index
-                                            objectName: "themeChoice" + index
-                                            text: modelData
-                                            soft: win.themeMode !== index
-                                            onClicked: win.themeMode = index
+                                Rectangle {
+                                    implicitWidth: 153
+                                    implicitHeight: 33
+                                    color: ui.surface
+                                    border.color: Qt.alpha(win.blue,0.65)
+                                    radius: 5
+                                    Row {
+                                        anchors.fill: parent
+                                        Repeater {
+                                            model: ["浅色","深色","系统"]
+                                            Button {
+                                                id: scheme
+                                                required property string modelData
+                                                required property int index
+                                                readonly property int key: (index + 1) % 3
+                                                objectName: "themeChoice" + key
+                                                width: 51
+                                                height: 33
+                                                checked: win.themeMode === key
+                                                onClicked: win.themeMode = key
+                                                background: Rectangle {
+                                                    radius: scheme.index === 1 ? 0 : 5
+                                                    color: scheme.checked ? ui.primary : scheme.hovered ? ui.hover : "transparent"
+                                                    border.color: scheme.visualFocus ? win.ink : "transparent"
+                                                    Rectangle { visible: scheme.index === 1; width: 1; height: parent.height; color: win.blue }
+                                                    Rectangle { visible: scheme.index === 1; anchors.right: parent.right; width: 1; height: parent.height; color: win.blue }
+                                                }
+                                                contentItem: Txt {
+                                                    text: scheme.modelData
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    color: scheme.checked ? "white" : win.blue
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1067,6 +1330,58 @@ ApplicationWindow {
                                         }
                                     }
                                 }
+                            }
+                        }
+                        Section {
+                            objectName: "advancedSettings"
+                            heading: "PlaVerge 高级设置"
+                            Setting {
+                                label: "本地备份"
+                                Small { text: "备份"; enabled: !backend.busy; onClicked: saveBackup.open() }
+                                Small { text: "恢复"; enabled: settingsView.editable && !backend.systemProxy; onClicked: importBackup.open() }
+                            }
+                            Txt {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 12
+                                color: win.muted
+                                text: "备份含明文订阅和节点凭据。停止核心后恢复，保留原订阅并应用备份设置。"
+                            }
+                            Setting {
+                                label: win.live ? "运行配置" : "启动配置"
+                                Small { text: backend.configured ? "查看 YAML" : "添加订阅"; enabled: !backend.busy; onClicked: { if (backend.configured) viewer.display(false); else win.page = 2 } }
+                            }
+                            Setting {
+                                label: "打开目录"
+                                Small { text: "配置"; onClicked: win.openDirectory("config") }
+                                Small { text: "内核"; onClicked: win.openDirectory("core") }
+                                Small { text: "日志"; onClicked: win.openDirectory("logs") }
+                            }
+                            Setting {
+                                label: "轻量模式"
+                                Txt { text: "每 5 秒采样"; color: win.muted; font.pixelSize: 12 }
+                                Toggle { Accessible.name: "轻量模式"; checked: backend.lite; onClicked: backend.setLite(checked) }
+                            }
+                            Setting {
+                                label: "保存日志到磁盘"
+                                Small { text: "查看日志"; onClicked: win.page = 6 }
+                                Toggle { Accessible.name: "保存日志到磁盘"; checked: backend.logs.recording; onClicked: backend.logs.recording = checked }
+                            }
+                            Txt {
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                font.pixelSize: 12
+                                color: win.muted
+                                text: backend.logs.notice || "最多保留 3 个 4 MB 文件，可能包含访问域名和 IP。关闭后保留已有文件。"
+                            }
+                            Setting {
+                                label: "诊断信息"
+                                Small { text: "查看"; onClicked: viewer.display(true) }
+                                Small { text: "导出"; onClicked: exportReport.open() }
+                            }
+                            Setting {
+                                label: "应用更新"
+                                Txt { text: "由 Planux 管理"; color: win.muted }
                             }
                         }
                         Section {

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.21)
 project(plaverge LANGUAGES CXX)
 find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 Network Widgets)
 qt_add_executable(plaverge main.cpp Controller.h ProxyLease.cpp
-    core/Lifecycle.cpp core/Profile.cpp network/Traffic.cpp network/Nodes.cpp
+    core/LogBook.cpp desktop/Advanced.cpp core/Lifecycle.cpp core/Profile.cpp network/Traffic.cpp network/Nodes.cpp
     profiles/Subscriptions.cpp desktop/QuickControls.cpp desktop/Preferences.cpp tests/Checks.cpp tests/Interface.cpp)
 if(WIN32)
     set_target_properties(plaverge PROPERTIES OUTPUT_NAME PlaVerge WIN32_EXECUTABLE TRUE)
@@ -22,7 +22,7 @@ endif()
 if(PLANUX_QT_COMMON_DIR)
     find_package(Qt6 REQUIRED COMPONENTS DBus)
     add_subdirectory("${PLANUX_QT_COMMON_DIR}" qt-common EXCLUDE_FROM_ALL)
-    target_link_libraries(plaverge PRIVATE Planux::AppMenu Planux::FileDialogs)
+    target_link_libraries(plaverge PRIVATE Planux::AppMenu Planux::FileDialogs Planux::Finder)
     target_compile_definitions(plaverge PRIVATE PLANUX_MENU)
 endif()
 # Share the desktop launcher artwork with the native UI.
@@ -39,10 +39,7 @@ if(Qt6Core_VERSION VERSION_LESS 6.5)
     set(settings_ui LegacySettings.qml)
     set_source_files_properties(LegacySettings.qml PROPERTIES QT_RESOURCE_ALIAS DesktopSettings.qml)
 endif()
-qt_add_resources(plaverge ui PREFIX / FILES Theme.qml Main.qml "${settings_ui}" pages/Profiles.qml pages/Activity.qml pages/Proxies.qml "${brand}"
-    # Rasterized from Clash Verge Rev src/assets/image/itemicon (GPL-3.0, see LICENSE).
-    icons/home.png icons/proxies.png icons/profiles.png
-    icons/connections.png icons/rules.png icons/settings.png)
+qt_add_resources(plaverge ui PREFIX / FILES Theme.qml Main.qml "${settings_ui}" pages/Glyph.qml pages/Diagnostics.qml pages/Logs.qml pages/Profiles.qml pages/Activity.qml pages/Proxies.qml "${brand}")
 enable_testing()
 add_test(NAME ui COMMAND plaverge --self-test)
 add_test(NAME migration COMMAND plaverge --check-migration)

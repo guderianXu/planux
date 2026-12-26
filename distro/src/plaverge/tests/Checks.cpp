@@ -23,7 +23,11 @@ int Controller::checkCore() {
         return 10;
     dir = QDir(scratch.path());
     options["unified-delay"] = true;
-    options["log-level"] = "warning";
+    options["log-level"] = "info";
+    options["tcp-concurrent"] = true;
+    options["find-process-mode"] = "off";
+    options["mtu"] = "1400";
+    logs.initialize(dir.filePath("logs"), true);
     options["resolver"] = "127.0.0.1";
     mixedPort = reserved.serverPort();
     pending = R"(proxies: [{name: local, type: http, server: 127.0.0.1, port: 1}]
@@ -71,6 +75,27 @@ rules: ["MATCH,Example"])";
         qWarning() << status;
         return 12;
     }
+    logs.filter("Mihomo", {}, {}, true);
+    if (!wait([&] { return logs.rowCount() > 0; }) || !dir.exists("logs/mihomo.log"))
+        return 101;
+    const auto livePid = core.processId();
+    setLogLevel("debug");
+    if (!wait([&]{ return !logPending; }) || options.value("log-level") != "debug" || livePid != core.processId())
+        return 102;
+    QNetworkRequest configRequest(QUrl(endpoint + "configs"));
+    configRequest.setRawHeader("Authorization", "Bearer " + secret.toUtf8());
+    auto *configReply = net.get(configRequest);
+    if (!wait([&]{ return configReply->isFinished(); }) ||
+        QJsonDocument::fromJson(configReply->readAll()).object()["log-level"] != "debug")
+        return 103;
+    configReply->deleteLater();
+    const auto display = runtimeYaml();
+    if (!display.contains("mixed-port") || display.contains(secret) || diagnostics().contains("first.invalid"))
+        return 104;
+    setLite(true);
+    if (meter.interval() != 5000) return 105;
+    setLite(false);
+    if (meter.interval() != 1000) return 106;
     loadRules();
     if (!wait([&] { return !rules.isEmpty() && stats.contains("count"); }))
         return 13;
@@ -213,6 +238,8 @@ rules: ["MATCH,Example"])";
     launch();
     if (!wait([&] { return !busy; }) || running() || active != first || read("profiles.json") != before)
         return 39;
+    logs.filter("校验", {}, "nonexistent", true);
+    if (!wait([&]{ return logs.rowCount() > 0; })) return 107;
     editProfile(first, {}, true);
     editProfile(second, {}, true);
     if (!loadProfiles() || active != first || entries.size() != 1)
@@ -252,6 +279,47 @@ items:
     migrateProfiles(old);
     if (read("profiles.json") != original || running() || busy)
         return 54;
+    const auto file = QUrl::fromLocalFile(dir.filePath("备份 test.json"));
+    if (!backup(file, {{"flags", 17}}) || !exportDiagnostics(QUrl::fromLocalFile(dir.filePath("report.txt"))) ||
+        read("report.txt").contains("example.invalid")) return 108;
+    auto invalid = QJsonDocument::fromJson(read("备份 test.json")).object();
+    auto badItems = invalid["items"].toArray();
+    badItems.append(QJsonObject{{"url","http://invalid.invalid"},{"name","bad"}});
+    invalid["items"] = badItems;
+    if (!save("bad.json", QJsonDocument(invalid).toJson()) ||
+        !restore(QUrl::fromLocalFile(dir.filePath("bad.json"))).isEmpty() || read("profiles.json") != original)
+        return 109;
+    QTemporaryDir clean;
+    if (!clean.isValid()) return 110;
+    const auto prior = dir;
+    dir = QDir(clean.path());
+    if (!loadProfiles() || restore(file).value("flags").toInt() != 17 || !loadProfiles() || entries.size() != 2 ||
+        subscription() != "https://example.invalid/token" || profileName() != "Test" ||
+        read(snapshot(entries.first().toObject())) != sample) return 111;
+    if (restore(file).isEmpty() || entries.size() != 2) return 119;
+    dir = prior;
+    if (!loadProfiles() || restore(file).isEmpty() || entries.size() != 2) return 112;
+    LogBook capture;
+    capture.initialize(dir.filePath("logs"),true);
+    capture.append("Mihomo", "level=warning msg=test https://example.invalid/token password=hidden123");
+    capture.setPaused(true);
+    capture.append("校验", "level=error msg=bad");
+    if (capture.rowCount() != 1 || capture.buffered() != 1) return 113;
+    capture.setPaused(false);
+    capture.filter("Mihomo","warning","TEST",true);
+    if (capture.rowCount() != 1 || !capture.exportFile(QUrl::fromLocalFile(dir.filePath("capture.log"))) ||
+        read("capture.log").contains("hidden123") || read("logs/mihomo.log").contains("example.invalid") ||
+        !read("capture.log").contains("[URL]")) return 114;
+    capture.filter({}, {}, {}, true);
+    for (int i=0; i<5100; ++i) capture.append("Mihomo",QString::number(i));
+    capture.setPaused(true);
+    if (capture.rowCount()!=5000 || capture.index(0,0).data(Qt::UserRole+4).toString()!="5099") return 115;
+    capture.clear();
+    if (capture.rowCount()) return 116;
+    if (!save("logs/mihomo.log", QByteArray(4*1024*1024, 'a'))) return 120;
+    capture.append("Mihomo", "rotation");
+    capture.setPaused(false);
+    if (!dir.exists("logs/mihomo.log.1") || !read("logs/mihomo.log").contains("rotation")) return 121;
     setIntervalMinutes(0);
     if (!loadProfiles() || due(999999))
         return 55;

@@ -14,6 +14,8 @@ QByteArray profile(const QByteArray &input, bool tun, const QString &secret, int
         {"mode", mode},
         {"tun",
          QJsonObject{{"enable", tun}, {"stack", "mixed"}, {"auto-route", true}, {"auto-detect-interface", true}}}};
+    local["tcp-concurrent"] = options.value("tcp-concurrent", false).toBool();
+    local["find-process-mode"] = options.value("find-process-mode", "strict").toString();
     local["ipv6"] = options.value("ipv6").toBool();
     local["unified-delay"] = options.value("unified-delay").toBool();
     local["log-level"] = options.value("log-level", "info").toString();
@@ -29,6 +31,14 @@ QByteArray profile(const QByteArray &input, bool tun, const QString &secret, int
         local["tun"] = settings;
     }
 #endif
+    if (tun) {
+        auto settings = local["tun"].toObject();
+        if (options.value("stack", "default") != "default")
+            settings["stack"] = options.value("stack").toString();
+        if (options.value("mtu").toInt() > 0)
+            settings["mtu"] = options.value("mtu").toInt();
+        local["tun"] = settings;
+    }
     if (!resolver.isEmpty())
         local["dns"] = QJsonObject{{"enable", true}, {"ipv6", local.value("ipv6")},
                                    {"nameserver", QJsonArray{resolver}}};

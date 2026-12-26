@@ -12,6 +12,7 @@
 #ifdef PLANUX_MENU
 #include "PlanuxAppMenu.h"
 #include "PlanuxFileDialogs.h"
+#include "PlanuxFinder.h"
 #endif
 
 int main(int argc, char **argv) {
@@ -50,6 +51,10 @@ int main(int argc, char **argv) {
         return client.waitForConnected(1500) ? 0 : 1;
     }
     QQmlApplicationEngine engine;
+#ifdef PLANUX_MENU
+    PlanuxFinder finder;
+    engine.rootContext()->setContextProperty("planuxFinder", &finder);
+#endif
     engine.rootContext()->setContextProperty("backend", &controller);
     engine.rootContext()->setContextProperty("testing", test);
     engine.load(QUrl("qrc:/Main.qml"));

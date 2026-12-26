@@ -20,6 +20,12 @@ int checkInterface(QGuiApplication &app, QQmlApplicationEngine &engine, Controll
         app.desktopFileName() != "plaverge")
         return 87;
     window->setProperty("compactSidebar", false);
+    auto *book = controller.property("logs").value<LogBook *>();
+    if (!book) return 117;
+    book->append("校验", "level=info msg=Configuration test passed");
+    book->append("Mihomo", "level=info msg=Mixed proxy listening at 127.0.0.1:7897");
+    book->append("Mihomo", "level=warning msg=Test connection timed out");
+    book->setPaused(false);
     const auto shots = qEnvironmentVariable("PLAVERGE_TEST_SHOTS");
     if (!shots.isEmpty() || app.platformName() == "offscreen")
         window->show();
@@ -28,9 +34,9 @@ int checkInterface(QGuiApplication &app, QQmlApplicationEngine &engine, Controll
         app.processEvents();
         if (window->property("dark").toBool() != (mode == 2))
             return 22;
-        for (int width : {800, 1060}) {
-            window->resize(width, width == 800 ? 620 : 716);
-            for (int page = 0; page < 6; ++page) {
+        for (int width : {800, 1280, 1060}) {
+            window->resize(width, width == 800 ? 620 : width == 1280 ? 744 : 716);
+            for (int page : {0, 1, 2, 3, 4, 6, 7, 5}) {
                 window->setProperty("page", page);
                 app.processEvents();
                 if (page == 5) {
@@ -45,6 +51,15 @@ int checkInterface(QGuiApplication &app, QQmlApplicationEngine &engine, Controll
             }
         }
     }
+    auto *advanced = window->findChild<QObject *>("advancedSettings");
+    if (!advanced || !advanced->property("visible").toBool()) return 118;
+    auto *settings = window->findChild<QObject *>("settingsView");
+    auto *flick = settings ? settings->property("contentItem").value<QQuickItem *>() : nullptr;
+    if (!flick || flick->property("contentHeight").toReal() <= flick->height()) return 122;
+    flick->setProperty("contentY", qMax(0.0, advanced->property("y").toDouble() - 7.0));
+    app.processEvents();
+    if (!shots.isEmpty() && !window->grabWindow().save(QDir(shots).filePath("advanced.png"))) return 123;
+    flick->setProperty("contentY",0);
     auto *editor = window->findChild<QObject *>("portEditor");
     if (!editor || !QMetaObject::invokeMethod(editor, "open"))
         return 23;
@@ -127,6 +142,23 @@ int checkInterface(QGuiApplication &app, QQmlApplicationEngine &engine, Controll
         "新加坡 03":{"type":"VLESS","history":[{"delay":0}]},"DIRECT":{"type":"Direct"}
     })")
                                .object());
+    window->setProperty("page", 1);
+    window->setProperty("page", 7);
+    app.processEvents();
+    auto *diagnostics = window->findChild<QObject *>("diagnosticList");
+    auto *filter = window->findChild<QObject *>("diagnosticFilter");
+    if (!diagnostics || !filter || diagnostics->property("count").toInt() != 3)
+        return 95;
+    if (!shots.isEmpty() && !window->grabWindow().save(QDir(shots).filePath("latency.png")))
+        return 96;
+    filter->setProperty("text", "东京");
+    if (diagnostics->property("count").toInt() != 1)
+        return 97;
+    window->setProperty("page", 6);
+    app.processEvents();
+    auto *logList = window->findChild<QObject *>("logList");
+    if (!logList || logList->property("count").toInt() < 4)
+        return 98;
     window->setProperty("page", 1);
     auto *proxy = window->findChild<QObject *>("proxyPage");
     if (!proxy || proxy->property("rowCount").toInt() != 3)

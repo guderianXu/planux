@@ -107,11 +107,12 @@ ColumnLayout {
             anchors.centerIn: parent
             visible: !root.replacing
             spacing: 12
-            Image {
+            Glyph {
+                kind: "profiles"
+                ink: root.theme.accent
+                implicitWidth: 46
+                implicitHeight: 46
                 Layout.alignment: Qt.AlignHCenter
-                source: '../icons/profiles.png'
-                sourceSize: Qt.size(64, 64)
-                mipmap: true
             }
             Label {
                 Layout.alignment: Qt.AlignHCenter
@@ -167,12 +168,12 @@ ColumnLayout {
                     anchors.margins: 15
                     spacing: 7
                     RowLayout {
-                        Image {
-                            source: '../icons/profiles.png'
-                            sourceSize: Qt.size(52, 52)
-                            Layout.preferredWidth: 26
-                            Layout.preferredHeight: 26
-                            mipmap: true
+                        Glyph {
+                            kind: "profiles"
+                            ink: root.theme.accent
+                            implicitWidth: 23
+                            implicitHeight: 23
+                            Layout.alignment: Qt.AlignHCenter
                         }
                         Label {
                             text: tile.info.name
