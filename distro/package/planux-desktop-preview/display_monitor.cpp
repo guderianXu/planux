@@ -165,8 +165,14 @@ void PlaosLinuxIntegration::watchDisplays()
         if (udev_monitor_filter_add_match_subsystem_devtype(monitor, "drm", nullptr) >= 0 &&
             udev_monitor_enable_receiving(monitor) >= 0) {
             auto *events = new QSocketNotifier(udev_monitor_get_fd(monitor), QSocketNotifier::Read, context);
-            QObject::connect(events, &QSocketNotifier::activated, context, [monitor, settle] {
+            QObject::connect(events, &QSocketNotifier::activated, context, [this, monitor, settle] {
                 while (auto *device = udev_monitor_receive_device(monitor)) udev_device_unref(device);
+                if (m_probeTimer->isActive()) {
+                    if (const int delay = m_probeRetry.afterHotplug(m_probeTimer->remainingTime())) {
+                        m_probeTimer->start(delay);
+                        return;
+                    }
+                }
                 settle->start();
             });
             QObject::connect(events, &QObject::destroyed, [monitor] { udev_monitor_unref(monitor); });
@@ -193,7 +199,7 @@ bool PlaosLinuxIntegration::reloadDisplays(bool waking)
     const auto profile = PlanuxDisplay::readProfile();
     QString error;
     const auto retry = [&](bool needsRestore) {
-        const int delay = m_probeRetry.nextDelay();
+        const int delay = m_probeRetry.nextDelay(needsRestore);
         if (delay) {
             m_probeTimer->start(delay);
         } else {
@@ -210,6 +216,12 @@ bool PlaosLinuxIntegration::reloadDisplays(bool waking)
         if (planned) error = QStringLiteral("DRM topology or profile changed during probe");
         qWarning() << "Cannot plan DRM outputs:" << error;
         return retry(waking);
+    }
+    if (waking && plan.heads.isEmpty() && !m_displayState.isEmpty()) {
+        if (const int delay = m_probeRetry.missingPanelDelay()) {
+            m_probeTimer->start(delay);
+            return false;
+        }
     }
     m_probeTimer->stop();
     if (!waking && plan.invalidProfile && state == m_displayState) {

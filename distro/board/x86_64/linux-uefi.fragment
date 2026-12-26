@@ -53,3 +53,12 @@ CONFIG_SCHED_MC_PRIO=y
 CONFIG_INTEL_HFI_THERMAL=y
 CONFIG_POWERCAP=y
 CONFIG_INTEL_RAPL=y
+# Intel PMC applies platform sleep quirks and reports SLP_S0 residency.
+# Keep the telemetry chain built in so it is available before the first lid close.
+CONFIG_INTEL_VSEC=y
+CONFIG_INTEL_PMT_TELEMETRY=y
+CONFIG_INTEL_PMC_CORE=y
+# Expose pm_wakeup_irq to doctor without boot-time suspend tests or RTC tracing.
+CONFIG_PM_DEBUG=y
+# CONFIG_PM_TEST_SUSPEND is not set
+# CONFIG_PM_TRACE_RTC is not set

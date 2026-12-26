@@ -25,7 +25,7 @@ gcc -std=c11 -Wall -Wextra -Werror "$pkg/lock-native.c" -o request
 g++ -fPIC -std=c++17 -Wall -Wextra -Werror -I. -I"$native" "$native/native_lock.cpp" \
     "$root/distro/tests/plaos-lock.cpp" $(pkg-config --cflags --libs Qt6Gui libdrm libinput) -o lock
 ./lock
-echo 'PAM, idle lock, wake input, background work, preference updates, seat changes and sleep lease passed'
+echo 'PAM, idle lock, wake input, background work, preferences, 64 sleep cycles and bounded display recovery passed'
 
 if [[ ${1:-} == --controller ]]; then exit 0; fi
 g++ -fPIC -std=c++17 -Wall -Wextra -Werror -I"$native" "$root/distro/tests/plaos-lock-visual.cpp" \
@@ -38,4 +38,8 @@ g++ -fPIC -std=c++17 -Wall -Wextra -I"$native" -I"$native/tests" "$native/drm_sc
     "$root/distro/tests/plaos-lock-drm.cpp" "${wrappers[@]}" \
     $(pkg-config --cflags --libs Qt6Core libdrm) -o scanout
 ./scanout
-echo 'KMS lock framebuffer, spare outputs, overlay planes and master checks passed'
+echo 'KMS lock framebuffer, verified blanking, spare outputs, overlay planes and master checks passed'
+g++ -fPIC -std=c++17 -Wall -Wextra -Werror -I"$native" "$root/distro/tests/lid-display.cpp" \
+    $(pkg-config --cflags --libs Qt6Gui libdrm) -o lid-display
+./lid-display
+echo 'Temporary panel loss, dock changes, hotplug coalescing and bounded resume probing passed'

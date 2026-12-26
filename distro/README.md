@@ -805,8 +805,12 @@ for units, limitations and host-only tests.
 
 ## Sleep and disk hibernation
 
-Build the Plaos UEFI image with a dedicated swap partition using
-`PLANUX_UEFI_SWAP_MIB`, then check the active resume swap with `doctor`.
+Installed systems on a direct ext4 root can opt into a verified swap file
+with `planux-update stage --hibernate-file`. Follow the [slot upgrade
+procedure](../docs/system-slots.md). A 64 GiB laptop reserves 68 GiB on
+its existing root partition. An unencrypted volume stores the session
+unencrypted. For a dedicated swap partition on new media, use
+`PLANUX_UEFI_SWAP_MIB`. Check the active resume target with `doctor`.
 
 With resume swap active, `suspend` saves the session to disk before
 suspending to memory. If power is lost, boot the same system disk to
@@ -821,16 +825,30 @@ Use `hibernate` to save the session and power off immediately.
 On a laptop, the Planux C power process listens for the Linux lid switch.
 A closed lid starts safe sleep when resume swap is active. Opening the
 lid wakes the machine if the firmware exposes it as a wake source. A
-timer checks the battery during sleep and switches to disk hibernation
-after two hours with the lid still closed. When awake, two hours without
+timer checks the battery during sleep. Planux saves the session to disk
+and powers down after two hours with the lid still closed. On battery it
+does so earlier when the system packs reach 12%, report a critical level
+or have at most ten minutes of estimated runtime left. An unreadable
+percentage falls back to energy or charge gauges. With a working resume
+target but no usable alarm, closing on battery goes directly to disk.
+When awake, two hours without
 keyboard or pointer activity on a machine with a lid switch, or a
 discharging system battery at 8% or less, triggers disk hibernation.
-If a wake timer is unavailable, safe sleep still saves a disk copy.
+After a disk save error, the lid policy attempts RAM suspend and arms a
+two-minute retry when possible. RAM alone cannot survive loss of power.
 
 If a device wakes the laptop while the lid is still closed, Planux tries
 to put it back to sleep. Three rapid wakes or interrupted sleep attempts
 trigger disk hibernation when resume swap is available. For transport,
 `hibernate` saves the session and powers the machine off right away.
+
+On battery with only the internal panel and confirmed lid and power
+button wake sources, Planux temporarily filters device wake for recognized
+mice, fixed Bluetooth controllers and physical PCI Wi-Fi and Ethernet
+devices. `doctor` reports switch states, eligibility, the latest lid
+request and the first IRQ of the last early wake sequence. Shared IRQs
+can have several handlers. Normal opens and battery alarms do not replace
+that early-wake record.
 
 For this policy on physical hardware, use a dedicated swap partition and
 pass its device or `PARTUUID` as `resume=` on the kernel command line.

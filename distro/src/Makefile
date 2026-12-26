@@ -35,6 +35,7 @@ planux-dhcp-hook: dhcp-hook.o
 	$(CC) $(LDFLAGS) -o $@ dhcp-hook.o
 
 init.o misc.o powerd.o power.o doctor.o bench.o: power.h
+power.o: hibernate.h lid-wake.h
 powerd.o: desktop-account.h idle-epp.h idle-placement.h
 commands.o doctor.o: common.h
 init.o proxy.o: proxy.h

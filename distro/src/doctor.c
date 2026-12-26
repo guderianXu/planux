@@ -125,30 +125,87 @@ static void report_network(void)
     globfree(&paths);
 }
 
+static void report_wakeup_sources(void)
+{
+    // A power/wakeup change can recreate a source and reset its counter.
+    // A count includes aborted entries and cannot identify the last IRQ.
+    glob_t sources = {0};
+    if (!glob("/sys/class/wakeup/wakeup*", 0, NULL, &sources)) {
+        for (size_t i = 0; i < sources.gl_pathc; ++i) {
+            const char *dir = sources.gl_pathv[i];
+            char value[32], name[128];
+            const char *count = attribute(dir, "wakeup_count", value, sizeof(value));
+            if (count[0] >= '1' && count[0] <= '9')
+                printf("Possible suspend interruptions for current source: %s (%s): %s\n",
+                       attribute(dir, "name", name, sizeof(name)), leaf_name(dir), count);
+        }
+    }
+    globfree(&sources);
+}
+
 static void report_sleep(void)
 {
-    char value[256], resume[40], offset[32], actions[256];
+    char value[512], resume[40], offset[32], actions[256];
     printf("Sleep states: %s\n",
            attribute("/sys/power", "state", value, sizeof(value)));
     printf("Suspend modes ([selected]): %s\n",
            attribute("/sys/power", "mem_sleep", value, sizeof(value)));
+    glob_t lids = {0};
+    if (!glob("/proc/acpi/button/lid/*/state", 0, NULL, &lids)) {
+        for (size_t i = 0; i < lids.gl_pathc; ++i)
+            if (!power_read(lids.gl_pathv[i], value, sizeof(value)))
+                printf("ACPI lid %s\n", value);
+    }
+    globfree(&lids);
+    power_lid_wake_info(value, sizeof(value));
+    printf("Recognized device wake switches: %s\n", value);
+    printf("Lid wake filter eligibility: %s\n", power_lid_filter_status());
+    if (!power_read("/sys/module/nvidia/parameters/NVreg_EnableS0ixPowerManagement",
+                    value, sizeof(value)))
+        printf("NVIDIA S0ix module option: %s\n", value);
+    const char *stats = "/sys/power/suspend_stats";
+    char failures[32] = "";
+    printf("Kernel suspend attempts: %s successful, %s failed\n",
+           attribute(stats, "success", value, sizeof(value)),
+           attribute(stats, "fail", failures, sizeof(failures)));
+    if (failures[0] && strcmp(failures, "0"))
+        printf("Last suspend failure: step %s, device %s, errno %s\n",
+               attribute(stats, "last_failed_step", value, sizeof(value)),
+               attribute(stats, "last_failed_dev", actions, sizeof(actions)),
+               attribute(stats, "last_failed_errno", offset, sizeof(offset)));
+    if (!access("/sys/bus/platform/devices/INT33A1:00", F_OK))
+        printf("Intel power management controller: %s\n",
+               driver("/sys/bus/platform/devices/INT33A1:00", value, sizeof(value)));
+    if (!power_read("/sys/power/suspend_stats/max_hw_sleep", value, sizeof(value)) &&
+        value[0] && strcmp(value, "0")) {
+        printf("Hardware sleep counter: last %s us, maximum %s us\n",
+               attribute(stats, "last_hw_sleep", actions, sizeof(actions)), value);
+    } else if (!power_read("/sys/power/suspend_stats/last_hw_sleep", value, sizeof(value)) &&
+               value[0] && strcmp(value, "0")) {
+        printf("Last hardware sleep reported: %s us\n", value);
+    }
     if (power_read("/sys/power/resume", resume, sizeof(resume)) < 0 ||
         power_read("/sys/power/resume_offset", offset, sizeof(offset)) < 0) {
         puts("Resume swap: unavailable");
     } else if (strcmp(resume, "0:0") == 0) {
         puts("Resume swap: not configured");
-    } else if (strcmp(offset, "0") != 0) {
-        printf("Resume swap: device %s, offset %s (Planux requires block-device swap)\n",
-               resume, offset);
     } else {
-        printf("Resume swap: %s (device %s)\n",
-               power_can_hibernate() ? "active" : "no matching active swap", resume);
+        printf("Resume target: %s on %s, page offset %s\n",
+               strcmp(offset, "0") ? "swap file" : "swap partition", resume, offset);
     }
+    const char *blocker = power_hibernate_blocker();
+    printf("Disk hibernation: %s\n", blocker ? blocker : "ready");
+    printf("Lid hibernation deadline: %u seconds\n", power_delay());
     printf("Disk restores recorded: %s\n",
            attribute("/sys/power", "hibernate_restore_count", value, sizeof(value)));
+    if (power_read("/run/planux-last-lid", value, sizeof(value)) == 0)
+        printf("Last lid request: %s\n", value);
+    if (power_read("/run/planux-last-closed-wake", value, sizeof(value)) == 0)
+        printf("Last request with early wakes while closed: %s\n", value);
     if (power_read("/run/planux-last-wake", value, sizeof(value)) == 0)
         printf("Last sleep transition: %s\n", value);
 
+    report_wakeup_sources();
     if (power_read("/sys/power/pm_wakeup_irq", value, sizeof(value)) < 0 ||
         !value[0] || value[strspn(value, "0123456789")] || strcmp(value, "0") == 0) {
         puts("Last wake IRQ: no IRQ reported by the kernel");

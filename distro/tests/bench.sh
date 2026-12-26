@@ -4,7 +4,7 @@ set -euo pipefail
 src=$(cd "$(dirname "$0")/../src" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-cp "$src"/{Makefile,bench.c,power.c,power.h} "$work"
+cp "$src"/{Makefile,bench.c,power.c,power.h,hibernate.h,lid-wake.h} "$work"
 cd "$work"
 make -s planux-bench
 ./planux-bench idle 1 > live

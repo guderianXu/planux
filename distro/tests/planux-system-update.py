@@ -4,6 +4,7 @@ from pathlib import Path
 from contextlib import nullcontext
 import os
 import runpy
+import subprocess
 import tempfile
 import unittest
 import uuid
@@ -261,6 +262,87 @@ class Slots(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.step('trial')
         self.assertFalse(self.fw.numbers('BootNext'))
+
+    def test_file_resume_only_on_confirmed_default(self):
+        authorized = []
+        target = dict(offset=7123456789, inode=123, size=68 << 30)
+        self.meta['hibernate'] = target
+        U['persist'](self.slot, self.meta, 'staged')
+        def authorize(meta):
+            if meta:
+                self.assertEqual(self.fw.numbers('BootOrder')[0], '0005')
+                self.assertEqual(self.fw.numbers('BootNext'), [])
+            authorized.append(meta and meta['id'])
+        with patch.dict(ENV, resume_file=lambda: target, authorize_resume=authorize,
+                        verify_running_resume=lambda meta: None):
+            with patch.dict(ENV, resume_file=lambda: dict(target, offset=3)):
+                with self.assertRaises(ValueError):
+                    self.step('trial')
+                self.assertFalse(self.fw.numbers('BootNext'))
+            self.step('trial')
+            self.assertEqual(authorized, [None])
+            self.boot()
+            with patch.dict(ENV, verify_running_resume=lambda meta: U['require'](False, 'missing swap')):
+                with self.assertRaises(ValueError):
+                    self.step('confirm', True)
+                self.assertEqual(self.fw.numbers('BootOrder')[0], '0004')
+                self.assertEqual(authorized, [None])
+            self.step('confirm', True)
+            self.assertEqual(authorized[-1], self.slot.name)
+            self.step('rollback')
+            self.assertIsNone(authorized[-1])
+
+    def test_resume_target_and_memory_size(self):
+        self.assertEqual(U['resume_size'](65483012 << 10), 68 << 30)
+        self.assertEqual(U['resume_size'](16 << 30), 20 << 30)
+        self.assertEqual(U['resume_options'](self.meta), ['noresume'])
+        root = str(uuid.uuid4())
+        self.assertEqual(U['resume_options'](dict(root=root, hibernate=dict(offset=2211111111))),
+                         ['resume=PARTUUID=' + root, 'resume_offset=2211111111', 'resumewait'])
+        for offset in (True, 0, -1, '123 debug', 1 << 64):
+            with self.assertRaises(ValueError):
+                U['resume_options'](dict(root=root, hibernate=dict(offset=offset)))
+
+    @unittest.skipUnless(os.environ.get('PLANUX_TEST_MOUNTS') == '1', 'requires unshare -Urm')
+    def test_ext4_resume_file_and_init(self):
+        # Use the build directory's ext4 mapping, never the actual system
+        # swap path. The C test also intercepts swapon and all absolute I/O.
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            work = Path(tmp)
+            store = work / '.planux-hibernate'
+            with patch.dict(ENV, HIBERNATE=store, resume_size=lambda _: 16 << 20):
+                target = U['prepare_resume'](None)
+                path = store / 'swap'
+                self.assertEqual(target['size'], 16 << 20)
+                self.assertGreater(target['offset'], 0)
+                self.assertEqual(U['prepare_resume'](target), target)
+                self.assertEqual(U['prepare_resume'](None), target)
+                self.assertFalse((store / 'confirmed').exists())
+                U['authorize_resume'](dict(self.meta, hibernate=target))
+                marker = store / 'confirmed'
+                self.assertEqual(marker.read_text().split(), [self.slot.name, str(target['offset']),
+                                 str(target['inode']), str(target['size'])])
+                test = TOOL.parents[1] / 'tests/hibernate-file.c'
+                subprocess.run(['cc', '-std=c11', '-D_GNU_SOURCE', '-O2', '-Wall', '-Wextra', '-Werror',
+                                '-Wl,--wrap=open,--wrap=fopen,--wrap=swapon,--wrap=lstat',
+                                str(test), '-o', str(work / 'check')], check=True)
+                subprocess.run([str(work / 'check'), str(target['offset'])], cwd=work, check=True)
+                U['authorize_resume'](None)
+                self.assertFalse(marker.exists())
+                path.chmod(0o644)
+                with self.assertRaises(ValueError):
+                    U['resume_file']()
+                path.chmod(0o600)
+                old = store / 'saved'
+                path.rename(old)
+                path.symlink_to(old)
+                with self.assertRaises(OSError):
+                    U['prepare_resume'](None)
+                path.unlink()
+                path.write_text('unrelated')
+                with self.assertRaises(ValueError):
+                    U['prepare_resume'](None)
+                self.assertEqual(path.read_text(), 'unrelated')
 
     def test_identity_mapping(self):
         maps, additions = U['identities'](self.root / 'etc', self.system / 'etc')

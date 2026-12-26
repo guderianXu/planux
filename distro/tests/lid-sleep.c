@@ -1,0 +1,1023 @@
+// Run the production policy with synthetic clocks, power files and an evdev pipe.
+#include "../src/power.c"
+#define main powerd_main
+#include "../src/powerd.c"
+#undef main
+#include <assert.h>
+#include <stdarg.h>
+
+static int closed, cancel_on_arm, fail_count, interrupt_count, fail_state;
+static int cancel_on_mode, interrupt_switch, interrupt_lease, first_alarm_only;
+static int no_alarm, restore, open_after, arms, attempts, alarms;
+static int skip_restore, ram_alarm;
+static const char *next_charge;
+static time_t awake, asleep, duration, alarm_at;
+static long awake_nsec;
+static int state_fd = -1, mode_fd = -1, count_fd = -1, armed;
+static char mode, transitions[16];
+static int input[2], input_polls;
+static struct lid_watch switch_watch;
+static int delayed_open, event_writer, settle_polls, notify_peer = -1, notified;
+static int delay_ms, reopen_and_close;
+static int check_filter, stop_after, ac_after, reenable_after;
+static const char *first_irq;
+static int wake_writes, fail_wake_at, fail_wake_until, fail_readback_at;
+static unsigned expected_wake[16];
+#define ALL_WAKE (LID_MOUSE | LID_BLUETOOTH | LID_WIFI | LID_ETHERNET)
+#define RECEIVER "/sys/bus/usb/devices/3-2"
+#define RECEIVER_WAKE RECEIVER "/power/wakeup"
+#define MOUSE_WAKE "/sys/bus/usb/devices/3-4/power/wakeup"
+#define BT_WAKE "/sys/bus/usb/devices/3-10/power/wakeup"
+#define WIFI_WAKE "/sys/class/net/wifi/device/power/wakeup"
+#define LAN_WAKE "/sys/class/net/lan/device/power/wakeup"
+#define AC_ONLINE "/sys/class/power_supply/ADP0/online"
+#define BAT_STATUS "/sys/class/power_supply/BAT0/status"
+#define EPP "/sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference"
+#define POWER_BUTTON "/sys/bus/acpi/devices/PNP0C0C:00/physical_node/power/wakeup"
+#define LID_WAKE "/sys/bus/acpi/devices/PNP0C0D:00/physical_node/power/wakeup"
+#define EXTERNAL "/sys/class/drm/card1-DP-2/status"
+#define FIRMWARE "/proc/acpi/button/lid/LID0/state"
+#define LID_MODE "/sys/module/button/parameters/lid_init_state"
+
+static const char *local(const char *path)
+{
+    assert(!strstr(path, "..") && path[1] != '/');
+    return path + (*path == '/');
+}
+
+int __real_openat(int, const char *, int, ...);
+int __wrap_openat(int dir, const char *path, int flags, ...)
+{
+    assert(*path != '/' && !strstr(path, ".."));
+    if (dir != AT_FDCWD && (flags & O_WRONLY)) {
+        assert(!strcmp(path, "power/wakeup"));
+        ++wake_writes;
+        if (wake_writes == fail_wake_at ||
+            (wake_writes > fail_wake_at && wake_writes <= fail_wake_until)) {
+            errno = EACCES;
+            return -1;
+        }
+    } else if (dir != AT_FDCWD && fail_readback_at && wake_writes == fail_readback_at &&
+               !strcmp(path, "power/wakeup")) {
+        fail_readback_at = 0;
+        errno = EIO;
+        return -1;
+    }
+    return __real_openat(dir, path, flags, 0600);
+}
+
+int __wrap_open(const char *path, int flags, ...)
+{
+    if (notify_peer >= 0 && attempts && (!closed || stopping) &&
+        (!strcmp(path, "/sys/power/pm_wakeup_irq") || strstr(path, "/energy_now") ||
+         !strcmp(path, LAST_WAKE ".new") || !strcmp(path, LAST_CLOSED_WAKE ".new"))) {
+        char byte;
+        // The compositor must already be free to verify its lock frame.
+        assert(recv(notify_peer, &byte, 1, MSG_DONTWAIT) == 0);
+        notified++;
+    }
+    if (!strcmp(local(path), "dev/input/event0")) return dup(input[0]);
+    if (fail_count && !strcmp(path, "/sys/power/wakeup_count") && !(flags & O_WRONLY)) {
+        errno = EIO;
+        return -1;
+    }
+    int fd = openat(AT_FDCWD, local(path), flags, 0600);
+    if (flags & O_WRONLY) {
+        if (!strcmp(path, POWER_STATE)) state_fd = fd;
+        if (!strcmp(path, POWER_DISK)) mode_fd = fd;
+        if (!strcmp(path, "/sys/power/wakeup_count")) count_fd = fd;
+    }
+    return fd;
+}
+
+int __wrap_rename(const char *from, const char *to)
+{
+    return renameat(AT_FDCWD, local(from), AT_FDCWD, local(to));
+}
+
+int __wrap_unlink(const char *path) { return unlinkat(AT_FDCWD, local(path), 0); }
+FILE *__real_fopen(const char *, const char *);
+FILE *__wrap_fopen(const char *path, const char *flags) { return __real_fopen(local(path), flags); }
+int __real_glob(const char *, int, int (*)(const char *, int), glob_t *);
+int __wrap_glob(const char *pattern, int flags, int (*err)(const char *, int), glob_t *out)
+{
+    return __real_glob(local(pattern), flags, err, out);
+}
+
+int __wrap_stat(const char *path, struct stat *info)
+{
+    assert(!strcmp(path, "/dev/mock"));
+    *info = (struct stat){.st_mode = S_IFBLK, .st_rdev = makedev(8, 9)};
+    return 0;
+}
+
+static void fixture(const char *file, const char *value)
+{
+    FILE *f = fopen(file, "w");
+    assert(f && fprintf(f, "%s\n", value) > 0 && !fclose(f));
+}
+
+static void contains(const char *file, const char *part)
+{
+    char line[512];
+    assert(!power_read(file, line, sizeof(line)) && strstr(line, part));
+}
+
+static void assert_sources(unsigned disabled)
+{
+    contains(RECEIVER_WAKE, disabled & LID_MOUSE ? "disabled" : "enabled");
+    contains(MOUSE_WAKE, disabled & LID_MOUSE ? "disabled" : "enabled");
+    contains(BT_WAKE, disabled & LID_BLUETOOTH ? "disabled" : "enabled");
+    contains(WIFI_WAKE, disabled & LID_WIFI ? "disabled" : "enabled");
+    contains(LAN_WAKE, disabled & LID_ETHERNET ? "disabled" : "enabled");
+    contains("/sys/bus/usb/devices/3-5/power/wakeup", "enabled"); // keyboard
+    contains("/sys/bus/usb/devices/3-6/power/wakeup", "enabled"); // combo
+    contains("/sys/bus/usb/devices/3-11/power/wakeup", "enabled"); // hub
+    contains("/sys/class/net/other/device/power/wakeup", "enabled");
+    contains("/sys/class/net/bridge/device/power/wakeup", "enabled");
+}
+
+static void advance_ms(int ms)
+{
+    awake_nsec += (long)ms * 1000000;
+    awake += awake_nsec / 1000000000;
+    awake_nsec %= 1000000000;
+}
+
+static void emit_lid(int fd, int value)
+{
+    struct input_event event = {.type = EV_SW, .code = SW_LID, .value = value};
+    closed = value;
+    assert(write(fd, &event, sizeof(event)) == sizeof(event));
+}
+
+int __wrap_clock_gettime(clockid_t clock, struct timespec *time)
+{
+    assert(clock == CLOCK_MONOTONIC || clock == CLOCK_BOOTTIME);
+    *time = (struct timespec){.tv_sec = awake + (clock == CLOCK_BOOTTIME ? asleep : 0),
+                              .tv_nsec = awake_nsec};
+    return 0;
+}
+
+int __wrap_timerfd_create(int clock, int flags)
+{
+    assert(clock == CLOCK_BOOTTIME_ALARM && (flags & TFD_CLOEXEC));
+    if (no_alarm) { errno = EPERM; return -1; }
+    return dup(STDERR_FILENO);
+}
+
+int __wrap_timerfd_settime(int fd, int flags, const struct itimerspec *time,
+                           struct itimerspec *old)
+{
+    assert(fd >= 0 && flags == TFD_TIMER_ABSTIME && !old);
+    assert(time->it_value.tv_nsec == 999999999);
+    alarm_at = time->it_value.tv_sec;
+    assert(alarm_at > power_uptime());
+    alarms++;
+    return 0;
+}
+
+ssize_t __real_write(int, const void *, size_t);
+ssize_t __wrap_write(int fd, const void *data, size_t n)
+{
+    if (fd == count_fd) {
+        count_fd = -1;
+        assert(n == 2 && !memcmp(data, "42", 2));
+        arms++;
+        if (interrupt_count) { errno = EBUSY; return -1; }
+        if (arms == cancel_on_arm) closed = 0;
+        armed = 1;
+    } else if (fd == mode_fd) {
+        mode_fd = -1;
+        assert(!strcmp(data, "suspend\n") || !strcmp(data, "shutdown\n"));
+        mode = !strcmp(data, "suspend\n") ? 'H' : 'D';
+        if (cancel_on_mode) closed = 0;
+    } else if (fd == state_fd) {
+        state_fd = -1;
+        assert(armed && closed && attempts < (int)sizeof(transitions) - 1);
+        if (notify_peer >= 0) {
+            char byte;
+            assert(recv(notify_peer, &byte, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
+        }
+        armed = 0;
+        assert(!strcmp(data, mode ? "disk\n" : "mem\n"));
+        transitions[attempts++] = mode ? mode : 'M';
+        if (check_filter) assert_sources(expected_wake[attempts - 1]);
+        if (attempts == ac_after) fixture(AC_ONLINE, "1");
+        if (attempts == reenable_after) fixture(WIFI_WAKE, "enabled");
+        mode = 0;
+        if (attempts == fail_state) { errno = EIO; return -1; }
+        if (attempts == 1 && next_charge)
+            fixture("/sys/class/power_supply/BAT0/capacity", next_charge);
+        if (first_irq) fixture("/sys/power/pm_wakeup_irq", attempts == 1 ? first_irq : "9");
+        // Slow entry/resume must not count as actual time asleep.
+        if (ram_alarm && transitions[attempts - 1] == 'M') asleep += alarm_at - power_uptime();
+        else if (first_alarm_only && attempts == 1) asleep += alarm_at - power_uptime();
+        else if (duration >= 0) asleep += duration;
+        else if (transitions[attempts - 1] == 'H') asleep += alarm_at - power_uptime();
+        awake += 6;
+        fixture("/sys/class/power_supply/BAT0/energy_now", "64980000");
+        if (restore || (!skip_restore && transitions[attempts - 1] == 'D'))
+            fixture(POWER_RESTORES, "1");
+        if (attempts == open_after) closed = 0;
+        if (attempts == reopen_and_close) {
+            emit_lid(event_writer, 0);
+            emit_lid(event_writer, 1);
+        }
+        if (attempts == stop_after) placement_signal(SIGTERM);
+    } else return __real_write(fd, data, n);
+    return (ssize_t)n;
+}
+
+int __real_poll(struct pollfd *, nfds_t, int);
+int __wrap_poll(struct pollfd *fds, nfds_t count, int timeout)
+{
+    assert(count);
+    if (count == 1 && !timeout && interrupt_lease) {
+        interrupt_lease = 0;
+        errno = EINTR;
+        return -1;
+    }
+    if (count == 1 && timeout > 0) {
+        assert(timeout <= LID_LONG_WAKE_MS);
+        if (++settle_polls == delayed_open) {
+            assert(timeout >= delay_ms);
+            advance_ms(delay_ms);
+            emit_lid(event_writer, 0);
+        }
+    }
+    if (count == MAX_INPUTS) {
+        // Run the daemon through chatter, failure, retry, a false close
+        // immediately after resume and a genuine subsequent close.
+        assert(fds[0].fd >= 0);
+        switch (++input_polls) {
+        case 1:
+        case 3:
+            assert(!closed && !attempts);
+            emit_lid(input[1], 1);
+            break;
+        case 2:
+            assert(closed && !attempts && timeout == LID_CLOSE_MS);
+            advance_ms(40);
+            emit_lid(input[1], 0);
+            break;
+        case 4:
+            assert(closed && !attempts && timeout == LID_CLOSE_MS);
+            advance_ms(timeout);
+            return 0;
+        case 5:
+            assert(closed && attempts == 1 && timeout == 2000);
+            contains(EPP, "balance_power");
+            advance_ms(timeout);
+            return 0;
+        case 6:
+        case 8:
+            assert(!closed && attempts == 2);
+            contains(EPP, "balance_performance");
+            emit_lid(input[1], 1);
+            break;
+        case 7:
+            assert(closed && attempts == 2 && timeout == LID_REOPEN_MS);
+            advance_ms(120);
+            emit_lid(input[1], 0);
+            break;
+        case 9:
+            assert(closed && attempts == 2 && timeout == LID_REOPEN_MS - 120);
+            advance_ms(timeout);
+            open_after = 3;
+            return 0;
+        case 10:
+            assert(!closed && attempts == 3);
+            stopping = 1;
+            return 0;
+        default: assert(0);
+        }
+    }
+    return __real_poll(fds, count, 0);
+}
+
+int __wrap_ioctl(int fd, unsigned long request, ...)
+{
+    assert(fd >= 0);
+    if (interrupt_switch && request == EVIOCGSW(sizeof(unsigned long))) {
+        interrupt_switch = 0;
+        errno = EINTR;
+        return -1;
+    }
+    if (request == EVIOCGBIT(EV_KEY, sizeof(unsigned long) * BIT_ARRAY(KEY_MAX))) return 0;
+    assert(request == EVIOCGSW(sizeof(unsigned long)) || request == EVIOCGBIT(EV_SW, sizeof(unsigned long)));
+    va_list args;
+    va_start(args, request);
+    *va_arg(args, unsigned long *) = (unsigned long)(request == EVIOCGSW(sizeof(unsigned long)) ?
+                                                  closed : 1) << SW_LID;
+    va_end(args);
+    return sizeof(unsigned long);
+}
+
+int __wrap_connect(int fd, const struct sockaddr *addr, socklen_t size)
+{
+    (void)fd;
+    (void)addr;
+    (void)size;
+    errno = ECONNREFUSED;
+    return -1;
+}
+
+static void reset(int swap, const char *charge)
+{
+    fixture("/sys/power/resume", swap ? "8:9" : "0:0");
+    fixture(POWER_RESTORES, "0");
+    fixture("/sys/class/power_supply/BAT0/capacity", charge);
+    fixture("/sys/class/power_supply/BAT0/energy_now", "65000000");
+    power_set_sleep_lease(-1);
+    switch_watch = (struct lid_watch){.fd = switch_watch.fd};
+    delay_ms = 17;
+    reopen_and_close = 0;
+    closed = open_after = 1;
+    fail_count = interrupt_count = fail_state = no_alarm = restore = cancel_on_arm = 0;
+    arms = alarms = attempts = armed = mode = 0;
+    delayed_open = settle_polls = notified = 0;
+    check_filter = stop_after = stopping = ac_after = reenable_after = 0;
+    wake_writes = fail_wake_at = fail_wake_until = fail_readback_at = 0;
+    first_irq = NULL;
+    next_charge = NULL;
+    skip_restore = ram_alarm = 0;
+    memset(expected_wake, 0, sizeof(expected_wake));
+    notify_peer = -1;
+    awake = 100;
+    awake_nsec = cancel_on_mode = interrupt_switch = 0;
+    interrupt_lease = first_alarm_only = 0;
+    asleep = duration = alarm_at = 0;
+    memset(transitions, 0, sizeof(transitions));
+}
+
+static void test_wake_sources(struct lid_watch *lid)
+{
+    char info[160];
+    reset(0, "60");
+    power_lid_wake_info(info, sizeof(info));
+    assert(!strcmp(info, "enabled [mouse Bluetooth Wi-Fi Ethernet], disabled [none], unavailable [none]"));
+    assert(!strcmp(power_lid_filter_status(), "eligible on lid close"));
+    fixture(WIFI_WAKE, "unknown");
+    power_lid_wake_info(info, sizeof(info));
+    assert(strstr(info, "disabled [none], unavailable [Wi-Fi]"));
+    fixture(WIFI_WAKE, "enabled");
+    assert(!wake_writes);
+
+    // Match the laptop's original configuration. Do not wait for the mouse
+    // to wake it once, and never enable the other devices on the way out.
+    fixture(BT_WAKE, "disabled");
+    fixture(WIFI_WAKE, "disabled");
+    fixture(LAN_WAKE, "disabled");
+    power_lid_wake_info(info, sizeof(info));
+    assert(!strcmp(info, "enabled [mouse], disabled [Bluetooth Wi-Fi Ethernet], unavailable [none]"));
+    check_filter = 1;
+    expected_wake[0] = ALL_WAKE;
+    assert(!power_suspend_later(still_closed, lid) && attempts == 1 && wake_writes == 4);
+    assert_sources(ALL_WAKE & ~LID_MOUSE);
+    contains(LAST_LID, "wake filtered: mouse");
+
+    // If the driver turns on WoWLAN after a spurious wake, the next
+    // attempt must still use the original disabled baseline on release.
+    reset(0, "60");
+    check_filter = reenable_after = 1;
+    expected_wake[0] = expected_wake[1] = ALL_WAKE;
+    open_after = 2;
+    assert(!power_suspend_later(still_closed, lid) && attempts == 2 && wake_writes == 5);
+    assert_sources(ALL_WAKE & ~LID_MOUSE);
+    fixture(BT_WAKE, "enabled");
+    fixture(WIFI_WAKE, "enabled");
+    fixture(LAN_WAKE, "enabled");
+
+    // A resume resets one driver's switch. Cover both timed and early
+    // wakes without acquiring duplicate descriptors or restoring twice.
+    reset(1, "60");
+    first_alarm_only = check_filter = reenable_after = 1;
+    duration = 10;
+    open_after = 3;
+    expected_wake[0] = expected_wake[1] = expected_wake[2] = ALL_WAKE;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "HHH"));
+    assert(wake_writes == 11);
+    assert_sources(0);
+    contains(LAST_LID, "wake filtered: mouse Bluetooth Wi-Fi Ethernet");
+
+    reset(0, "60");
+    open_after = 0;
+    stop_after = 2;
+    assert(!power_suspend_later(still_closed, lid) && stopping && attempts == 2);
+    assert_sources(0);
+
+    reset(0, "60");
+    open_after = 0;
+    fail_state = 2;
+    fixture(LAST_WAKE, "earlier transition");
+    assert(power_suspend_later(still_closed, lid) < 0 && errno == EIO);
+    assert_sources(0);
+    contains(LAST_WAKE, "earlier transition");
+
+    reset(0, "60");
+    cancel_on_arm = 1;
+    assert(!power_suspend_later(still_closed, lid) && !attempts && wake_writes == 10);
+    assert_sources(0);
+    reset(0, "60");
+    interrupt_count = 1;
+    assert(power_suspend_later(still_closed, lid) < 0 && errno == EAGAIN && arms == 3);
+    assert(wake_writes == 10);
+    assert_sources(0);
+
+    // Re-evaluate docking even on machines without resume swap.
+    reset(0, "60");
+    check_filter = ac_after = 1;
+    expected_wake[0] = ALL_WAKE;
+    open_after = 2;
+    assert(!power_suspend_later(still_closed, lid) && attempts == 2 && wake_writes == 10);
+    assert_sources(0);
+    reset(0, "60");
+    assert(power_battery().external_power && power_battery().discharging);
+    assert(!strcmp(power_lid_filter_status(), "external power online"));
+    assert(!power_suspend_later(still_closed, lid) && !wake_writes);
+    assert(!power_read(LAST_LID, info, sizeof(info)) && !strstr(info, "battery drop"));
+    fixture(AC_ONLINE, "0");
+
+    reset(1, "90");
+    duration = -1;
+    open_after = 0;
+    check_filter = 1;
+    expected_wake[0] = ALL_WAKE;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "HD"));
+    assert(wake_writes == 10);
+    assert_sources(0);
+    reset(1, "7");
+    assert(power_suspend_later(still_closed, lid) == 1 && !wake_writes);
+    reset(1, "90");
+    assert(!power_suspend_later(NULL, NULL) && !wake_writes);
+
+    struct lid_wake_guard guard = {0};
+    fixture(LID_WAKE, "disabled");
+    assert(!strcmp(power_lid_filter_status(), "lid wake not confirmed"));
+    prepare_lid_wake(&guard, power_battery());
+    fixture(LID_WAKE, "enabled");
+    fixture(POWER_BUTTON, "disabled");
+    assert(!strcmp(power_lid_filter_status(), "power button wake not confirmed"));
+    prepare_lid_wake(&guard, power_battery());
+    fixture(POWER_BUTTON, "enabled");
+    fixture(EXTERNAL, "unknown");
+    assert(!strcmp(power_lid_filter_status(), "internal-only display not confirmed"));
+    prepare_lid_wake(&guard, power_battery());
+    fixture(EXTERNAL, "disconnected");
+    fixture(BAT_STATUS, "Full");
+    assert(!strcmp(power_lid_filter_status(), "battery discharge not confirmed"));
+    prepare_lid_wake(&guard, power_battery());
+    assert(!guard.count && !wake_writes);
+    fixture(BAT_STATUS, "Discharging");
+    prepare_lid_wake(&guard, power_battery());
+    assert(guard.count == 5);
+    assert_sources(ALL_WAKE);
+    fixture(EXTERNAL, "connected");
+    prepare_lid_wake(&guard, power_battery());
+    assert(!guard.count);
+    assert_sources(0);
+    fixture(EXTERNAL, "disconnected");
+
+    // A replacement on the same port must not receive the restore write.
+    prepare_lid_wake(&guard, power_battery());
+    assert(!rename(RECEIVER, "parked") && !rename("spare", RECEIVER));
+    release_lid_wake(&guard);
+    contains(RECEIVER_WAKE, "disabled");
+    contains("parked/power/wakeup", "enabled");
+    assert(!rename(RECEIVER, "spare") && !rename("parked", RECEIVER));
+
+    fixture(RECEIVER "/product", "Keyboard");
+    fixture("/sys/bus/usb/devices/3-10/removable", "removable");
+    prepare_lid_wake(&guard, power_battery());
+    assert(guard.count == 3);
+    contains(RECEIVER_WAKE, "enabled");
+    contains(BT_WAKE, "enabled");
+    release_lid_wake(&guard);
+    fixture(RECEIVER "/product", "VXE Mouse 1K Dongle");
+    fixture("/sys/bus/usb/devices/3-10/removable", "fixed");
+    assert_sources(0);
+
+    // A denied change must not block sleep, nor authorize an unowned
+    // restore. A transient failure to restore must be retried.
+    reset(0, "60");
+    fail_wake_at = check_filter = 1;
+    expected_wake[0] = ALL_WAKE & ~LID_ETHERNET;
+    assert(!power_suspend_later(still_closed, lid) && wake_writes == 9);
+    contains(LAST_LID, "filter failed: Ethernet");
+    assert_sources(0);
+    reset(0, "60");
+    fail_readback_at = check_filter = 1;
+    expected_wake[0] = ALL_WAKE;
+    assert(!power_suspend_later(still_closed, lid) && wake_writes == 10);
+    contains(LAST_LID, "filter failed: Ethernet");
+    assert_sources(0);
+    reset(0, "60");
+    fail_wake_at = 6;
+    assert(!power_suspend_later(still_closed, lid) && wake_writes == 11);
+    assert_sources(0);
+    reset(0, "60");
+    fail_wake_at = 6;
+    fail_wake_until = 7;
+    assert(!power_suspend_later(still_closed, lid) && wake_writes == 11);
+    contains(LAST_LID, "restore failed: mouse");
+    contains(MOUSE_WAKE, "disabled");
+    fixture(MOUSE_WAKE, "enabled");
+    assert_sources(0);
+}
+
+static void test_wake_combinations(void)
+{
+    const char *devices[] = {RECEIVER_WAKE, MOUSE_WAKE, BT_WAKE, WIFI_WAKE, LAN_WAKE};
+    const unsigned count = sizeof(devices) / sizeof(devices[0]);
+    struct battery battery = power_battery();
+    // Two distinct mice share a category, two Wi-Fi interfaces share one
+    // physical device. Restore by device regardless of category or alias.
+    for (unsigned mask = 0; mask < (1u << count); ++mask) {
+        reset(0, "60");
+        struct lid_wake_guard guard = {0};
+        int enabled = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            int on = !!(mask & (1u << i));
+            fixture(devices[i], on ? "enabled" : "disabled");
+            enabled += on;
+        }
+        prepare_lid_wake(&guard, battery);
+        assert_sources(ALL_WAKE);
+        assert(guard.count == count && wake_writes == enabled);
+        // Every device is reset by its driver on the same early resume.
+        for (unsigned i = 0; i < count; ++i) fixture(devices[i], "enabled");
+        prepare_lid_wake(&guard, battery);
+        prepare_lid_wake(&guard, battery);
+        assert_sources(ALL_WAKE);
+        assert(guard.count == count && wake_writes == enabled + (int)count);
+        release_lid_wake(&guard);
+        release_lid_wake(&guard);
+        assert(!guard.count && !guard.failed && !guard.restore_failed);
+        assert(wake_writes == 2 * enabled + (int)count);
+        for (unsigned i = 0; i < count; ++i)
+            contains(devices[i], mask & (1u << i) ? "enabled" : "disabled");
+    }
+}
+
+static void test_closed_wakes(struct lid_watch *lid)
+{
+    // Preserve the first IRQ across another early wake and a normal open.
+    reset(0, "60");
+    open_after = 3;
+    duration = 12;
+    first_irq = "143";
+    assert(!power_suspend_later(still_closed, lid) && attempts == 3);
+    contains(LAST_CLOSED_WAKE, "early wakes 2, first at uptime 118s, suspended 12000 ms, IRQ 143, handlers: xhci_hcd");
+    contains(LAST_WAKE, "IRQ 9");
+
+    // A battery alarm, entry interrupted before sleep, or a delayed open
+    // must never replace a real incident with an unrelated IRQ.
+    reset(1, "60");
+    first_alarm_only = 1;
+    open_after = 2;
+    assert(!power_suspend_later(still_closed, lid) && attempts == 2);
+    reset(0, "60");
+    interrupt_count = 1;
+    assert(power_suspend_later(still_closed, lid) < 0 && !attempts);
+    reset(0, "60");
+    duration = 86400;
+    open_after = 0;
+    delayed_open = 1;
+    delay_ms = 900;
+    assert(!power_suspend_later(still_closed, lid) && !closed && attempts == 1);
+    contains(LAST_CLOSED_WAKE, "early wakes 2, first at uptime 118s, suspended 12000 ms, IRQ 143");
+
+    reset(0, "60");
+    first_irq = "0";
+    open_after = 0;
+    assert(power_suspend_later(still_closed, lid) < 0 && attempts == 3);
+    contains(LAST_CLOSED_WAKE, "early wakes 3");
+    contains(LAST_CLOSED_WAKE, "IRQ unavailable");
+}
+
+static void test_lid(struct lid_watch *lid)
+{
+    reset(0, "90");
+    interrupt_switch = 1;
+    assert(still_closed(lid, 0) && !interrupt_switch);
+    struct input_event stale = {.type = EV_SYN, .code = SYN_REPORT};
+    assert(write(event_writer, &stale, sizeof(stale)) == sizeof(stale));
+    assert(still_closed(lid, LID_SETTLE_MS) && settle_polls == 2);
+    // The final ioctl can be closed even though a full open/close happened
+    // during a single suspend transaction. The old request must be retired.
+    struct input_event cycle[] = {{.type = EV_SW, .code = SW_LID, .value = 0},
+                                  {.type = EV_SYN, .code = SYN_REPORT},
+                                  {.type = EV_SW, .code = SW_LID, .value = 1}};
+    assert(write(event_writer, cycle, sizeof(cycle)) == sizeof(cycle));
+    assert(!still_closed(lid, LID_SETTLE_MS));
+    assert(!still_closed(lid, 0));
+    reset(0, "90");
+    stale.code = SYN_DROPPED;
+    assert(write(event_writer, &stale, sizeof(stale)) == sizeof(stale));
+    assert(!still_closed(lid, 0));
+    reset(0, "90");
+    assert(sleep_with_lock(1, SUSPEND_LID, lid) < 0 && !attempts);
+    contains(LAST_LID, "lock not confirmed");
+    int peer[2];
+    assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, peer));
+    assert(wait_lock(peer[0], lid) < 0 && errno == ETIMEDOUT);
+    assert(send(peer[1], "X", 1, 0) == 1 && wait_lock(peer[0], lid) < 0);
+    assert(send(peer[1], "L", 1, 0) == 1 && wait_lock(peer[0], lid) == peer[0]);
+    power_set_sleep_lease(peer[0]);
+    interrupt_lease = 1;
+    assert(lease_valid() && !interrupt_lease);
+    close(peer[1]);
+    assert(power_suspend_later(still_closed, lid) < 0 && errno == ECANCELED && !attempts && !arms);
+    contains(LAST_LID, "lock confirmation lost");
+    close(peer[0]);
+
+    struct input_device input = {.lid = 1, .closed = 1};
+    int delays[] = {2, 5, 15, 60, 60};
+    for (unsigned i = 0; i < sizeof(delays) / sizeof(delays[0]); i++) {
+        retry_lid(&input, 100);
+        assert(input.due_ms == 100 + delays[i] * 1000);
+    }
+    struct input_event event = {.type = EV_SW, .code = SW_LID, .value = 0};
+    assert(write(event_writer, &event, sizeof(event)) == sizeof(event));
+    closed = 0;
+    assert(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, peer));
+    assert(send(peer[1], "L", 1, 0) == 1);
+    assert(wait_lock(peer[0], lid) < 0 && errno == ECANCELED);
+    close(peer[0]);
+    close(peer[1]);
+    assert(write(event_writer, &event, sizeof(event)) == sizeof(event));
+    struct pollfd polls[MAX_INPUTS] = {{.fd = lid->fd, .revents = POLLIN}};
+    struct input_device inputs[MAX_INPUTS] = {input};
+    time_t last = 0;
+    collect_input(polls, inputs, &last);
+    assert(last == awake && !inputs[0].closed && !inputs[0].due_ms && !inputs[0].failures);
+
+    reset(0, "90");
+    assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, peer));
+    assert(send(peer[1], "L", 1, 0) == 1);
+    assert(write(event_writer, cycle, sizeof(cycle)) == sizeof(cycle));
+    assert(wait_lock(peer[0], lid) < 0 && errno == ECANCELED && lid->canceled);
+    close(peer[0]);
+    close(peer[1]);
+}
+
+static void test_resume(struct lid_watch *lid)
+{
+    struct input_device device = {.lid = 1, .path = "/dev/input/event0"};
+    fixture(LID_MODE, "[ignore] open method disabled");
+    find_lid_state(&device);
+    assert(!device.lid_state[0]);
+    fixture(LID_MODE, "ignore open [method] disabled");
+    find_lid_state(&device);
+    assert(!strcmp(device.lid_state, FIRMWARE));
+
+    // The firmware has seen the open, but the old evdev state is still
+    // closed when the kernel returns from eight hours of s2idle.
+    reset(0, "90");
+    lid->state = device.lid_state;
+    fixture(FIRMWARE, "state:      open");
+    duration = 8 * 3600;
+    open_after = 0;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M"));
+    assert(lid->firmware_open && closed && !settle_polls);
+    contains(LAST_LID, "suspended 28800000 ms");
+    // Even a false close longer than the guard must not reacquire a lease.
+    assert(observe_close(&device, 100, 1100, 0) == 1100);
+    assert(!observe_close(&device, 1100, 1100, 0) && device.firmware_open);
+    assert(!observe_close(&device, 10100, 1100, 1));
+    fixture(FIRMWARE, "state:      unknown");
+    assert(firmware_lid(FIRMWARE) < 0 && !observe_close(&device, 20100, 1100, 1));
+    fixture(FIRMWARE, "state:      closed");
+    assert(firmware_lid(FIRMWARE) == 1);
+    assert(!observe_close(&device, 20101, 1100, 0));
+    assert(observe_close(&device, 30100, 1100, 1) == 30100 + LID_CLOSE_MS);
+    assert(!device.firmware_open && firmware_lid("/proc/acpi/button/lid/missing") < 0);
+
+    // A late switch after a long sleep must beat both a memory retry and
+    // a pending two-hour alarm. Do not wait if the switch is already open.
+    for (int swap = 0; swap <= 1; ++swap) {
+        reset(swap, "90");
+        lid->state = device.lid_state;
+        open_after = 0;
+        duration = swap ? -1 : 12 * 3600;
+        delayed_open = 1;
+        delay_ms = 950;
+        assert(!power_suspend_later(still_closed, lid) && !closed && attempts == 1);
+        assert(awake_nsec == 950000000 && settle_polls == 1);
+
+        reset(swap, "90");
+        duration = swap ? -1 : 12 * 3600;
+        assert(!power_suspend_later(still_closed, lid) && !closed && attempts == 1);
+        assert(!settle_polls);
+    }
+
+    // A genuine new close may start a fresh request, never the expired one.
+    reset(1, "90");
+    open_after = 0;
+    duration = -1;
+    reopen_and_close = 1;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "H"));
+    assert(lid->canceled && closed && arms == 1);
+    *lid = (struct lid_watch){.fd = lid->fd};
+    open_after = 2;
+    duration = 10;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "HH"));
+    assert(!closed && alarm_at == 14506);
+}
+
+static void test_cycles(struct lid_watch *lid)
+{
+    // Reuse the same evdev stream and real socket descriptors across cycles.
+    // Each new lock lease must stay live until that cycle's final wake.
+    int baseline = dup(lid->fd);
+    assert(baseline >= 0);
+    close(baseline);
+    for (int i = 0; i < 256; ++i) {
+        int lease[2], swap = i % 2;
+        reset(swap, "90");
+        assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, lease));
+        power_set_sleep_lease(lease[0]);
+        notify_peer = lease[1];
+        duration = swap ? -1 : 86400 + i;
+        switch (i % 5) {
+        case 0: // open before the timer or memory request can be committed
+            cancel_on_arm = 1;
+            break;
+        case 1:
+            open_after = 0;
+            delayed_open = 1;
+            delay_ms = 1 + i * 37 % 1100;
+            break;
+        case 2:
+            open_after = 0;
+            reopen_and_close = 1;
+            break;
+        case 3:
+            duration = 1;
+            break;
+        default:
+            break;
+        }
+        assert(!power_suspend_later(still_closed, lid));
+        assert(lid->canceled && attempts == (i % 5 != 0) && arms == 1);
+        assert(alarms == swap && !strchr(transitions, 'D'));
+        char byte;
+        assert(recv(lease[1], &byte, 1, MSG_DONTWAIT) == 0);
+        close(lease[0]);
+        close(lease[1]);
+        power_set_sleep_lease(-1);
+        notify_peer = -1;
+        int next = dup(lid->fd);
+        assert(next == baseline);
+        close(next);
+    }
+}
+
+static void test_storage_protection(struct lid_watch *lid)
+{
+    reset(1, "90");
+    fixture("/proc/cmdline", "resume=/dev/mock noresume");
+    assert(!power_can_hibernate() && !power_suspend_later(still_closed, lid));
+    assert(!strcmp(transitions, "M") && !alarms);
+    fixture("/proc/cmdline", "quiet planux.hibernate_after=7200");
+    fixture("/proc/swaps", "/dev/mock partition 1000 1000 -1");
+    assert(!power_can_hibernate());
+    fixture("/proc/swaps", "/dev/mock partition 1000 0 -1");
+    fixture(POWER_STATE, "freeze mem");
+    assert(!power_can_hibernate());
+    fixture(POWER_STATE, "freeze mem disk");
+    assert(power_can_hibernate());
+
+    // Low at close, low at a routine check, or low after an early wake.
+    reset(1, "12");
+    assert(!power_battery().critical && power_battery().lid_reserve);
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "D"));
+    contains(LAST_LID, "disk trigger: battery reserve");
+    for (int timed = 0; timed <= 1; ++timed) {
+        reset(1, "13");
+        next_charge = "10";
+        first_alarm_only = timed;
+        duration = 20;
+        open_after = 0;
+        assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "HD"));
+        assert(alarms == 1 && alarm_at == 400);
+        contains(LAST_LID, "disk trigger: battery reserve");
+    }
+    reset(1, "unknown");
+    fixture("/sys/class/power_supply/BAT0/capacity_level", "Critical");
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "D"));
+    fixture("/sys/class/power_supply/BAT0/capacity_level", "Normal");
+    reset(1, "unknown");
+    fixture("/sys/class/power_supply/BAT0/energy_full", "65000000");
+    fixture("/sys/class/power_supply/BAT0/energy_now", "6500000");
+    assert(power_battery().capacity == 10);
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "D"));
+    assert(!unlink("/sys/class/power_supply/BAT0/energy_full"));
+    reset(1, "22");
+    fixture("/sys/class/power_supply/BAT0/time_to_empty_now", "590");
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "D"));
+    fixture("/sys/class/power_supply/BAT0/time_to_empty_now", "0");
+    reset(1, "5");
+    fixture(AC_ONLINE, "1");
+    assert(!power_battery().critical && !power_battery().lid_reserve);
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "H"));
+    fixture(AC_ONLINE, "0");
+
+    reset(1, "80");
+    assert(power_suspend_by(still_closed, lid, awake - 1) == 1 && !strcmp(transitions, "D"));
+    contains(LAST_LID, "disk trigger: deadline");
+    reset(1, "80");
+    duration = 25;
+    open_after = 0;
+    assert(power_suspend_by(still_closed, lid, awake + 50) == 1 && !strcmp(transitions, "HHD"));
+    assert(alarm_at == 150);
+
+    // A failed disk write must not be reported as a saved session. Retry
+    // after two minutes of memory sleep. An open always cancels the retry.
+    reset(1, "10");
+    fail_state = 1;
+    open_after = 0;
+    ram_alarm = 1;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "DMD"));
+    assert(alarms == 1 && alarm_at == 220);
+    contains(LAST_LID, "RAM fallback after:");
+    reset(1, "10");
+    fail_state = 1;
+    open_after = 2;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "DM"));
+    contains(LAST_LID, "RAM fallback after:");
+    reset(1, "10");
+    skip_restore = 1;
+    open_after = 2;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "DM"));
+    reset(1, "10");
+    fail_state = 1;
+    delayed_open = 1;
+    open_after = 0;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "D") && !closed);
+}
+
+int main(void)
+{
+    int pipes[2];
+    assert(!pipe2(pipes, O_NONBLOCK | O_CLOEXEC));
+    struct lid_watch *lid = &switch_watch;
+    lid->fd = pipes[0];
+    event_writer = pipes[1];
+    test_lid(lid);
+    test_wake_sources(lid);
+    test_wake_combinations();
+    test_closed_wakes(lid);
+    test_resume(lid);
+    test_cycles(lid);
+    test_storage_protection(lid);
+    reset(0, "90");
+    duration = 20;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M") && !alarms);
+    contains(LAST_WAKE, "memory [s2idle] deep, suspended 20000 ms, IRQ 9");
+    contains(LAST_WAKE, "entry+resume 6000 ms");
+    contains(LAST_LID, "resumed");
+    contains(LAST_LID, "elapsed 26 s, suspended 20000 ms, battery drop 20000 uWh");
+    assert(!settle_polls);
+    char line[256];
+    assert(!power_read(LAST_LID, line, sizeof(line)) && !strstr(line, " mW"));
+    reset(0, "90");
+    duration = 600;
+    assert(!power_suspend_later(still_closed, lid));
+    contains(LAST_LID, "battery drop 20000 uWh (~119 mW over lid interval)");
+    reset(0, "90");
+    duration = 600;
+    open_after = 2;
+    assert(!power_suspend_later(still_closed, lid) && attempts == 2);
+    assert(!power_read(LAST_LID, line, sizeof(line)) && !strstr(line, " mW"));
+    reset(0, "90");
+    int lease[2];
+    assert(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, lease));
+    power_set_sleep_lease(lease[0]);
+    notify_peer = lease[1];
+    open_after = 0;
+    delayed_open = 2;
+    duration = 15;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "MM"));
+    assert(notified == 4 && settle_polls == 2 && !closed);
+    contains(LAST_WAKE, "entry+resume 6000 ms, lock notified +17000 us");
+    close(lease[0]);
+    close(lease[1]);
+    reset(0, "90");
+    cancel_on_arm = 1;
+    assert(!power_suspend_later(still_closed, lid) && !attempts);
+    contains(LAST_LID, "sleep canceled");
+    reset(0, "90");
+    fail_count = 1;
+    assert(power_suspend_later(still_closed, lid) < 0 && errno == EIO && !attempts);
+    reset(0, "90");
+    interrupt_count = 1;
+    assert(power_suspend_later(still_closed, lid) < 0 && arms == 3 && !attempts);
+    reset(0, "90");
+    open_after = 0;
+    assert(power_suspend_later(still_closed, lid) < 0 && !strcmp(transitions, "MMM"));
+    contains(LAST_LID, "repeated rapid wakes");
+    reset(0, "40");
+    open_after = 2;
+    duration = 5;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "MM"));
+    reset(0, "5");
+    fail_state = 1;
+    assert(power_suspend_later(still_closed, lid) < 0 && errno == EIO && !strcmp(transitions, "M"));
+    contains(LAST_LID, "sleep failed");
+
+    reset(1, "90");
+    duration = -1;
+    open_after = 0;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "HD"));
+    assert(alarms == 1 && arms == 2 && alarm_at == 7300);
+    assert(!power_read(LAST_LID, line, sizeof(line)) && !strstr(line, " mW"));
+    reset(1, "75");
+    duration = -1;
+    open_after = 0;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "HHD"));
+    assert(alarms == 2 && arms == 3 && alarm_at == 7300);
+    contains(LAST_LID, "restored from disk, wakes 3");
+    reset(1, "90");
+    open_after = 0;
+    duration = -1;
+    delayed_open = 1;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "H") && !closed);
+    reset(1, "90");
+    open_after = 0;
+    delayed_open = 3;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "HHH") && !closed);
+    reset(1, "90");
+    open_after = 0;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "HHHD"));
+    reset(1, "8");
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "D") && !alarms);
+    reset(1, "7");
+    cancel_on_arm = 1;
+    assert(!power_suspend_later(still_closed, lid) && !attempts);
+    reset(1, "7");
+    cancel_on_mode = 1;
+    assert(!power_suspend_later(still_closed, lid) && !attempts && mode == 'D');
+    contains(LAST_LID, "sleep canceled");
+    reset(1, "unknown");
+    assert(!power_suspend_later(still_closed, lid) && alarm_at == 400);
+    reset(1, "15");
+    assert(!power_suspend_later(still_closed, lid) && alarm_at == 400);
+    reset(1, "30");
+    assert(!power_suspend_later(still_closed, lid) && alarm_at == 1000);
+    reset(1, "50");
+    assert(!power_suspend_later(still_closed, lid) && alarm_at == 1900);
+    reset(1, "90");
+    no_alarm = 1;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "D"));
+    contains(LAST_LID, "disk trigger: wake timer unavailable");
+    reset(1, "90");
+    fail_state = 1;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "HD"));
+    reset(1, "90");
+    fail_state = 1;
+    delayed_open = 1;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "H") && !closed);
+    reset(1, "90");
+    restore = 1;
+    open_after = 0;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "H"));
+    reset(1, "90");
+    assert(!power_suspend_later(NULL, NULL) && !strcmp(transitions, "H"));
+    reset(1, "90");
+    int lock = lock_transition();
+    assert(lock >= 0 && power_suspend_later(still_closed, lid) < 0 && !attempts);
+    contains(LAST_LID, "sleep transition unavailable");
+    close(lock);
+    reset(1, "90");
+    int peer[2];
+    assert(!socketpair(AF_UNIX, SOCK_SEQPACKET, 0, peer));
+    power_set_sleep_lease(peer[0]);
+    assert(send(peer[1], "X", 1, 0) == 1);
+    assert(power_suspend_later(still_closed, lid) < 0 && errno == ECANCELED && !attempts && !mode);
+    close(peer[0]);
+    close(peer[1]);
+    reset(1, "90");
+    fixture("/sys/class/power_supply/mouse/scope", "System");
+    assert(!power_suspend_later(still_closed, lid) && alarm_at == 400);
+    assert(!power_read(LAST_LID, line, sizeof(line)) && !strstr(line, "battery drop"));
+    fixture("/sys/class/power_supply/mouse/scope", "Device");
+    reset(0, "90");
+    fixture("/sys/class/power_supply/BAT0/status", "Full");
+    assert(!power_suspend_later(still_closed, lid));
+    assert(!power_read(LAST_LID, line, sizeof(line)) && !strstr(line, "battery drop"));
+    reset(0, "90");
+    fixture(BAT_STATUS, "Discharging");
+    closed = 0;
+    fail_state = 1;
+    open_after = 2;
+    duration = 12;
+    assert(!pipe2(input, O_NONBLOCK | O_CLOEXEC));
+    char *argv[] = {"planux-powerd", NULL};
+    assert(!powerd_main(1, argv) && input_polls == 10 && !strcmp(transitions, "MMM"));
+    contains(LAST_LID, "suspended 12000 ms");
+    close(lid->fd);
+    close(event_writer);
+    puts("256 lid cycles, 32 wake switch combinations, retry EPP, long sleeps, late opens, lock, wake accounting and disk fallback passed");
+}

@@ -9,6 +9,7 @@
 #include <QProcess>
 #include <cassert>
 #include <cstring>
+#include <utility>
 #include <security/pam_appl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -49,6 +50,140 @@ extern "C" int pam_end(pam_handle_t *, int) { return PAM_SUCCESS; }
 
 class NativeLockTest {
 public:
+    static void resume()
+    {
+        bool blocked = false, isolated = false, canBlank = true;
+        int probes = 0, failures = 0, blanks = 0, missing = 0, frames = 0;
+        std::function<void()> duringPaint;
+        PlanuxNativeLock lock({
+            [&](bool value) { isolated = value; },
+            [&](int dots, const QString &, bool verify) {
+                assert(blocked && isolated);
+                if (duringPaint) std::exchange(duringPaint, {})();
+                if (dots == LockPower::On) return false;
+                if (dots == LockPower::Off) return true;
+                if (dots == LockPower::Quiesce) {
+                    assert(verify);
+                    ++blanks;
+                    return canBlank;
+                }
+                assert(!dots && verify);
+                ++frames;
+                if (!missing) return true;
+                --missing;
+                return false;
+            },
+            [&] { ++failures; },
+            [&] { ++probes; }
+        });
+        lock.m_access = [&](bool value) { blocked = value; };
+        auto wait = [](auto done) {
+            QElapsedTimer timer;
+            timer.start();
+            while (!done() && timer.elapsed() < 2000) {
+                QCoreApplication::processEvents();
+                QThread::msleep(1);
+            }
+            assert(done());
+        };
+        auto cycle = [&] {
+            int peer[2];
+            assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, peer));
+            assert(lock.request(peer[0]));
+            char ack;
+            assert(recv(peer[1], &ack, 1, 0) == 1 && ack == 'L');
+            const int before = probes;
+            assert(!shutdown(peer[1], SHUT_RDWR));
+            close(peer[1]);
+            wait([&] { return lock.m_lease < 0; });
+            assert(probes == before + 1 && !lock.m_active && !lock.m_confirmed);
+            assert(lock.locked() && blocked && isolated && !lock.m_idle.isActive());
+        };
+        for (int i = 0; i < 64; ++i) {
+            cycle();
+            lock.seatRestored();
+            lock.seatRestored(); // A duplicate seat event cannot re-paint or unlock.
+            assert(lock.m_confirmed && !failures && frames == (i + 1) * 2);
+        }
+        // A successful frame on a retired display cannot acknowledge a new
+        // sleep request, nor should a late blank hide the restored frame.
+        int stale[2];
+        assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, stale));
+        duringPaint = [&] { lock.changingDisplays(); };
+        assert(!lock.request(stale[0]) && lock.m_lease < 0 && !lock.m_confirmed);
+        char ack;
+        assert(recv(stale[1], &ack, 1, 0) < 0 && errno == EAGAIN);
+        close(stale[0]);
+        close(stale[1]);
+        lock.seatRestored();
+        lock.m_delays.blank = 1;
+        duringPaint = [&] { lock.changingDisplays(); };
+        lock.schedule();
+        wait([&] { return !lock.m_active; });
+        assert(!lock.m_blank && !lock.m_active && !lock.m_confirmed);
+        lock.seatRestored();
+        lock.m_blank = true;
+        duringPaint = [&] { lock.changingDisplays(); };
+        const int oldProbes = probes;
+        lock.activity();
+        assert(probes == oldProbes && !lock.m_active && !lock.m_confirmed);
+        lock.seatRestored();
+        cycle();
+        missing = 2;
+        lock.seatRestored();
+        assert(!failures && blanks == 1 && lock.m_restore.isActive());
+        assert(!lock.m_confirmed && !lock.m_idle.isActive() && !lock.request(-1));
+        assert(lock.filterKey(Qt::Key_X, Qt::NoModifier, true, "x"));
+        assert(lock.m_secret.isEmpty() && !lock.m_worker && blocked && isolated);
+        wait([&] { return lock.m_confirmed; });
+        assert(!failures && blanks == 2 && !lock.m_restore.isActive() && lock.locked());
+
+        // A failed ACTIVE commit on a blank screen triggers a full re-probe.
+        lock.m_blank = true;
+        const int before = probes;
+        lock.activity();
+        lock.activity();
+        assert(probes == before + 1 && !lock.m_active && !lock.m_confirmed && blocked);
+        lock.seatRestored();
+        assert(lock.m_confirmed && lock.locked());
+
+        // A pending retry must not present onto a replaced seat or consume
+        // the new frame's confirmation. Simulate a topology change in paint.
+        cycle();
+        missing = 1;
+        lock.seatRestored();
+        assert(lock.m_restore.isActive());
+        lock.seatLost();
+        assert(!lock.m_restore.isActive() && !lock.m_confirmed);
+        duringPaint = [&] { lock.changingDisplays(); };
+        lock.seatRestored();
+        assert(!lock.m_confirmed && !lock.m_active && !lock.m_restore.isActive());
+        lock.seatRestored();
+        const int verified = frames;
+        bool elapsed = false;
+        QTimer::singleShot(150, &lock, [&] { elapsed = true; });
+        wait([&] { return elapsed; });
+        assert(frames == verified && lock.m_confirmed && !failures);
+
+        cycle();
+        missing = 1;
+        canBlank = false;
+        lock.seatRestored();
+        assert(failures == 1 && !lock.m_confirmed && !lock.m_restore.isActive());
+        assert(lock.locked() && blocked && isolated);
+        lock.seatLost();
+        canBlank = true;
+        missing = 10;
+        lock.seatRestored();
+        for (int delay : {80, 200, 500, 1000}) {
+            assert(lock.m_restore.isActive() && lock.m_restore.interval() == delay);
+            lock.m_restore.stop();
+            lock.restoreFrame();
+        }
+        assert(failures == 2 && !lock.m_confirmed && !lock.m_restore.isActive());
+        assert(blocked && isolated && lock.locked());
+    }
+
     static void run()
     {
         bool protectedOutput = false, blocked = false, valid = true, failed = false;
@@ -156,6 +291,7 @@ public:
         assert(!lock.m_worker && lock.m_secret.isEmpty() && receipts == 4);
         lock.seatRestored();
         assert(receipts == 5 && lock.locked() && protectedOutput && blocked);
+        lock.m_display.wake = {};
         key(Qt::Key_A, "a");
         key(Qt::Key_Backspace);
         enter("example");
@@ -264,4 +400,5 @@ int main(int argc, char **argv)
 {
     QCoreApplication application(argc, argv);
     NativeLockTest::run();
+    NativeLockTest::resume();
 }

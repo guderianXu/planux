@@ -7,18 +7,29 @@
 struct battery {
     int present;
     int discharging;
+    int external_power; /* A charger can be online while the battery drains. */
     int critical;
+    int lid_reserve; /* Leave headroom for writing the image with the lid closed. */
+    int capacity; /* Lowest system battery percentage, -1 if unknown. */
 };
 
 int power_read(const char *path, char *value, size_t size);
 void power_enable_swap(void);
 int power_can_hibernate(void);
+const char *power_hibernate_blocker(void);
 void power_set_sleep_lease(int fd);
+void power_lid_status(const char *stage, int error);
+/* Read-only inventory of recognized per-device wake switches, not wake causes. */
+void power_lid_wake_info(char *value, size_t size);
+const char *power_lid_filter_status(void);
 struct battery power_battery(void);
 time_t power_uptime(void);
 unsigned int power_delay(void);
 int power_suspend(void);
 int power_hibernate(void);
-int power_suspend_later(int (*lid_closed)(void *), void *lid);
+/* A positive timeout lets late firmware events cancel a retry immediately. */
+typedef int (*power_lid_check)(void *lid, int timeout_ms);
+int power_suspend_later(power_lid_check lid_closed, void *lid);
+int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline);
 
 #endif

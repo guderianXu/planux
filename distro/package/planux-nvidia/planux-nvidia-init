@@ -11,8 +11,32 @@ for device in /sys/bus/pci/devices/*; do
 done
 [ "$found" = yes ] || exit 0
 
+# The FX507VV's RTX 4060 reports both platform S0ix and VRAM self-refresh.
+# This is a load-time option. Keep explicit module options and the kernel's
+# selected suspend variant, including machines configured for S3.
+use_s0ix() {
+    [ -r /sys/class/dmi/id/board_name ] && [ -r /sys/class/dmi/id/sys_vendor ] &&
+        [ -r /sys/power/mem_sleep ] && [ -r "$device/device" ] || return 1
+    IFS= read -r board < /sys/class/dmi/id/board_name || return 1
+    IFS= read -r vendor < /sys/class/dmi/id/sys_vendor || return 1
+    IFS= read -r gpu < "$device/device" || return 1
+    [ "$board" = FX507VV ] && [ "$vendor" = 'ASUSTeK COMPUTER INC.' ] &&
+        [ "$gpu" = 0x28e0 ] || return 1
+    grep -Fq '[s2idle]' /sys/power/mem_sleep || return 1
+    # Never assume the setting is absent if kmod could not read its config.
+    module_config=$(modprobe -c) || return 1
+    ! printf '%s\n' "$module_config" |
+        grep -Eq '^options[[:space:]]+nvidia[[:space:]].*NVreg_EnableS0ixPowerManagement='
+}
+if use_s0ix; then
+    if ! modprobe nvidia NVreg_EnableS0ixPowerManagement=1; then
+        echo 'Planux: NVIDIA S0ix setup failed, retrying driver defaults' >&2
+        modprobe nvidia
+    fi
+else
+    modprobe nvidia
+fi
 # Module insertion alone does not prove that a GPU was claimed.
-modprobe nvidia
 bound=no
 for device in /sys/bus/pci/devices/*; do
     if [ "$device/driver" -ef /sys/bus/pci/drivers/nvidia ]; then bound=yes; break; fi

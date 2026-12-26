@@ -19,10 +19,12 @@ import tempfile
 import uuid
 
 STORE = Path('/.planux-updates')
+HIBERNATE = Path('/.planux-hibernate')
 ETC = Path('/etc')
 EFI = Path('/sys/firmware/efi/efivars')
 SYSTEM = ('bin', 'sbin', 'lib', 'libexec', 'usr')
 MIB = 1 << 20
+GIB = 1024 * MIB
 IMAGE = 'planux-uefi-plaos-nvidia-x86_64.img'
 HELPER = Path(__file__).resolve()
 os.environ['PATH'] = '/usr/sbin:/usr/bin:/sbin:/bin'
@@ -71,6 +73,132 @@ def directory(path):
 def regular(path):
     require(stat.S_ISREG(path.lstat().st_mode), f'不是普通文件 {path}')
     return path
+
+
+def resume_size(memory):
+    # Round to a 4 GiB boundary and leave a further 4 GiB for metadata
+    # and normal swap use. The kernel decides the actual snapshot size.
+    require(memory > 0, '无法核实物理内存')
+    unit = 4 * GIB
+    return ((memory + unit - 1) // unit + 1) * unit
+
+
+def header_offset(fd):
+    # FS_IOC_FIEMAP for x86_64. Only the first physical page belongs in
+    # resume_offset. Other extents are mapped by the kernel swap subsystem.
+    page = os.sysconf('SC_PAGE_SIZE')
+    query = bytearray(32 + 56)
+    struct.pack_into('=QQIIII', query, 0, 0, page, 0, 0, 1, 0)
+    fcntl.ioctl(fd, 0xc020660b, query, True)
+    logical, physical, length, _, _, flags, *_ = struct.unpack_from('=5Q4I', query, 32)
+    require(struct.unpack_from('=I', query, 20)[0] == 1 and not logical and physical > 0
+            and not physical % page and length >= page and not flags & ~1,
+            '交换文件首部没有稳定的物理页映射')
+    return physical // page
+
+
+def hibernate_directory():
+    st = directory(HIBERNATE).stat()
+    require(st.st_uid == 0 and not st.st_mode & 0o022 and st.st_dev == Path('/').stat().st_dev
+            and not HIBERNATE.is_mount(), '休眠目录必须属于 root 且位于本机根分区')
+
+
+def resume_file():
+    hibernate_directory()
+    path = HIBERNATE / 'swap'
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        st = os.fstat(stream.fileno())
+        page = os.sysconf('SC_PAGE_SIZE')
+        require(stat.S_ISREG(st.st_mode) and st.st_uid == 0 and stat.S_IMODE(st.st_mode) == 0o600
+                and st.st_nlink == 1 and st.st_dev == HIBERNATE.stat().st_dev
+                and st.st_size >= page * 2 and not st.st_size % page
+                and st.st_blocks * 512 >= st.st_size, '交换文件身份、权限或空间分配不正确')
+        header = stream.read(page)
+        require(len(header) == page and header[-10:] == b'SWAPSPACE2'
+                and header[1052:1068].rstrip(b'\0') == b'PlanuxResume'
+                and struct.unpack_from('<II', header, 1024) == (1, st.st_size // page - 1),
+                '文件不是有效的 Planux 休眠交换区')
+        return dict(offset=header_offset(stream.fileno()), inode=st.st_ino, size=st.st_size)
+
+
+def prepare_resume(previous):
+    path = HIBERNATE / 'swap'
+    if not os.path.lexists(HIBERNATE):
+        HIBERNATE.mkdir(mode=0o755)
+        HIBERNATE.chmod(0o755)
+    hibernate_directory()
+    if previous:
+        require(resume_file() == previous, '已配置的交换文件发生变化，拒绝复用')
+        return previous
+    memory = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+    size = resume_size(memory)
+    if not os.path.lexists(path):
+        require(shutil.disk_usage(HIBERNATE).free > size + 20 * GIB, '休眠交换文件预留空间不足')
+        # Never truncate, format or rename over an existing file or device.
+        fd, tmp = tempfile.mkstemp(prefix='.alloc-', dir=HIBERNATE)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                os.posix_fallocate(fd, 0, size)
+                os.fsync(fd)
+            run('/sbin/mkswap', '-L', 'PlanuxResume', '--', tmp)
+            os.link(tmp, path)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+        os.sync()
+    target = resume_file()
+    require(target['size'] >= size, '已有交换文件小于所需容量，未改写原文件')
+    return target
+
+
+def resume_options(meta):
+    target = meta.get('hibernate')
+    if not target:
+        return ['noresume']
+    require(type(target['offset']) is int and 0 < target['offset'] < 2**63, '无效的休眠页偏移')
+    return [f"resume=PARTUUID={uuid.UUID(meta['root'])}", f"resume_offset={target['offset']}", 'resumewait']
+
+
+def verify_running_resume(meta):
+    target = meta['hibernate']
+    dev = Path('/').stat().st_dev
+    options = Path('/proc/cmdline').read_text().split()
+    require([s for s in options if s.startswith(('resume=', 'resume_offset='))] == resume_options(meta)[:2]
+            and not any(s in options for s in ('noresume', 'hibernate=noresume', 'hibernate=no'))
+            and f"init={STORE}/{meta['id']}/boot" in options
+            and Path('/sys/power/resume').read_text().strip() == f'{os.major(dev)}:{os.minor(dev)}'
+            and Path('/sys/power/resume_offset').read_text().strip() == str(target['offset'])
+            and 'disk' in Path('/sys/power/state').read_text().split()
+            and 'shutdown' in Path('/sys/power/disk').read_text(), '内核休眠恢复参数未生效')
+    require(any(row.split()[:2] == [str(HIBERNATE / 'swap'), 'file']
+                for row in Path('/proc/swaps').read_text().splitlines()), '内核没有启用指定的交换文件')
+
+
+def authorize_resume(meta):
+    # BootNext can still point at a different kernel during a trial. Publish
+    # the default slot only after verifying firmware order, under the same
+    # lock used for actual sleep transitions. Never restore from userspace.
+    hibernate_directory()
+    marker = HIBERNATE / 'confirmed'
+    if meta is None:
+        marker.unlink(missing_ok=True)
+    else:
+        target = meta['hibernate']
+        require(resume_file() == target, '交换文件已变化，不能启用休眠')
+        fd, tmp = tempfile.mkstemp(dir=HIBERNATE)
+        try:
+            with os.fdopen(fd, 'w') as stream:
+                stream.write(f"{meta['id']} {target['offset']} {target['inode']} {target['size']}\n")
+                stream.flush()
+                os.fchmod(fd, 0o644)
+                os.fsync(fd)
+            os.replace(tmp, marker)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+    fd = os.open(HIBERNATE, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def inside(root, rel):
@@ -515,7 +643,7 @@ class Firmware:
         # Retain the laptop's tested backlight override, never reuse root/init.
         options = [x for x in Path('/proc/cmdline').read_text().split()
                    if re.fullmatch('acpi_backlight=(native|vendor|video|none)', x)]
-        cmdline = ' '.join([f"root=PARTUUID={meta['root']}", 'rw', 'noresume',
+        cmdline = ' '.join([f"root=PARTUUID={meta['root']}", 'rw', *resume_options(meta),
                             f"init={STORE}/{meta['id']}/boot", *options])
         def matches():
             return [p.name[4:8] for p in EFI.glob('Boot????' + self.suffix)
@@ -607,7 +735,7 @@ def check_recovery(info, fw, verified, accepted_slot):
                     '回退版本的内核已变化')
 
 
-def stage(info, fw, image, expected, accepted_slot=None):
+def stage(info, fw, image, expected, accepted_slot=None, hibernate_file=False):
     space_check(info)
     order = fw.numbers('BootOrder')
     require(order and fw.numbers('BootCurrent') == order[:1] and not fw.numbers('BootNext'),
@@ -619,6 +747,9 @@ def stage(info, fw, image, expected, accepted_slot=None):
     slot.mkdir(mode=0o700)
     persist(slot, {'id': ident}, 'preparing')
     meta = prepare(slot, image, expected)
+    previous = load(STORE / info['active'] / 'meta.json').get('hibernate') if info['active'] else None
+    if hibernate_file or previous:
+        meta['hibernate'] = prepare_resume(previous)
     shutil.copyfile(HELPER, slot / 'boot')
     (slot / 'boot').chmod(0o700)
     meta.update(id=ident, root=info['root'], esp=info['esp'], previous=info['active'],
@@ -648,10 +779,14 @@ def transition(slot, info, fw, action, healthy=False):
         space_check(info)
         require(id_map(identities(ETC, slot / 'system/etc')[0]) == meta['identities'],
                 '账户信息在暂存后发生变化，请重新准备')
+        if meta.get('hibernate'):
+            require(resume_file() == meta['hibernate'], '休眠文件在暂存后发生变化')
         ensure_loader(slot, info, meta, True, fw)
         meta['entry'] = fw.create(meta)
         require(fw.numbers('BootOrder') == old and not fw.numbers('BootNext'), '固件改变了启动顺序')
         persist(slot, meta, 'arming')
+        if meta.get('hibernate'):
+            authorize_resume(None)
         fw.schedule(meta['entry'])
         require(fw.numbers('BootNext') == [meta['entry']], '一次性启动项未写入')
         persist(slot, meta, 'trial')
@@ -674,11 +809,16 @@ def transition(slot, info, fw, action, healthy=False):
                 and current == [entry] and info['active'] == slot.name and info['kernel'] == meta['kernel'],
                 '需要从指定试用版本启动并确认健康检查')
         require(order == old or phase == 'confirming', '试启动期间默认项已变化')
+        if meta.get('hibernate'):
+            require(resume_file() == meta['hibernate'], '休眠文件在试启动后发生变化')
+            verify_running_resume(meta)
         ensure_loader(slot, info, meta, False, fw)
         persist(slot, meta, 'confirming')
         if order != new:
             fw.reorder(new)
         require(fw.numbers('BootOrder') == new, '新默认启动项写入失败')
+        if meta.get('hibernate'):
+            authorize_resume(meta)
         persist(slot, meta, 'confirmed')
     else:
         require(action == 'rollback' and phase in ('trial', 'arming', 'confirming', 'confirmed', 'rolling-back')
@@ -688,12 +828,22 @@ def transition(slot, info, fw, action, healthy=False):
         if order == new:
             with esp_mount(info) as base:
                 require(list(fw.fallback(old[0], base)) == meta['fallback'], '原启动项已变化，暂停回滚')
+        previous = None
+        if meta.get('hibernate'):
+            if meta['previous']:
+                previous = load(STORE / meta['previous'] / 'meta.json')
+                if previous.get('hibernate'):
+                    require(previous['phase'] == 'confirmed' and previous['entry'] == old[0]
+                            and previous['hibernate'] == resume_file(), '原休眠启动项无法验证')
+            authorize_resume(None)
         persist(slot, meta, 'rolling-back')
         if pending:
             fw.cancel()
         if order != old:
             fw.reorder(old)
         require(fw.numbers('BootOrder') == old and not fw.numbers('BootNext'), '旧启动顺序恢复失败')
+        if previous and previous.get('hibernate'):
+            authorize_resume(previous)
         persist(slot, meta, 'rolled-back')
     return meta
 
@@ -734,10 +884,13 @@ def manage(args):
         fw = Firmware(info)
         if args.command == 'stage':
             check_recovery(info, fw, args.backup_verified, args.accept_shared_data_risk)
-            return stage(info, fw, args.image, args.sha256, args.accept_shared_data_risk)
+            return stage(info, fw, args.image, args.sha256, args.accept_shared_data_risk, args.hibernate_file)
         require(re.fullmatch('[a-f0-9]{16}', args.id), '版本 ID 格式错误')
-        return transition(directory(STORE / args.id), info, fw, args.command,
-                          args.command == 'confirm' and args.verified and health(info))
+        fd = os.open('/run/planux-sleep.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'r+') as sleep_lock:
+            fcntl.flock(sleep_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return transition(directory(STORE / args.id), info, fw, args.command,
+                              args.command == 'confirm' and args.verified and health(info))
 
 
 def main():
@@ -751,6 +904,8 @@ def main():
         p.add_argument('--image', type=Path, required=True)
         p.add_argument('--sha256', required=True, help='通过可信渠道独立核对的镜像 SHA-256')
         if name == 'stage':
+            p.add_argument('--hibernate-file', action='store_true',
+                           help='在本机 ext4 根分区创建或核验休眠交换文件。未加密磁盘会保留未加密的会话数据')
             recovery = p.add_mutually_exclusive_group(required=True)
             recovery.add_argument('--backup-verified', action='store_true', help='已验证独立备份和恢复路径')
             recovery.add_argument('--accept-shared-data-risk', metavar='ACTIVE_SLOT',

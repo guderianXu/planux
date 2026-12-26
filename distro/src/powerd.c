@@ -27,19 +27,36 @@
 #define CHECK_SECONDS 10
 #define RETRY_SECONDS 60
 #define LOCK_TIMEOUT_MS 8000
+#define LID_CLOSE_MS 180
+#define LID_REOPEN_MS 1000
 #define DESKTOP_LOCK_SOCKET "/run/planux-session/sleep-lock.sock"
 #define BIT_WIDTH (sizeof(unsigned long) * CHAR_BIT)
 #define BIT_ARRAY(max) ((max) / BIT_WIDTH + 1)
 
 struct input_device {
     char path[64];
+    char lid_state[64];
     int lid;
     int activity;
     int closed;
-    time_t retry_at;
+    int firmware_open;
+    long long due_ms;
+    time_t save_deadline;
+    unsigned failures;
+};
+
+// One physical close owns a request from lock acquisition through resume.
+// A later close must never reuse its lock receipt or hibernation deadline.
+struct lid_watch {
+    int fd;
+    const char *state;
+    time_t save_deadline;
+    int canceled;
+    int firmware_open;
 };
 
 enum sleep_request { SUSPEND_SESSION, SUSPEND_LID, HIBERNATE_SESSION };
+static volatile sig_atomic_t stopping, wake_requested;
 
 static int trusted_compositor(int fd)
 {
@@ -59,7 +76,127 @@ static int trusted_compositor(int fd)
         running.st_dev == installed.st_dev && running.st_ino == installed.st_ino;
 }
 
-static int request_lock(void)
+static int has_bit(const unsigned long *bits, unsigned int bit)
+{
+    return (bits[bit / BIT_WIDTH] >> (bit % BIT_WIDTH)) & 1UL;
+}
+
+static int read_lid(int fd)
+{
+    unsigned long switches[BIT_ARRAY(SW_MAX)] = {0};
+    while (ioctl(fd, EVIOCGSW(sizeof(switches)), switches) < 0)
+        if (stopping || errno != EINTR) return -1;
+    return has_bit(switches, SW_LID);
+}
+
+static void find_lid_state(struct input_device *input)
+{
+    // Use only the ACPI method associated with this evdev device. Some
+    // firmware needs the kernel's 'ignore' or 'open' quirks instead.
+    char path[128], value[128];
+    if (power_read("/sys/module/button/parameters/lid_init_state", value, sizeof(value)) ||
+        !strstr(value, "[method]")) return;
+    const char *event = strrchr(input->path, '/');
+    if (!event) return;
+    snprintf(path, sizeof(path), "/sys/class/input/%s/device/device/firmware_node/path", event + 1);
+    if (power_read(path, value, sizeof(value))) return;
+    const char *name = strrchr(value, '.');
+    if (!name) return;
+    ++name;
+    if (!*name || strlen(name) > 4 ||
+        name[strspn(name, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")]) return;
+    snprintf(input->lid_state, sizeof(input->lid_state), "/proc/acpi/button/lid/%s/state", name);
+}
+
+// Like EVIOCGSW, return 1 for closed, 0 for open and -1 for unknown.
+static int firmware_lid(const char *state)
+{
+    char value[64];
+    if (!state || !*state || power_read(state, value, sizeof(value)) ||
+        strncmp(value, "state:", 6)) return -1;
+    const char *position = value + 6 + strspn(value + 6, " \t");
+    if (!strcmp(position, "open")) return 0;
+    return !strcmp(position, "closed") ? 1 : -1;
+}
+
+static long long awake_ms(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int still_closed(void *device, int timeout_ms)
+{
+    struct lid_watch *watch = device;
+    struct pollfd lid = {.fd = watch->fd, .events = POLLIN};
+    long long deadline = timeout_ms ? awake_ms() + timeout_ms : 0;
+    while (!watch->canceled && !stopping && read_lid(lid.fd) == 1) {
+        // A stale closed switch must not send an open laptop back to sleep.
+        // The secondary source can only veto a retry, never initiate sleep.
+        if (timeout_ms && firmware_lid(watch->state) == 0) {
+            watch->firmware_open = 1;
+            break;
+        }
+        int left = timeout_ms ? (int)(deadline - awake_ms()) : 0;
+        int ready = poll(&lid, 1, left > 0 ? left : 0);
+        if (ready < 0 && errno == EINTR) continue;
+        if (!ready) {
+            if (timeout_ms && left > 0 && firmware_lid(watch->state) == 0)
+                watch->firmware_open = 1;
+            if (!stopping && !watch->firmware_open && read_lid(lid.fd) == 1) return 1;
+            break;
+        }
+        if (ready < 0 || lid.revents != POLLIN) break;
+        struct input_event events[16];
+        ssize_t bytes = read(lid.fd, events, sizeof(events));
+        if (bytes < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (bytes <= 0 || (size_t)bytes % sizeof(events[0])) break;
+        // Even immediate checks must consume queued transitions. The final
+        // ioctl cannot distinguish a quick open/close from a continuous close.
+        for (size_t i = 0; i < (size_t)bytes / sizeof(events[0]); ++i) {
+            const struct input_event *ev = &events[i];
+            if ((ev->type == EV_SW && ev->code == SW_LID && !ev->value) ||
+                (ev->type == EV_SYN && ev->code == SYN_DROPPED))
+                watch->canceled = 1;
+        }
+    }
+    watch->canceled = 1;
+    return 0;
+}
+
+static int wait_lock(int fd, struct lid_watch *lid)
+{
+    struct pollfd pending[] = {
+        {.fd = fd, .events = POLLIN},
+        {.fd = lid ? lid->fd : -1, .events = POLLIN},
+    };
+    long long deadline = awake_ms() + LOCK_TIMEOUT_MS;
+    while (!stopping) {
+        int remaining = (int)(deadline - awake_ms());
+        int count = remaining > 0 ? poll(pending, 2, remaining) : 0;
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) return -1;
+        if (!count) {
+            errno = ETIMEDOUT;
+            return -1;
+        }
+        // The lid can reopen while the compositor is presenting the lock.
+        if (lid && pending[1].revents && !still_closed(lid, 0)) break;
+        if (pending[0].revents) {
+            char ack[2];
+            if (pending[0].revents != POLLIN) break;
+            ssize_t bytes = recv(fd, ack, sizeof(ack), 0);
+            if (bytes < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+            if (bytes == 1 && ack[0] == 'L') return fd;
+            break;
+        }
+    }
+    errno = ECANCELED;
+    return -1;
+}
+
+static int request_lock(struct lid_watch *lid)
 {
     struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = DESKTOP_LOCK_SOCKET};
     int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -70,42 +207,29 @@ static int request_lock(void)
     } else if (!trusted_compositor(fd)) {
         error = EACCES;
     } else {
-        struct pollfd pending = {.fd = fd, .events = POLLIN};
-        int count = poll(&pending, 1, LOCK_TIMEOUT_MS);
-        char ack[2];
-        if (count > 0 && pending.revents == POLLIN && recv(fd, ack, sizeof(ack), 0) == 1 &&
-            ack[0] == 'L')
-            return fd;
-        error = count == 0 ? ETIMEDOUT : ECANCELED;
+        if (wait_lock(fd, lid) >= 0) return fd;
+        error = errno;
     }
     close(fd);
     errno = error;
     return -1;
 }
 
-static int has_bit(const unsigned long *bits, unsigned int bit)
+static int sleep_with_lock(int required, enum sleep_request request, struct lid_watch *lid)
 {
-    return (bits[bit / BIT_WIDTH] >> (bit % BIT_WIDTH)) & 1UL;
-}
-
-static int read_lid(void *device)
-{
-    int fd = *(int *)device;
-    unsigned long switches[BIT_ARRAY(SW_MAX)] = {0};
-    if (ioctl(fd, EVIOCGSW(sizeof(switches)), switches) < 0) return -1;
-    return has_bit(switches, SW_LID);
-}
-
-static int still_closed(void *device)
-{
-    return read_lid(device) == 1;
-}
-
-static int sleep_with_lock(int required, enum sleep_request request, int *lid)
-{
-    int lease = required ? request_lock() : -1;
+    if (lid && !still_closed(lid, 0)) return 0;
+    if (lid && required) power_lid_status("closed, waiting for desktop lock", 0);
+    int lease = required ? request_lock(lid) : -1;
     if (required && lease < 0) {
+        int error = errno;
+        if (lid && !still_closed(lid, 0)) {
+            power_lid_status("canceled while locking", 0);
+            return 0;
+        }
+        if (lid) power_lid_status("lock not confirmed", error);
+        errno = error;
         perror("Planux: desktop lock not confirmed");
+        errno = error;
         return -1;
     }
     if (lease >= 0)
@@ -113,7 +237,7 @@ static int sleep_with_lock(int required, enum sleep_request request, int *lid)
     power_set_sleep_lease(lease);
     int result;
     switch (request) {
-        case SUSPEND_LID: result = power_suspend_later(still_closed, lid); break;
+        case SUSPEND_LID: result = power_suspend_by(still_closed, lid, lid->save_deadline); break;
         case HIBERNATE_SESSION: result = power_hibernate(); break;
         default: result = power_suspend(); break;
     }
@@ -163,11 +287,9 @@ static void scan_inputs(struct pollfd *polls, struct input_device *inputs)
             close(fd);
             continue;
         }
+        inputs[slot] = (struct input_device){.lid = lid, .activity = activity};
         strcpy(inputs[slot].path, path);
-        inputs[slot].lid = lid;
-        inputs[slot].activity = activity;
-        inputs[slot].closed = 0;
-        inputs[slot].retry_at = 0;
+        if (lid) find_lid_state(&inputs[slot]);
         polls[slot] = (struct pollfd){.fd = fd, .events = POLLIN};
     }
     globfree(&paths);
@@ -175,9 +297,44 @@ static void scan_inputs(struct pollfd *polls, struct input_device *inputs)
 
 static time_t awake_time(void)
 {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return now.tv_sec;
+    return (time_t)(awake_ms() / 1000);
+}
+
+static void lid_opened(struct input_device *input)
+{
+    input->closed = 0;
+    input->firmware_open = 0;
+    input->due_ms = 0;
+    input->save_deadline = 0;
+    input->failures = 0;
+}
+
+static long long observe_close(struct input_device *input, long long now_ms,
+                               long long hold_until, int rescan)
+{
+    // After a missed open, evdev may suppress the next close as a duplicate.
+    // Reconcile at the normal device rescan, never on every input packet.
+    if (input->firmware_open) {
+        if (!rescan || firmware_lid(input->lid_state) != 1) return 0;
+        lid_opened(input);
+    }
+    if (!input->closed) {
+        input->closed = 1;
+        input->due_ms = now_ms + LID_CLOSE_MS;
+        if (input->due_ms < hold_until) input->due_ms = hold_until;
+    }
+    if (input->due_ms && now_ms >= input->due_ms && firmware_lid(input->lid_state) == 0) {
+        input->firmware_open = 1;
+        input->due_ms = 0;
+    }
+    return input->due_ms;
+}
+
+static void retry_lid(struct input_device *input, long long now_ms)
+{
+    static const int delays[] = {2, 5, 15, RETRY_SECONDS};
+    input->due_ms = now_ms + delays[input->failures] * 1000;
+    if (input->failures + 1 < sizeof(delays) / sizeof(delays[0])) input->failures++;
 }
 
 static void collect_input(struct pollfd *polls, struct input_device *inputs,
@@ -193,6 +350,8 @@ static void collect_input(struct pollfd *polls, struct input_device *inputs,
         if (!(polls[i].revents & POLLIN)) continue;
         struct input_event event;
         while (read(polls[i].fd, &event, sizeof(event)) == sizeof(event)) {
+            if (inputs[i].lid && ((event.type == EV_SW && event.code == SW_LID && !event.value) ||
+                (event.type == EV_SYN && event.code == SYN_DROPPED))) lid_opened(&inputs[i]);
             if ((inputs[i].activity &&
                  (event.type == EV_KEY || event.type == EV_REL || event.type == EV_ABS)) ||
                 (inputs[i].lid && event.type == EV_SW && event.code == SW_LID)) {
@@ -201,8 +360,6 @@ static void collect_input(struct pollfd *polls, struct input_device *inputs,
         }
     }
 }
-
-static volatile sig_atomic_t stopping, wake_requested;
 
 static void placement_signal(int sig)
 {
@@ -241,17 +398,25 @@ int main(int argc, char **argv)
     for (int i = 0; i < MAX_INPUTS; i++) polls[i].fd = -1;
     const unsigned int delay = power_delay();
     time_t next_check = 0, next_load = 0, retry_at = 0, last_activity = awake_time();
+    long long hold_until = 0;
     int critical_handled = 0, activity_present = 0;
     struct battery battery = {0};
     struct idle_epp epp = {0};
-    int low_load = 0;
+    int low_load = 0, can_save = 0;
 
     while (!stopping) {
-        time_t now = awake_time();
+        long long now_ms = awake_ms();
+        time_t now = (time_t)(now_ms / 1000);
         if (wake_requested) { wake_requested = 0; last_activity = now; }
-        if (now >= next_check) {
+        int rescan = now >= next_check;
+        if (rescan) {
             scan_inputs(polls, inputs);
-            if (!placement_only) battery = power_battery();
+            if (!placement_only) {
+                battery = power_battery();
+                // Avoid querying swap extents on every pointer/input event.
+                // Actual disk transitions recheck under the sleep lock.
+                can_save = power_can_hibernate();
+            }
             if (!battery.critical) critical_handled = 0;
             next_check = now + CHECK_SECONDS;
         }
@@ -260,17 +425,24 @@ int main(int argc, char **argv)
             next_load = now + CHECK_SECONDS;
         }
 
-        int lid = -1, any_activity = 0, any_lid = 0;
+        int lid = -1, any_activity = 0, any_lid = 0, retrying_closed = 0;
+        time_t wake = next_check;
+        long long lid_due = 0;
         for (int i = 0; i < MAX_INPUTS; i++) {
             if (polls[i].fd < 0) continue;
             if (inputs[i].activity) any_activity = 1;
             if (!inputs[i].lid) continue;
             any_lid = 1;
-            int closed = read_lid(&polls[i].fd) == 1;
-            if (!closed) inputs[i].retry_at = 0;
-            int retry = inputs[i].retry_at && now >= inputs[i].retry_at;
-            if (closed && (!inputs[i].closed || retry) && lid < 0) lid = i;
-            inputs[i].closed = closed;
+            int closed = read_lid(polls[i].fd);
+            if (closed <= 0) {
+                if (!closed) lid_opened(&inputs[i]);
+                continue;
+            }
+            // Debounce only closing. Opening always cancels immediately.
+            long long due = observe_close(&inputs[i], now_ms, hold_until, rescan);
+            if (due > now_ms && inputs[i].failures) retrying_closed = 1;
+            if (due && (!lid_due || due < lid_due)) lid_due = due;
+            if (due && now_ms >= due && lid < 0) lid = i;
         }
         if (any_activity && any_lid && !activity_present) last_activity = now;
         activity_present = any_activity && any_lid;
@@ -280,7 +452,7 @@ int main(int argc, char **argv)
                        idle_matches("/sys/firmware/acpi/platform_profile", "balanced");
         idle_placement(&group, eligible);
         if (group.active && next_load > now + 2) next_load = now + 2;
-        time_t wake = next_check < next_load ? next_check : next_load;
+        if (next_load < wake) wake = next_load;
         if (any_activity && low_load && now < last_activity + 15 && wake > last_activity + 15)
             wake = last_activity + 15;
         if (placement_only) {
@@ -289,13 +461,17 @@ int main(int argc, char **argv)
             if (ready < 0 && errno != EINTR) break;
             continue;
         }
-        int quiet = any_activity && low_load && now - last_activity >= (battery.discharging ? 20 : 60);
+        // A failed suspend or repeated wake storm must not keep the CPU at
+        // the interactive preference for the entire closed-lid retry delay.
+        int quiet = (retrying_closed && battery.discharging && !battery.external_power) ||
+                    (any_activity && low_load && now - last_activity >= (battery.discharging ? 20 : 60));
         idle_update(&epp, quiet && idle_matches("/sys/firmware/acpi/platform_profile", "balanced")
                     && idle_matches("/sys/devices/system/cpu/intel_pstate/status", "active"),
                     IDLE_POLICIES);
         int critical = battery.critical && !critical_handled && now >= retry_at;
         int inactive = activity_present && now - last_activity >= delay && now >= retry_at;
-        if ((critical || inactive) && power_can_hibernate()) {
+        // Do not bypass the guarded lid transition during a retry delay.
+        if (lid < 0 && !lid_due && (critical || inactive) && can_save) {
             idle_restore(&group);
             idle_update(&epp, 0, IDLE_POLICIES);
             fprintf(stderr, "Planux: hibernating (%s)\n",
@@ -314,21 +490,35 @@ int main(int argc, char **argv)
             idle_restore(&group);
             idle_update(&epp, 0, IDLE_POLICIES);
             fprintf(stderr, "Planux: lid closed, suspending\n");
-            int result = sleep_with_lock(desktop_lock, SUSPEND_LID, &polls[lid].fd);
+            if (!inputs[lid].save_deadline)
+                inputs[lid].save_deadline = power_uptime() + delay;
+            struct lid_watch watch = {.fd = polls[lid].fd, .state = inputs[lid].lid_state,
+                                      .save_deadline = inputs[lid].save_deadline};
+            int result = sleep_with_lock(desktop_lock, SUSPEND_LID, &watch);
             if (result < 0)
                 perror("Planux: lid suspend");
             if (result > 0 && power_battery().critical) critical_handled = 1;
-            // An open lid after wake also prevents a queued close from sleeping again.
-            inputs[lid].closed = still_closed(&polls[lid].fd);
-            last_activity = awake_time();
-            inputs[lid].retry_at = result < 0 && inputs[lid].closed ?
-                                   last_activity + RETRY_SECONDS : 0;
+            long long finished = awake_ms();
+            last_activity = (time_t)(finished / 1000);
+            if (result < 0 && still_closed(&watch, 0))
+                retry_lid(&inputs[lid], finished);
+            else {
+                hold_until = finished + LID_REOPEN_MS;
+                lid_opened(&inputs[lid]);
+                // A disk restore must wait for a new cycle. Reconcile a
+                // missed switch update separately on the next device scan.
+                inputs[lid].closed = (result > 0 || watch.firmware_open) && read_lid(watch.fd) == 1;
+                inputs[lid].firmware_open = watch.firmware_open && inputs[lid].closed;
+            }
             next_check = 0;
             continue;
         }
 
         int timeout = (int)(wake > now ? wake - now : 0) * 1000;
-        if (activity_present && power_can_hibernate()) {
+        if (lid_due) {
+            long long left = lid_due - awake_ms();
+            if (left < timeout) timeout = left > 0 ? (int)left : 0;
+        } else if (activity_present && can_save) {
             time_t idle_in = last_activity + delay - now;
             if (idle_in >= 0 && idle_in * 1000 < timeout)
                 timeout = (int)(idle_in * 1000);

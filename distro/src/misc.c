@@ -323,8 +323,9 @@ int cmd_suspend(int argc, char **argv)
         fprintf(stderr, "suspend: usage: suspend [--then-hibernate]\n");
         return 2;
     }
-    if (later && !power_can_hibernate()) {
-        fprintf(stderr, "suspend: no active resume swap for disk hibernation\n");
+    const char *blocker = later ? power_hibernate_blocker() : NULL;
+    if (blocker) {
+        fprintf(stderr, "suspend: %s\n", blocker);
         return 1;
     }
     int result = later ? power_suspend_later(NULL, NULL) : power_suspend();
@@ -338,8 +339,9 @@ int cmd_hibernate(int argc, char **argv)
         fprintf(stderr, "hibernate: usage: hibernate\n");
         return 2;
     }
-    if (!power_can_hibernate()) {
-        fprintf(stderr, "hibernate: no active resume swap; boot with a dedicated resume device\n");
+    const char *blocker = power_hibernate_blocker();
+    if (blocker) {
+        fprintf(stderr, "hibernate: %s\n", blocker);
         return 1;
     }
     return power_hibernate() < 0 ? report_errno("hibernate") : 0;

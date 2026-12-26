@@ -9,6 +9,22 @@ static bool verifyLock(int fd, unsigned output, unsigned crtc, unsigned fb)
 
 int main()
 {
+    // A restore retry can wait only behind a freshly verified, card-wide
+    // blank. A successful atomic commit alone is insufficient.
+    reset();
+    assert(DrmScanout::disableAll(cardFd));
+    assert(card.propertyReadsAfterCommit && !card.objects.at(21).properties.at(active));
+    assert(!card.objects.at(34).properties.at(fbId));
+    assert(!verifyLock(cardFd, 11, 21, 51));
+    reset();
+    card.staleReadback = true;
+    assert(!DrmScanout::disableAll(cardFd));
+    reset();
+    card.loseMasterOnCommit = true;
+    assert(!DrmScanout::disableAll(cardFd));
+    reset();
+    card.failCommit = true;
+    assert(!DrmScanout::disableAll(cardFd));
     reset();
     assert(!verifyLock(cardFd, 11, 21, 51));
     assert(DrmScanout::disableAll(cardFd));

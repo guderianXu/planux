@@ -1,4 +1,6 @@
 #include "power.h"
+#include "hibernate.h"
+#include "lid-wake.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -9,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/swap.h>
 #include <sys/sysmacros.h>
@@ -18,8 +21,15 @@
 #define POWER_STATE "/sys/power/state"
 #define POWER_DISK "/sys/power/disk"
 #define POWER_RESTORES "/sys/power/hibernate_restore_count"
-#define BATTERY_CHECK_SECONDS 300
 #define CRITICAL_PERCENT 8
+#define LID_RESERVE_PERCENT 12
+#define LID_RESERVE_SECONDS 600
+#define DISK_RETRY_SECONDS 120
+#define LID_SETTLE_MS 250
+#define LID_LONG_WAKE_MS 1200
+#define LAST_WAKE "/run/planux-last-wake"
+#define LAST_LID "/run/planux-last-lid"
+#define LAST_CLOSED_WAKE "/run/planux-last-closed-wake"
 
 static int sleep_lease_fd = -1;
 
@@ -68,44 +78,39 @@ static int power_write(const char *path, const char *value)
     return -1;
 }
 
-static dev_t resume_device(void)
+const char *power_hibernate_blocker(void)
 {
-    unsigned int major_id, minor_id;
-    char value[40];
-    if (power_read("/sys/power/resume", value, sizeof(value)) < 0 ||
-        sscanf(value, "%u:%u", &major_id, &minor_id) != 2)
-        return 0;
-    if (power_read("/sys/power/resume_offset", value, sizeof(value)) < 0 ||
-        strcmp(value, "0") != 0)
-        return 0;
-    return makedev(major_id, minor_id);
+    struct resume_target target;
+    const char *reason = resume_target(&target);
+    if (reason) return reason;
+    char states[128];
+    if (power_read(POWER_STATE, states, sizeof(states)) || !strstr(states, "disk") ||
+        power_read(POWER_DISK, states, sizeof(states)) || !strstr(states, "shutdown"))
+        return "kernel disk hibernation unavailable";
+    return active_resume_swap(&target);
 }
 
 int power_can_hibernate(void)
 {
-    dev_t device = resume_device();
-    if (!device) return 0;
-    FILE *swaps = fopen("/proc/swaps", "r");
-    if (!swaps) return 0;
-    char line[512], path[256], type[16];
-    int found = 0;
-    while (fgets(line, sizeof(line), swaps)) {
-        struct stat st;
-        if (sscanf(line, "%255s %15s", path, type) == 2 &&
-            strcmp(type, "partition") == 0 && stat(path, &st) == 0 &&
-            S_ISBLK(st.st_mode) && st.st_rdev == device) {
-            found = 1;
-            break;
-        }
-    }
-    fclose(swaps);
-    return found;
+    return !power_hibernate_blocker();
 }
 
 void power_enable_swap(void)
 {
-    dev_t device = resume_device();
-    if (!device || power_can_hibernate()) return;
+    struct resume_target target;
+    if (resume_target(&target)) return;
+    if (target.offset) {
+        // The kernel already checked for a saved image before mounting root.
+        // Never write /sys/power/resume from this late boot stage.
+        struct stat st;
+        if (!verified_resume_file(&target, &st))
+            fprintf(stderr, "Planux: resume file does not match the boot device and offset\n");
+        else if (swapon(RESUME_FILE, 0) < 0 && errno != EBUSY)
+            perror("Planux: activate resume file");
+        return;
+    }
+    dev_t device = target.device;
+    if (!active_resume_swap(&target)) return;
     char attribute[80], value[512], path[256];
     snprintf(attribute, sizeof(attribute), "/sys/dev/block/%u:%u/uevent",
              major(device), minor(device));
@@ -136,41 +141,127 @@ static int supply_value(const char *directory, const char *name,
     return power_read(path, value, size);
 }
 
-struct battery power_battery(void)
+struct energy_sample {
+    char source[128];
+    long uwh;
+};
+
+static int gauge_capacity(const char *path)
 {
-    struct battery battery = {0};
+    static const char *const gauges[][2] = {
+        {"energy_now", "energy_full"}, {"charge_now", "charge_full"}
+    };
+    for (size_t i = 0; i < sizeof(gauges) / sizeof(gauges[0]); ++i) {
+        char value[64];
+        uint64_t full, now;
+        if (supply_value(path, gauges[i][1], value, sizeof(value)) ||
+            !power_parse_u64(value, &full) || !full || full > UINT64_MAX / 100 ||
+            supply_value(path, gauges[i][0], value, sizeof(value)) ||
+            !power_parse_u64(value, &now) || now > full) continue;
+        return (int)(now * 100 / full);
+    }
+    return -1;
+}
+
+static struct battery read_battery(struct energy_sample *energy)
+{
+    struct battery battery = {.capacity = -1};
+    if (energy) *energy = (struct energy_sample){0};
     glob_t supplies = {0};
     if (glob("/sys/class/power_supply/*", 0, NULL, &supplies) == 0) {
-        int all_low = 1;
+        int all_low = 1, all_reserve = 1;
         for (size_t i = 0; i < supplies.gl_pathc; i++) {
             const char *path = supplies.gl_pathv[i];
             char value[64];
-            if (supply_value(path, "type", value, sizeof(value)) < 0 ||
-                strcmp(value, "Battery") != 0)
+            if (supply_value(path, "type", value, sizeof(value)) < 0) continue;
+            if (strcmp(value, "Battery")) {
+                if (supply_value(path, "scope", value, sizeof(value)) == 0 &&
+                    !strcmp(value, "Device")) continue;
+                if (!supply_value(path, "online", value, sizeof(value)) && strcmp(value, "0"))
+                    battery.external_power = 1;
                 continue;
+            }
             if (supply_value(path, "scope", value, sizeof(value)) == 0 &&
                 strcmp(value, "Device") == 0)
                 continue;
             if (supply_value(path, "present", value, sizeof(value)) == 0 &&
                 strcmp(value, "0") == 0)
                 continue;
-            battery.present = 1;
             if (supply_value(path, "status", value, sizeof(value)) == 0 &&
                 strcmp(value, "Discharging") == 0)
                 battery.discharging = 1;
-            if (supply_value(path, "capacity", value, sizeof(value)) < 0) {
-                all_low = 0;
-                continue;
+            // Read energy only at the boundaries of a lid sleep. Multiple
+            // packs, AC operation and missing gauges give no useful delta.
+            if (energy && battery.present) energy->source[0] = '\0';
+            else if (energy && battery.discharging && strlen(path) < sizeof(energy->source) &&
+                     !supply_value(path, "energy_now", value, sizeof(value))) {
+                char *end;
+                errno = 0;
+                energy->uwh = strtol(value, &end, 10);
+                if (!errno && *value && !*end && energy->uwh >= 0)
+                    strcpy(energy->source, path);
             }
+            if (!battery.present) battery.capacity = 100;
+            battery.present = 1;
+            if (supply_value(path, "capacity", value, sizeof(value)) < 0)
+                value[0] = '\0';
             char *end;
             long capacity = strtol(value, &end, 10);
-            if (end == value || *end || capacity < 0 || capacity > CRITICAL_PERCENT)
-                all_low = 0;
+            if (end == value || *end || capacity < 0 || capacity > 100)
+                capacity = gauge_capacity(path);
+            if (capacity < battery.capacity) battery.capacity = (int)capacity;
+            int critical = !supply_value(path, "capacity_level", value, sizeof(value)) &&
+                           !strcmp(value, "Critical");
+            int little_time = 0;
+            if (!supply_value(path, "time_to_empty_now", value, sizeof(value))) {
+                long seconds = strtol(value, &end, 10);
+                little_time = !*end && seconds > 0 && seconds <= LID_RESERVE_SECONDS;
+            }
+            if (!critical && (capacity < 0 || capacity > CRITICAL_PERCENT)) all_low = 0;
+            if (!critical && !little_time && (capacity < 0 || capacity > LID_RESERVE_PERCENT))
+                all_reserve = 0;
         }
-        battery.critical = battery.discharging && all_low;
+        battery.critical = battery.discharging && !battery.external_power && all_low;
+        battery.lid_reserve = battery.discharging && !battery.external_power && all_reserve;
+        if (energy && battery.external_power) energy->source[0] = '\0';
     }
     globfree(&supplies);
     return battery;
+}
+
+struct battery power_battery(void)
+{
+    return read_battery(NULL);
+}
+
+void power_lid_wake_info(char *value, size_t size)
+{
+    struct lid_wake_guard inventory = {0};
+    char enabled[40], disabled[40], unavailable[40];
+    scan_lid_sources(&inventory, 0);
+    wake_names(inventory.enabled, enabled);
+    wake_names(inventory.disabled, disabled);
+    wake_names(inventory.unavailable, unavailable);
+    snprintf(value, size, "enabled [%s], disabled [%s], unavailable [%s]",
+             enabled, disabled, unavailable);
+}
+
+const char *power_lid_filter_status(void)
+{
+    const char *reason = lid_wake_skip_reason(power_battery());
+    return reason ? reason : "eligible on lid close";
+}
+
+static time_t battery_alarm(struct battery battery, time_t now, time_t deadline)
+{
+    // Each alarm exits suspend and may require a fresh hybrid snapshot. Keep
+    // the short safety interval near empty or when a gauge is unreadable.
+    if (!battery.present) return deadline;
+    int minutes = battery.capacity > 75 ? 120 : battery.capacity > 50 ? 60 :
+                  battery.capacity > 30 ? 30 :
+                  battery.capacity > 15 ? 15 : 5;
+    time_t check = now + minutes * 60;
+    return check < deadline ? check : deadline;
 }
 
 time_t power_uptime(void)
@@ -217,91 +308,176 @@ static int close_with_result(int fd, int result)
     return result;
 }
 
-static int write_sleep_state(const char *state)
+// Both clocks count work saving a snapshot and resuming devices. Only
+// CLOCK_BOOTTIME includes time suspended. This is not hardware residency.
+static int64_t suspended_ms(void)
 {
-    if (sleep_lease_fd >= 0) {
-        struct pollfd lease = {.fd = sleep_lease_fd, .events = POLLIN};
-        // Any data or disconnect after the acknowledgment invalidates the lease.
-        int ready = poll(&lease, 1, 0);
-        if (ready != 0) {
-            if (ready > 0) errno = ECANCELED;
-            return -1;
-        }
-    }
-    time_t started = power_uptime();
-    int result = power_write(POWER_STATE, state);
-    if (result == 0) {
-        char irq[32] = "unavailable";
-        power_read("/sys/power/pm_wakeup_irq", irq, sizeof(irq));
-        int fd = open("/run/planux-last-wake.new",
-                      O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
-        if (fd >= 0) {
-            int written = dprintf(fd, "%s after %lld seconds, IRQ %s\n",
-                                  state[0] == 'm' ? "memory sleep" : "disk sleep",
-                                  (long long)(power_uptime() - started), irq);
-            if (close(fd) == 0 && written >= 0)
-                rename("/run/planux-last-wake.new", "/run/planux-last-wake");
-        }
-    }
-    return result;
+    struct timespec boot, awake;
+    clock_gettime(CLOCK_BOOTTIME, &boot);
+    clock_gettime(CLOCK_MONOTONIC, &awake);
+    return ((int64_t)(boot.tv_sec - awake.tv_sec) * 1000000000 +
+            boot.tv_nsec - awake.tv_nsec) / 1000000;
 }
 
-static int hibernate(const char *mode)
+static void record_status(const char *path, const char *tmp, const char *line)
 {
-    if (!power_can_hibernate()) {
-        errno = ENODEV;
+    int error = errno;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+    if (fd >= 0) {
+        size_t len = strlen(line);
+        ssize_t n = write(fd, line, len);
+        if (close(fd) || n != (ssize_t)len || rename(tmp, path)) unlink(tmp);
+    }
+    errno = error;
+}
+
+void power_lid_status(const char *stage, int error)
+{
+    int saved = errno;
+    char line[512];
+    snprintf(line, sizeof(line), "uptime %llds: %s%s%s\n", (long long)power_uptime(),
+             stage, error ? ": " : "", error ? strerror(error) : "");
+    record_status(LAST_LID, LAST_LID ".new", line);
+    errno = saved;
+}
+
+enum sleep_target { MEMORY, HYBRID, DISK };
+
+struct wake_report {
+    const char *kind;
+    char modes[64];
+    time_t uptime;
+    int64_t duration;
+    int64_t returned_us, active_us;
+};
+
+static int64_t awake_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+static void record_wake(const struct wake_report *wake, int64_t notified_us)
+{
+    if (!wake->kind) return;
+    char irq[32] = "", line[384], dispatch[64] = "";
+    power_read("/sys/power/pm_wakeup_irq", irq, sizeof(irq));
+    // This measures the handoff to the compositor, not panel readiness.
+    if (notified_us >= wake->returned_us)
+        snprintf(dispatch, sizeof(dispatch), ", lock notified +%lld us",
+                 (long long)(notified_us - wake->returned_us));
+    snprintf(line, sizeof(line), "uptime %llds: %s%s%s, suspended %lld ms, IRQ %s, entry+resume %lld ms%s\n",
+             (long long)wake->uptime, wake->kind, wake->modes[0] ? " " : "", wake->modes,
+             (long long)(wake->duration > 0 ? wake->duration : 0), irq[0] ? irq : "unavailable",
+             (long long)(wake->active_us / 1000), dispatch);
+    record_status(LAST_WAKE, LAST_WAKE ".new", line);
+}
+
+static int lease_valid(void)
+{
+    if (sleep_lease_fd < 0) return 1;
+    struct pollfd lease = {.fd = sleep_lease_fd, .events = POLLIN};
+    // Any data or disconnect after the acknowledgment invalidates the lease.
+    int ready;
+    do ready = poll(&lease, 1, 0); while (ready < 0 && errno == EINTR);
+    if (ready != 0) errno = ECANCELED;
+    return ready == 0;
+}
+
+static int enter_sleep(enum sleep_target target, struct wake_report *report,
+                       power_lid_check lid_closed, void *lid)
+{
+    if (target != MEMORY) {
+        if (!power_can_hibernate()) {
+            errno = ENODEV;
+            return -1;
+        }
+        if (power_write(POWER_DISK, target == HYBRID ? "suspend\n" : "shutdown\n") < 0)
+            return -1;
+    }
+    struct wake_report wake = {0};
+    if (target != DISK) power_read("/sys/power/mem_sleep", wake.modes, sizeof(wake.modes));
+    // Checking swap and selecting the disk mode may have taken time. Some
+    // firmwares update SW_LID without incrementing the global wakeup count.
+    if (lid_closed && !lid_closed(lid, 0)) {
+        errno = ECANCELED;
         return -1;
     }
-    if (power_write(POWER_DISK, mode) < 0) return -1;
-    return write_sleep_state("disk\n");
+    if (!lease_valid()) return -1;
+    // Do not associate a failed attempt's IRQ with a prior successful wake.
+    if (report) *report = (struct wake_report){0};
+    int64_t started = suspended_ms();
+    int64_t entered_us = awake_us();
+    int result = power_write(POWER_STATE, target == MEMORY ? "mem\n" : "disk\n");
+    if (result == 0) {
+        wake.returned_us = awake_us();
+        wake.active_us = wake.returned_us - entered_us;
+        wake.duration = suspended_ms() - started;
+        wake.uptime = power_uptime();
+        wake.kind = target == MEMORY ? "memory" : target == HYBRID ? "hybrid" : "disk";
+        if (report) *report = wake;
+        else record_wake(&wake, -1);
+    }
+    return result;
 }
 
 int power_suspend(void)
 {
     int fd = lock_transition();
     if (fd < 0) return -1;
-    int result = power_can_hibernate() ? hibernate("suspend\n") :
-                                         write_sleep_state("mem\n");
-    return close_with_result(fd, result);
+    return close_with_result(fd, enter_sleep(power_can_hibernate() ? HYBRID : MEMORY,
+                                             NULL, NULL, NULL));
 }
 
 int power_hibernate(void)
 {
     int fd = lock_transition();
     if (fd < 0) return -1;
-    return close_with_result(fd, hibernate("shutdown\n"));
+    return close_with_result(fd, enter_sleep(DISK, NULL, NULL, NULL));
 }
 
-static int suspend_once(int save_first, int (*lid_closed)(void *), void *lid)
+static int suspend_once(enum sleep_target target, power_lid_check lid_closed, void *lid,
+                        struct wake_report *report)
 {
+    if (!lease_valid()) return SUSPEND_FAILED;
     char restores_before[32], restores_after[32];
-    if (save_first && power_read(POWER_RESTORES, restores_before,
-                                 sizeof(restores_before)) < 0)
+    if (target != MEMORY && power_read(POWER_RESTORES, restores_before,
+                                      sizeof(restores_before)) < 0)
         return SUSPEND_FAILED;
     char count[32];
-    // Abort this attempt if a new wake event arrives after checking the lid.
+    // Guard the final disk transition too. A failed read on a kernel with
+    // wakeup_count must never silently disable the open-lid race check.
     int have_count = power_read("/sys/power/wakeup_count", count, sizeof(count)) == 0;
-    if (lid_closed && !lid_closed(lid)) return SUSPEND_CANCELED;
+    if (!have_count && errno != ENOENT)
+        return errno == EINTR || errno == EAGAIN ? SUSPEND_INTERRUPTED : SUSPEND_FAILED;
+    if (lid_closed && !lid_closed(lid, 0)) return SUSPEND_CANCELED;
     if (have_count && power_write("/sys/power/wakeup_count", count) < 0) {
         if (errno == EINVAL || errno == EBUSY || errno == EAGAIN || errno == EINTR)
             return SUSPEND_INTERRUPTED;
         return SUSPEND_FAILED;
     }
-    int result = save_first ? hibernate("suspend\n") :
-                              write_sleep_state("mem\n");
-    if (result < 0) {
+    if (lid_closed && !lid_closed(lid, 0)) return SUSPEND_CANCELED;
+    if (enter_sleep(target, report, lid_closed, lid) < 0) {
         if (errno == EBUSY || errno == EAGAIN || errno == EINTR)
             return SUSPEND_INTERRUPTED;
         return SUSPEND_FAILED;
     }
-    if (save_first && power_read(POWER_RESTORES, restores_after,
-                                 sizeof(restores_after)) == 0 &&
-        strcmp(restores_before, restores_after) != 0)
-        return RESTORED_FROM_DISK;
+    if (target != MEMORY) {
+        if (!power_read(POWER_RESTORES, restores_after, sizeof(restores_after)) &&
+            *restores_before && *restores_after && strcmp(restores_before, restores_after))
+            return RESTORED_FROM_DISK;
+        // A successful write can return after the transition was aborted.
+        if (target == DISK) {
+            errno = EIO;
+            return SUSPEND_FAILED;
+        }
+    }
     return WOKE_EARLY;
 }
 
-static int suspend_until(time_t deadline, int (*lid_closed)(void *), void *lid)
+static int suspend_until(enum sleep_target target, time_t deadline, power_lid_check lid_closed, void *lid,
+                         struct wake_report *report)
 {
     int timer = timerfd_create(CLOCK_BOOTTIME_ALARM, TFD_NONBLOCK | TFD_CLOEXEC);
     if (timer < 0) return ALARM_UNAVAILABLE;
@@ -313,67 +489,235 @@ static int suspend_until(time_t deadline, int (*lid_closed)(void *), void *lid)
         close(timer);
         return ALARM_UNAVAILABLE;
     }
-    int result = suspend_once(1, lid_closed, lid);
+    int result = suspend_once(target, lid_closed, lid, report);
     if (result == WOKE_EARLY && power_uptime() >= deadline)
         result = WOKE_AT_DEADLINE;
     return close_with_result(timer, result);
 }
 
-int power_suspend_later(int (*lid_closed)(void *), void *lid)
+struct lid_report {
+    time_t start;
+    int64_t initial_sleep;
+    struct energy_sample initial;
+    unsigned wakes;
+    unsigned early_wakes;
+    char first_early[224];
+    const char *disk_reason;
+    int save_error;
+    struct lid_wake_guard guard;
+};
+
+// A normal lid open replaces pm_wakeup_irq. Save the first earlier IRQ while
+// it is still available, after allowing the switch and firmware to settle.
+// IRQs can be shared. Handler names are evidence, not device attribution.
+static void note_closed_wake(struct lid_report *lid, const struct wake_report *wake)
+{
+    if (lid->early_wakes++) return;
+    char irq[32], path[80], actions[96] = "";
+    if (power_read("/sys/power/pm_wakeup_irq", irq, sizeof(irq)) ||
+        !*irq || !strcmp(irq, "0") || irq[strspn(irq, "0123456789")]) {
+        strcpy(irq, "unavailable");
+    } else {
+        snprintf(path, sizeof(path), "/sys/kernel/irq/%s/actions", irq);
+        power_read(path, actions, sizeof(actions));
+    }
+    snprintf(lid->first_early, sizeof(lid->first_early),
+             "uptime %llds, suspended %lld ms, IRQ %s%s%s", (long long)wake->uptime,
+             (long long)(wake->duration > 0 ? wake->duration : 0), irq,
+             *actions ? ", handlers: " : "", actions);
+}
+
+static void finish_lid(const struct lid_report *lid, const char *stage, int error)
+{
+    char line[384], filtered[40], failed[40], restore[40];
+    // Keep the last incident across clean re-suspends and daemon retries.
+    // Publish only after the compositor has been released.
+    if (lid->early_wakes) {
+        snprintf(line, sizeof(line), "early wakes %u, first at %s\n",
+                 lid->early_wakes, lid->first_early);
+        record_status(LAST_CLOSED_WAKE, LAST_CLOSED_WAKE ".new", line);
+    }
+    const struct lid_wake_guard *guard = &lid->guard;
+    wake_names(guard->filtered, filtered);
+    wake_names(guard->failed, failed);
+    wake_names(guard->restore_failed, restore);
+    snprintf(line, sizeof(line), "%s%s%s%s%s%s%s%s%s%s%s", stage,
+             lid->disk_reason ? ", disk trigger: " : "", lid->disk_reason ? lid->disk_reason : "",
+             lid->save_error ? ", RAM fallback after: " : "", lid->save_error ? strerror(lid->save_error) : "",
+             guard->filtered ? ", wake filtered: " : "", guard->filtered ? filtered : "",
+             guard->failed ? ", filter failed: " : "", guard->failed ? failed : "",
+             guard->restore_failed ? ", restore failed: " : "", guard->restore_failed ? restore : "");
+    power_lid_status(line, error);
+}
+
+static void lid_resumed(int restored, const struct lid_report *lid)
+{
+    char message[224], drain[96] = "";
+    time_t elapsed = power_uptime() - lid->start;
+    int64_t duration = suspended_ms() - lid->initial_sleep;
+    const struct energy_sample *initial = &lid->initial;
+    if (initial->source[0]) {
+        struct energy_sample final = {0};
+        read_battery(&final);
+        if (!strcmp(final.source, initial->source) && final.uwh < initial->uwh) {
+            long drop = initial->uwh - final.uwh;
+            // Two readings cover entry and resume too. Avoid extrapolating
+            // short samples, disk restores or multiple wake cycles.
+            if (!restored && lid->wakes == 1 && duration >= 600000 && elapsed >= 600 &&
+                final.uwh > 0)
+                snprintf(drain, sizeof(drain), ", battery drop %ld uWh (~%.0f mW over lid interval)",
+                         drop, drop * 3.6 / elapsed);
+            else
+                snprintf(drain, sizeof(drain), ", battery drop %ld uWh", drop);
+        }
+    }
+    snprintf(message, sizeof(message), "%s, wakes %u, elapsed %lld s, suspended %lld ms%s",
+             restored ? "restored from disk" : "resumed", lid->wakes, (long long)elapsed,
+             (long long)(duration > 0 ? duration : 0), drain);
+    finish_lid(lid, message, 0);
+}
+
+int power_suspend_later(power_lid_check lid_closed, void *lid)
+{
+    return power_suspend_by(lid_closed, lid, 0);
+}
+
+int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline)
 {
     int fd = lock_transition();
-    if (fd < 0) return -1;
+    if (fd < 0) {
+        if (lid_closed) power_lid_status("sleep transition unavailable", errno);
+        return -1;
+    }
+    if (lid_closed) power_lid_status("closed, preparing to sleep", 0);
     int result = 0;
-    time_t deadline = power_uptime() + power_delay();
+    struct lid_report cycle = {.start = power_uptime(), .initial_sleep = suspended_ms()};
+    if (!deadline) deadline = cycle.start + power_delay();
     int can_save = power_can_hibernate(), rapid_wakes = 0;
-
-    while (!lid_closed || lid_closed(lid)) {
-        struct battery battery = power_battery();
+    struct battery battery = read_battery(lid_closed ? &cycle.initial : NULL);
+    struct wake_report report = {0};
+    while (!lid_closed || lid_closed(lid, 0)) {
         time_t now = power_uptime();
-        if (can_save && (now >= deadline || battery.critical)) {
-            if (!lid_closed || lid_closed(lid))
-                result = hibernate("shutdown\n") < 0 ? -1 : 1;
-            break;
-        }
-        time_t wake = deadline;
-        if (battery.present && now + BATTERY_CHECK_SECONDS < wake)
-            wake = now + BATTERY_CHECK_SECONDS;
-        int slept = can_save ? suspend_until(wake, lid_closed, lid) :
-                              suspend_once(0, lid_closed, lid);
+        int reserve = lid_closed ? battery.lid_reserve : battery.critical;
+        int disk = can_save && (now >= deadline || reserve);
+        if (disk && !cycle.disk_reason) cycle.disk_reason = reserve ? "battery reserve" : "deadline";
+        // Suppress the first accidental wake too. Re-evaluate before each
+        // retry because power, displays and attached devices may have changed.
+        if (disk) release_lid_wake(&cycle.guard);
+        else if (lid_closed && lease_valid()) prepare_lid_wake(&cycle.guard, battery);
+        time_t wake = battery_alarm(battery, now, deadline);
+        int slept = disk ? suspend_once(DISK, lid_closed, lid, &report) :
+                    can_save ? suspend_until(HYBRID, wake, lid_closed, lid, &report) :
+                               suspend_once(MEMORY, lid_closed, lid, &report);
         if (slept == ALARM_UNAVAILABLE) {
-            // Keep the disk snapshot even if the system cannot wake on a timer.
-            slept = suspend_once(1, lid_closed, lid);
+            // On battery the next check is not guaranteed. Save and power
+            // down now rather than relying on the user to reopen in time.
+            if (lid_closed && battery.discharging && !battery.external_power) {
+                deadline = now;
+                cycle.disk_reason = "wake timer unavailable";
+                continue;
+            }
+            slept = suspend_once(HYBRID, lid_closed, lid, &report);
+        }
+        int ram_fallback = 0;
+        if (slept == SUSPEND_FAILED && disk && lid_closed && errno != ECANCELED) {
+            // Never power off after a failed save. Spend the retry interval
+            // asleep and keep the original deadline, lock and open veto.
+            cycle.save_error = errno ? errno : EIO;
+            if (!lid_closed(lid, LID_SETTLE_MS)) break;
+            if (!lease_valid()) {
+                result = -1;
+                break;
+            }
+            battery = power_battery();
+            prepare_lid_wake(&cycle.guard, battery);
+            deadline = power_uptime();
+            disk = 0;
+            ram_fallback = 1;
+            slept = suspend_until(MEMORY, deadline + DISK_RETRY_SECONDS, lid_closed, lid, &report);
+            if (slept == ALARM_UNAVAILABLE)
+                slept = suspend_once(MEMORY, lid_closed, lid, &report);
         }
         if (slept == RESTORED_FROM_DISK) {
             result = 1;
+            cycle.wakes++;
             break;
+        }
+        if (slept == SUSPEND_CANCELED) break;
+        int error = errno;
+        if (slept == WOKE_AT_DEADLINE || slept == WOKE_EARLY) cycle.wakes++;
+        // Include timed wakes and the last rapid wake before disk sleep.
+        // The callback returns immediately for an already open lid.
+        int fallback = slept == SUSPEND_FAILED && !disk && !ram_fallback && can_save && lid_closed &&
+                       error != ECANCELED;
+        int settle = slept == SUSPEND_FAILED && !fallback ? 0 : LID_SETTLE_MS;
+        // A long suspend may resume the input device after the alarm or
+        // power controller. An open event ends this wait immediately.
+        if ((slept == WOKE_EARLY || slept == WOKE_AT_DEADLINE) && report.duration >= 30000)
+            settle = LID_LONG_WAKE_MS;
+        if (lid_closed && !lid_closed(lid, settle)) break;
+        if (lid_closed && slept == WOKE_EARLY) note_closed_wake(&cycle, &report);
+        if (slept == WOKE_AT_DEADLINE || (lid_closed && !disk &&
+            (slept == WOKE_EARLY || slept == SUSPEND_INTERRUPTED))) {
+            battery = power_battery();
+            if (!battery.discharging || battery.external_power) cycle.initial.source[0] = 0;
         }
         if (slept == WOKE_AT_DEADLINE) {
             rapid_wakes = 0;
             continue;
         }
-        if (lid_closed && lid_closed(lid) &&
-            (slept == WOKE_EARLY || slept == SUSPEND_INTERRUPTED)) {
-            // Avoid repeatedly sleeping and immediately waking with the lid closed.
-            if (slept == WOKE_EARLY && power_uptime() - now >= 3)
+        if (lid_closed && !disk && (slept == WOKE_EARLY || slept == SUSPEND_INTERRUPTED)) {
+            if (slept == WOKE_EARLY && report.duration >= 3000)
                 rapid_wakes = 0;
-            else if (rapid_wakes < 3)
-                rapid_wakes++;
-            if (rapid_wakes >= 3 && can_save) {
+            else ++rapid_wakes;
+            if (rapid_wakes >= 3) {
+                if (!can_save || ram_fallback) {
+                    // Release the lease and let powerd wait on the actual lid
+                    // instead of holding the lock through a long blind sleep.
+                    errno = EAGAIN;
+                    result = -1;
+                    break;
+                }
                 fprintf(stderr, "Planux: repeated wake events; saving session to disk\n");
+                cycle.disk_reason = "repeated wakes";
                 deadline = power_uptime();
-            } else {
-                sleep(rapid_wakes >= 3 ? 10 : 1);
             }
             continue;
         }
-        if (slept == SUSPEND_FAILED && can_save && lid_closed && lid_closed(lid)) {
+        if (fallback) {
             fprintf(stderr, "Planux: suspend failed; saving session to disk\n");
-            result = hibernate("shutdown\n") < 0 ? -1 : 1;
-        } else if (slept == SUSPEND_FAILED || slept == SUSPEND_INTERRUPTED) {
+            cycle.disk_reason = "hybrid sleep failed";
+            deadline = power_uptime();
+            continue;
+        }
+        if (slept == SUSPEND_FAILED || slept == SUSPEND_INTERRUPTED) {
+            errno = error;
             result = -1;
         }
         break;
     }
+    int error = errno;
+    // Only the final wake/cancel may release the lease. Let the compositor
+    // re-verify its lock frame while we query the EC and write diagnostics.
+    // The owner in powerd still closes the descriptor on return.
+    int64_t notified_us = -1;
+    if (lid_closed && sleep_lease_fd >= 0 && !shutdown(sleep_lease_fd, SHUT_RDWR) && result >= 0)
+        notified_us = awake_us();
+    release_lid_wake(&cycle.guard);
+    if (cycle.guard.restore_failed)
+        fprintf(stderr, "Planux: unable to restore one or more lid wake settings\n");
+    record_wake(&report, notified_us);
+    if (lid_closed) {
+        if (result < 0) {
+            const char *reason = rapid_wakes >= 3 && !can_save ? "repeated rapid wakes or interruptions" :
+                                 error == ECANCELED ? "lock confirmation lost" : "sleep failed";
+            finish_lid(&cycle, reason, error);
+        } else if (cycle.wakes) {
+            lid_resumed(result > 0, &cycle);
+        } else {
+            finish_lid(&cycle, "sleep canceled", 0);
+        }
+    }
+    errno = error;
     return close_with_result(fd, result);
 }

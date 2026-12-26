@@ -18,6 +18,7 @@
 #include <QStringList>
 #include <QVector>
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 namespace PlanuxDisplay {
@@ -75,12 +76,37 @@ inline bool stableProbe(const QByteArray &before, const QByteArray &after,
 }
 
 struct ProbeRetry {
-    int failures = 0;
-    int nextDelay() {
+    // Resume may precede the panel or the dock. A normal hotplug retains
+    // its own shorter budget. Neither path retries indefinitely.
+    int nextDelay(bool waking = false) {
+        if (resume != waking) {
+            reset();
+            resume = waking;
+        }
+        if (waking) {
+            static constexpr int delays[] = {80, 160, 320, 640, 1200, 1600, 2000, 2000};
+            return failures < std::size(delays) ? delays[failures++] : 0;
+        }
         if (failures >= 4) return 0;
         return 150 << failures++;
     }
-    void reset() { failures = 0; }
+    // Preserve the last group during a short gap in enumeration, then let
+    // the normal no-display state wait for a genuinely disconnected panel.
+    int missingPanelDelay() {
+        return resume && failures >= 3 ? 0 : nextDelay(true);
+    }
+    // Coalesce a burst of DRM notifications into one earlier probe. Never
+    // postpone an already imminent probe or allow a flood to drain the budget.
+    int afterHotplug(int remaining) {
+        if (!resume || expedited || remaining <= 80) return 0;
+        expedited = true;
+        return 80;
+    }
+    void reset() { failures = 0; resume = expedited = false; }
+private:
+    unsigned failures = 0;
+    bool resume = false;
+    bool expedited = false;
 };
 
 class FlipRecovery {
