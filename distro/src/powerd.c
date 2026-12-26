@@ -5,6 +5,7 @@
 #include "idle-epp.h"
 #include "idle-placement.h"
 #include "desktop-account.h"
+#include "sleep-peer.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -61,19 +62,8 @@ static volatile sig_atomic_t stopping, wake_requested;
 static int trusted_compositor(int fd)
 {
     const struct passwd *account = desktop_account();
-    struct ucred peer;
-    socklen_t size = sizeof(peer);
-    if (!account || account->pw_uid == 0 ||
-        getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) < 0 ||
-        size != sizeof(peer) || peer.uid != account->pw_uid || peer.pid <= 0)
-        return 0;
-    char path[64];
-    snprintf(path, sizeof(path), "/proc/%ld/exe", (long)peer.pid);
-    struct stat running, installed;
-    if (stat(path, &running) < 0) return 0;
-    return stat("/usr/bin/plaos-desktop-compositor", &installed) == 0 &&
-        S_ISREG(installed.st_mode) && installed.st_uid == 0 && !(installed.st_mode & 022) &&
-        running.st_dev == installed.st_dev && running.st_ino == installed.st_ino;
+    return account && account->pw_uid &&
+        sleep_peer_is(fd, account->pw_uid, "/usr/bin/plaos-desktop-compositor");
 }
 
 static int has_bit(const unsigned long *bits, unsigned int bit)
@@ -196,15 +186,27 @@ static int wait_lock(int fd, struct lid_watch *lid)
     return -1;
 }
 
-static int request_lock(struct lid_watch *lid)
+static int request_lock(struct lid_watch *lid, int *greeter)
 {
     struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = DESKTOP_LOCK_SOCKET};
+    *greeter = 0;
     int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     int error;
-    if (connect(fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
+    int connected = connect(fd, (struct sockaddr *)&address, sizeof(address));
+    /* The installed login broker can vouch for a closed lid before the
+     * desktop exists. Never bypass a connected, slow or untrusted desktop. */
+    if (connected < 0 && lid && (errno == ENOENT || errno == ECONNREFUSED)) {
+        close(fd);
+        fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        if (fd < 0) return -1;
+        address = (struct sockaddr_un){.sun_family = AF_UNIX, .sun_path = GREETER_SLEEP_SOCKET};
+        connected = connect(fd, (struct sockaddr *)&address, sizeof(address));
+        *greeter = 1;
+    }
+    if (connected < 0) {
         error = errno;
-    } else if (!trusted_compositor(fd)) {
+    } else if (!(*greeter ? sleep_peer_is(fd, 0, GREETER_BROKER) : trusted_compositor(fd))) {
         error = EACCES;
     } else {
         if (wait_lock(fd, lid) >= 0) return fd;
@@ -219,7 +221,8 @@ static int sleep_with_lock(int required, enum sleep_request request, struct lid_
 {
     if (lid && !still_closed(lid, 0)) return 0;
     if (lid && required) power_lid_status("closed, waiting for desktop lock", 0);
-    int lease = required ? request_lock(lid) : -1;
+    int greeter = 0;
+    int lease = required ? request_lock(lid, &greeter) : -1;
     if (required && lease < 0) {
         int error = errno;
         if (lid && !still_closed(lid, 0)) {
@@ -232,7 +235,10 @@ static int sleep_with_lock(int required, enum sleep_request request, struct lid_
         errno = error;
         return -1;
     }
-    if (lease >= 0)
+    if (lease >= 0 && greeter) {
+        power_lid_status("closed, login screen confirmed", 0);
+        fprintf(stderr, "Planux: login broker holding desktop startup for lid sleep\n");
+    } else if (lease >= 0)
         fprintf(stderr, "Planux: all active displays presented the lock screen\n");
     power_set_sleep_lease(lease);
     int result;

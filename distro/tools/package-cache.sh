@@ -142,6 +142,7 @@ refresh_desktop() {
       planux-refind) refresh_package "$package" "$recipe" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-OnDark.svg")" ;;
       planux-greeter) refresh_package "$package" "$recipe" "$style" \
+        "$(input_digest "$source_dir/src/sleep-peer.h")" \
         "$(input_digest "$source_dir/../3rdparty/plaos/linux-desktop/greeter-compositor")" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-Intro.svg")" ;;
       planux-remote-desktop) refresh_package "$package" "$recipe" "$freerdp_inputs" "$qt" \

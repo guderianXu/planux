@@ -837,6 +837,14 @@ discharging system battery at 8% or less, triggers disk hibernation.
 After a disk save error, the lid policy attempts RAM suspend and arms a
 two-minute retry when possible. RAM alone cannot survive loss of power.
 
+At the installed login screen the login broker can acknowledge a lid
+close before the desktop exists. While the power daemon holds that
+connection the broker rejects login submissions and defers desktop
+startup. An active desktop must still present its lock screen. The
+installer and initial account setup never issue login-screen sleep
+acknowledgments. Run `bash distro/tests/greeter-sleep.sh` to exercise
+the two endpoints in a private namespace without suspending the machine.
+
 If a device wakes the laptop while the lid is still closed, Planux tries
 to put it back to sleep. Three rapid wakes or interrupted sleep attempts
 trigger disk hibernation when resume swap is available. For transport,
@@ -850,9 +858,10 @@ request and the first IRQ of the last early wake sequence. Shared IRQs
 can have several handlers. Normal opens and battery alarms do not replace
 that early-wake record.
 
-For this policy on physical hardware, use a dedicated swap partition and
-pass its device or `PARTUUID` as `resume=` on the kernel command line.
-The storage driver for that partition must be built into the kernel so
+For a dedicated swap partition, pass its device or `PARTUUID` as `resume=`
+on the kernel command line. For a managed swap file, the updater sets the
+root partition and the physical page offset on the new boot entry.
+The storage driver must be built into the kernel so
 the early boot can restore the image before mounting the system disks.
 Without an active resume swap, closing the lid can still suspend to memory.
 Firmware lid wake and device recovery need validation on the target laptop.

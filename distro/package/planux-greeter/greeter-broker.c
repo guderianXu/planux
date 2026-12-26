@@ -1,10 +1,12 @@
 #define _GNU_SOURCE
 #include "greeter-policy.h"
 #include "desktop-account.h"
+#include "sleep-peer.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <poll.h>
 #include <pwd.h>
 #include <security/pam_appl.h>
 #include <shadow.h>
@@ -153,9 +155,93 @@ static enum greeter_result attempt(char *packet, size_t size, enum greeter_mode 
     return pam_check(password, GREETER_LOGIN) ? GREETER_ACCEPTED : GREETER_REJECTED;
 }
 
-static int serve(int fd, enum greeter_mode mode)
+/* Only the installed login broker may represent an idle login screen.
+ * No leases are granted during the installer, account setup or PAM work.
+ * /run is root-owned. A crashed broker can leave a dead socket there. */
+static int sleep_listener(void)
+{
+    const struct sockaddr_un address = {
+        .sun_family = AF_UNIX, .sun_path = GREETER_SLEEP_SOCKET
+    };
+    struct stat st;
+    if (!lstat(GREETER_SLEEP_SOCKET, &st)) {
+        if (!S_ISSOCK(st.st_mode) || st.st_uid || (st.st_mode & 077)) {
+            errno = EACCES;
+            return -1;
+        }
+        int probe = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        if (probe < 0) return -1;
+        int stale = connect(probe, (const struct sockaddr *)&address, sizeof(address)) < 0 &&
+                    errno == ECONNREFUSED;
+        close(probe);
+        if (!stale) {
+            errno = EADDRINUSE;
+            return -1;
+        }
+        if (unlink(GREETER_SLEEP_SOCKET) < 0) return -1;
+    } else if (errno != ENOENT) {
+        return -1;
+    }
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    mode_t mask = umask(0177);
+    int result = bind(fd, (const struct sockaddr *)&address, sizeof(address));
+    int error = errno;
+    umask(mask);
+    if (!result) {
+        if (listen(fd, 1) == 0) return fd;
+        error = errno;
+        unlink(GREETER_SLEEP_SOCKET);
+    }
+    close(fd);
+    errno = error;
+    return -1;
+}
+
+/* Do not carry a login submission across a sleep boundary. Before granting
+ * the lease an already pending login wins. Once granted, reject requests
+ * until powerd releases it, without entering PAM or starting the desktop. */
+static int wait_for_login(int auth, int listener)
+{
+    int lease = -1;
+    for (;;) {
+        struct pollfd fds[] = {{auth, POLLIN, 0}, {lease < 0 ? listener : lease, POLLIN, 0}};
+        int ready = poll(fds, 2, -1);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready < 0 || (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL))) break;
+        if (lease >= 0) {
+            if (fds[0].revents) {
+                const char denied = GREETER_REJECTED;
+                if (recv(auth, NULL, 0, MSG_TRUNC | MSG_DONTWAIT) <= 0 ||
+                    send(auth, &denied, 1, MSG_NOSIGNAL | MSG_DONTWAIT) != 1)
+                    break;
+            }
+            if (fds[1].revents) {
+                close(lease);
+                lease = -1;
+            }
+            continue;
+        }
+        if (fds[0].revents) return 0;
+        if (fds[1].revents != POLLIN) break;
+        int peer = accept4(listener, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (peer < 0) {
+            if (errno == EAGAIN || errno == EINTR || errno == ECONNABORTED) continue;
+            break;
+        }
+        if (sleep_peer_is(peer, 0, POWER_DAEMON) && send(peer, "L", 1, MSG_NOSIGNAL) == 1)
+            lease = peer;
+        else
+            close(peer);
+    }
+    if (lease >= 0) close(lease);
+    return -1;
+}
+
+static int serve(int fd, enum greeter_mode mode, int listener)
 {
     for (;;) {
+        if (listener >= 0 && wait_for_login(fd, listener) < 0) return 1;
         char packet[GREETER_NAME_MAX + 1 + GREETER_SECRET_MAX + 1];
         ssize_t size = recv(fd, packet, sizeof(packet) - 1, MSG_TRUNC);
         if (size <= 0 || (size_t)size >= sizeof(packet)) {
@@ -302,7 +388,16 @@ int main(void)
     }
     close(wayland);
     close(auth[1]);
-    int result = media ? install_session(auth[0]) : serve(auth[0], mode);
+    int listener = -1;
+    if (!media && mode == GREETER_LOGIN) {
+        listener = sleep_listener();
+        if (listener < 0) perror("Planux: login sleep unavailable");
+    }
+    int result = media ? install_session(auth[0]) : serve(auth[0], mode, listener);
+    if (listener >= 0) {
+        close(listener);
+        unlink(GREETER_SLEEP_SOCKET);
+    }
     close(auth[0]);
     // No unprivileged process can delay transfer to the next compositor.
     kill(child, SIGKILL);

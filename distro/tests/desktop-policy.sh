@@ -245,6 +245,8 @@ echo changed >> "$source_dir/src/init.c"
 check_clean planux-base-dirclean
 echo changed >> "$source_dir/src/desktop-account.h"
 check_clean planux-base-dirclean planux-session-dirclean planux-greeter-dirclean planux-desktop-menu-dirclean
+echo changed >> "$source_dir/src/sleep-peer.h"
+check_clean planux-base-dirclean planux-greeter-dirclean
 echo changed >> "$source_dir/package/planux-nvidia/install.py"
 check_clean planux-nvidia-dirclean
 desktop_ref=next

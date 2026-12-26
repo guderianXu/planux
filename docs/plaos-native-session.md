@@ -37,6 +37,12 @@ PID 1 选择会话，传给 `desktop-preview`。独立的 `planux-session` 包�
 登录、首次设置和安装界面共用这一通道。退出时先停止登录合成器，再释放 seatd，
 认证成功或明确选择试用后才允许启动用户桌面。故障日志见 `/run/plaos-greeter.log`。
 
+已安装系统停在普通登录界面时，合盖由登录代理与电源服务通过
+`/run/planux-greeter-sleep.sock` 协调。两端核验对方的 root 身份和已安装的可执行文件。
+电源服务仅在合盖且桌面锁屏接口缺失或拒绝连接时尝试此通道。已经连接的桌面若未能完成锁屏，
+不会改由登录代理确认。等待验证的登录请求优先于新休眠请求。代理确认休眠后，连接存续期间
+不进入 PAM，也不缓存登录请求供唤醒后重放。安装介质和首次设置不提供此接口。
+
 ## 桌面名称与升级
 
 Planux 在固定版本的源码副本上运行 [prepare-plaos.py](../distro/package/planux-desktop-preview/prepare-plaos.py)，
