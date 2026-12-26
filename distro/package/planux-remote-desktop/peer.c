@@ -30,7 +30,8 @@ static struct {
     size_t bytes, filled;
     BYTE *frame, *last;
     BITMAP_PLANAR_CONTEXT *codec;
-    bool full, waiting, console, resizing;
+    bool full, waiting, console, resizing, suppressed;
+    unsigned pauses, resumes;
     unsigned frames, tiles, events;
 } session = { .display = -1 };
 #include "channels.h"
@@ -179,6 +180,32 @@ static BOOL unicode_key(rdpInput *in, UINT16 flags, UINT16 code)
 static BOOL refresh(rdpContext *ctx, BYTE count, const RECTANGLE_16 *areas)
 { (void)ctx; (void)count; (void)areas; session.full = true; return TRUE; }
 
+// MS-RDPBCGR 3.3.5.11.2: Suppress Output is a client request. FreeRDP
+// 3.30 initializes this slot with the sender, even on a server peer. Leaving
+// it in place echoes the request to mstsc, which rejects it as a protocol error.
+static BOOL suppress_output(rdpContext *ctx, BYTE allow, const RECTANGLE_16 *area)
+{
+    (void)ctx; (void)area;
+    if (!allow) {
+        if (!session.suppressed && ++session.pauses==1)
+            fprintf(stderr,"RDP output paused by client\n");
+        session.suppressed=true;
+    } else {
+        if (session.suppressed && ++session.resumes==1)
+            fprintf(stderr,"RDP output resumed by client\n");
+        session.suppressed=false;
+        // The client may have discarded its surface while minimized.
+        session.full=true;
+    }
+    return TRUE;
+}
+
+static void register_output_callbacks(rdpUpdate *update)
+{
+    update->RefreshRect = refresh;
+    update->SuppressOutput = suppress_output;
+}
+
 static BOOL present(rdpContext *ctx)
 {
     if (ch.surface) {
@@ -290,7 +317,7 @@ static BOOL serve(freerdp_peer *p)
     p->context->input->KeyboardEvent = key;
     p->context->input->UnicodeKeyboardEvent = unicode_key;
     p->context->input->MouseEvent = mouse;
-    p->context->update->RefreshRect = refresh;
+    register_output_callbacks(p->context->update);
     if (!p->Initialize(p)) return FALSE;
     UINT64 next = 0, deadline = 0, first=0, lastSent=0;
     UINT64 started=0, initial=0, captureMs=0, encodeMs=0, readyMs=0;
@@ -310,10 +337,12 @@ static BOOL serve(freerdp_peer *p)
         DWORD displayIndex=n;
         // While flow-controlled, leave the completed readback in its slot.
         // Poll only the transport so a readable frame cannot spin this loop.
-        if (session.waiting && (!ch.surface || atomic_load(&ch.suspendAck) ||
-            ch.serial-atomic_load(&ch.ack)<(ch.pair?4u:2u))) handles[n++]=session.displayReady;
-        DWORD timeout=session.display<0 ? 500 : session.waiting ? 10 : 3;
-        if (ch.surface && !session.waiting && !session.resizing &&
+        bool canRead=!ch.surface || atomic_load(&ch.suspendAck) ||
+                     ch.serial-atomic_load(&ch.ack)<(ch.pair?4u:2u);
+        if (session.displayReady && (session.suppressed || (session.waiting && canRead)))
+            handles[n++]=session.displayReady;
+        DWORD timeout=session.display<0 ? 500 : (session.waiting || session.suppressed) ? 10 : 3;
+        if (ch.surface && !session.waiting && !session.resizing && !session.suppressed &&
             (atomic_load(&ch.suspendAck) || ch.serial-atomic_load(&ch.ack)<(ch.pair?4u:2u))) {
             UINT64 current=GetTickCount64();
             timeout=next>current ? MIN(3u,next-current) : 0;
@@ -327,6 +356,16 @@ static BOOL serve(freerdp_peer *p)
         if (session.resizing) continue;
         if (!channel_step(p->context)) break;
         if (session.resizing) continue;
+        // Keep input and virtual channels alive. A capture requested before
+        // minimization still owns a reply on the display stream. Drain that
+        // one reply below, without presenting it or scheduling another one.
+        if (session.suppressed && !session.waiting) {
+            // With no outstanding capture, readability means the display
+            // has closed (for example, on a greeter to desktop handoff).
+            if (rc==displayIndex && !handoff()) break;
+            next=0;
+            continue;
+        }
         UINT64 now = GetTickCount64();
         if (!first) first=now;
         if (session.events!=recentEvents) {
@@ -343,7 +382,7 @@ static BOOL serve(freerdp_peer *p)
         }
         // Leave time for DVC negotiation before committing a large bitmap.
         if (!ch.surface && now-first<(ch.gfx ? 1200u : 350u)) continue;
-        if (ch.surface && !atomic_load(&ch.suspendAck) &&
+        if (!session.suppressed && ch.surface && !atomic_load(&ch.suspendAck) &&
             ch.serial-atomic_load(&ch.ack)>=(ch.pair?4u:2u) && now-lastSent<350) continue;
         if (!session.waiting && now >= next) {
             if (!request_frame(now,&next,&deadline,&started)) {
@@ -379,6 +418,7 @@ static BOOL serve(freerdp_peer *p)
             if (!session.waiting) continue;
             if (session.filled == session.bytes) {
                 session.waiting = false;
+                if (session.suppressed) { next=0; continue; }
                 UINT64 before=GetTickCount64();
                 captureMs+=before-started;
 #ifdef PLANUX_RDP_INTEL
@@ -433,6 +473,8 @@ static BOOL serve(freerdp_peer *p)
         }
     }
 finished:
+    if (session.pauses)
+        fprintf(stderr,"RDP output pauses=%u resumes=%u\n",session.pauses,session.resumes);
     fprintf(stderr,"RDP timings initial=%llu acked=%llu capture=%llu encode=%llu ms\n",
         (unsigned long long)initial,(unsigned long long)readyMs,
         (unsigned long long)captureMs,(unsigned long long)encodeMs);

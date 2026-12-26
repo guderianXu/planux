@@ -86,4 +86,6 @@ Windows 连接时先经过 CredSSP 网络级身份验证，然后由独立的 PA
 
 ## 验收
 
+使用 Windows 自带的 `mstsc.exe` 直连，最小化两秒再还原，重复三次，切换窗口并检查画面和输入。服务端按 [MS-RDPBCGR 3.3.5.11.2](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/d1ba009d-47b9-440a-b7b2-105a4b063c36) 处理 `Suppress Output`，暂停时保留会话，还原时刷新整幅画面。首次暂停、恢复各记录一次，断开时汇总次数。验收时确认同一条 TCP 连接持续存在，Windows 的 RDPClient 日志没有新增事件 1031 或断开原因 3334。若只在最小化时出现这组错误，检查服务端是否误把客户端的 `0x23` 请求回发。
+
 运行 `bash distro/tests/remote-desktop.sh` 验证会话路由。已安装 FreeRDP 3 服务端和 Qt 6 Gui 开发库时，加 `--with-channels` 可验证尺寸限制、剪贴板请求顺序、位图转换、文件边界、麦克风和分段音频包。运行 `bash distro/tests/plaos-lock.sh`、`bash distro/tests/greeter.sh` 和 `bash distro/tests/greeter-seat.sh` 验证系统认证与座席。实机另行检查从登录界面进入桌面、锁定后重新解锁、断线重连、分辨率变化和不同 UID 并存。

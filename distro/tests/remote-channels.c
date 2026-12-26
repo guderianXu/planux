@@ -3,6 +3,49 @@
 #include "../package/planux-remote-desktop/peer.c"
 #undef main
 #include <assert.h>
+#include <freerdp/transport_io.h>
+
+static unsigned writes;
+static int count_write(rdpTransport *transport, wStream *s)
+{
+    (void)transport;
+    ++writes;
+    size_t n=Stream_GetPosition(s);
+    fprintf(stderr,"unexpected server PDU: bytes=%zu subtype=%02x\n",n,
+            n>=33 ? Stream_Buffer(s)[29] : 0);
+    return (int)n;
+}
+
+static void test_suppress_output(void)
+{
+    assert(winpr_InitializeSSL(WINPR_SSL_INIT_DEFAULT));
+    int sockets[2];
+    assert(!socketpair(AF_UNIX,SOCK_STREAM,0,sockets));
+    freerdp_peer *p=freerdp_peer_new(sockets[0]);
+    assert(p && freerdp_peer_context_new(p));
+    rdpContext *ctx=p->context;
+    assert(freerdp_settings_set_bool(ctx->settings,FreeRDP_SuppressOutput,TRUE));
+    rdpTransportIo io=*freerdp_get_io_callbacks(ctx);
+    io.WritePdu=count_write;
+    assert(freerdp_set_io_callbacks(ctx,&io));
+    register_output_callbacks(ctx->update);
+    RECTANGLE_16 area={.right=959,.bottom=539};
+    for (unsigned i=1;i<=3;i++) {
+        session.full=false;
+        assert(ctx->update->SuppressOutput(ctx,0,NULL));
+        assert(ctx->update->SuppressOutput(ctx,0,NULL));
+        assert(!writes && session.suppressed && session.pauses==i);
+        assert(ctx->update->RefreshRect(ctx,1,&area));
+        assert(session.suppressed);
+        session.full=false;
+        assert(ctx->update->SuppressOutput(ctx,1,&area));
+        assert(!writes && !session.suppressed && session.full && session.resumes==i);
+    }
+    freerdp_peer_context_free(p);
+    freerdp_peer_free(p);
+    close(sockets[1]);
+    puts("RDP minimize/restore without echo passed");
+}
 
 static unsigned requests;
 static UINT request(CliprdrServerContext *ctx, const CLIPRDR_FORMAT_DATA_REQUEST *req)
@@ -26,6 +69,7 @@ static UINT samples(RdpsndServerContext *ctx, const void *buf, size_t frames, UI
 }
 int main(void)
 {
+    test_suppress_output();
     DISPLAY_CONTROL_MONITOR_LAYOUT monitor={.Width=960,.Height=540};
     DISPLAY_CONTROL_MONITOR_LAYOUT_PDU layout={.NumMonitors=1,.Monitors=&monitor};
     layout_changed(NULL,&layout);

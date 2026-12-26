@@ -576,7 +576,7 @@ static bool channel_step(rdpContext *ctx)
             }
         }
     }
-    if (session.waiting) return true;
+    if (session.waiting || session.suppressed) return true;
     UINT32 layout=atomic_exchange(&ch.layout,0);
     if (layout && layout!=((session.width<<16)|session.height)) {
         session.width=layout>>16; session.height=layout&65535;
