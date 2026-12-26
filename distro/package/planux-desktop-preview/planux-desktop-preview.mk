@@ -103,10 +103,8 @@ define PLANUX_DESKTOP_PREVIEW_PATCH_SOURCE
 		$(@D)/linux-desktop/src/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/DisplayArrangement.qml \
 		$(@D)/linux-desktop/qml/PlaosDesktop/
-	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/lock-pam.h \
-		$(@D)/linux-desktop/
 	$(INSTALL) -m 0644 $(addprefix $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/,\
-		native_lock.h native_lock.cpp lock_output.cpp lock_visual.h lock-native.c display_group.cpp display_layout.h display_monitor.cpp idle_refresh.h) \
+		lock-native.c display_group.cpp display_layout.h display_monitor.cpp idle_refresh.h) \
 		$(@D)/linux-desktop/native-session/
 	$(INSTALL) -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/apps/*.qml \
 		$(@D)/linux-desktop/qml/PlaosDesktop/

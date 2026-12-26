@@ -1,6 +1,8 @@
 // Link the real lock controller with a deterministic test PAM service. No
 // system PAM configuration or password database is used.
 #include "native_lock.h"
+#include "lock_power.h"
+#include "lock_crtc.h"
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFile>
@@ -50,17 +52,24 @@ public:
     static void run()
     {
         bool protectedOutput = false, blocked = false, valid = true, failed = false;
-        int receipts = 0;
+        int receipts = 0, blanks = 0, wakes = 0;
+        bool rejectPower = false, rejectRepaint = false;
         PlanuxNativeLock lock({
             [&](bool value) { assert(blocked); protectedOutput = value; },
             [&](int dots, const QString &, bool verify) {
-                assert(protectedOutput && blocked && dots >= 0);
+                assert(protectedOutput && blocked);
+                if (dots == LockPower::Off) { ++blanks; return !rejectPower; }
+                if (dots == LockPower::On) { ++wakes; return !rejectPower; }
+                assert(dots >= 0);
+                if (!verify && rejectRepaint) return false;
                 if (verify) ++receipts;
                 return valid;
             },
             [&] { failed = true; }
         });
         lock.m_account = "planux";
+        lock.m_runtime = qgetenv("XDG_RUNTIME_DIR");
+        lock.m_enabled = "enabled";
         assert(lock.attach([&](bool value) { blocked = value; }));
         auto wait = [](auto done) {
             QElapsedTimer timer;
@@ -152,16 +161,97 @@ public:
         enter("example");
         finish();
         assert(!lock.locked() && !blocked && !protectedOutput && !failed);
-        // Exercise the same script and local SOCK_SEQPACKET client as the menu.
-        QProcess menu;
-        menu.start("/bin/dash", {"linux-desktop/native-session/lock-session"});
-        assert(menu.waitForStarted());
-        wait([&] { return menu.state() == QProcess::NotRunning; });
-        assert(menu.exitCode() == 0 && lock.locked() && lock.m_lease == -1);
+        int menu = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0);
+        strcpy(addr.sun_path, "run/sleep-lock.sock");
+        assert(menu >= 0 && connect(menu, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0);
+        wait([&] { return lock.locked(); });
+        assert(recv(menu, &ack, 1, 0) == 1 && ack == 'L' && lock.m_lease == -1);
+        close(menu);
         enter("x");
         finish();
         assert(!lock.locked());
         assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, ends));
+        assert(lock.m_delays.idle == 0 && lock.m_delays.blank == 5);
+        // QSettings replaces the file on sync. Both updates must arrive
+        // without restarting the seat, including the first file creation.
+        auto setDelay = [&](const QString &name, int seconds) {
+            QSettings prefs(LockPreferences::path(), QSettings::IniFormat);
+            prefs.setValue(name, seconds);
+            prefs.sync();
+            assert(prefs.status() == QSettings::NoError);
+        };
+        setDelay("idleSeconds", 120);
+        wait([&] { return lock.m_idle.isActive() && lock.m_idle.interval() == 120000; });
+        setDelay("blankSeconds", 30);
+        wait([&] { return lock.m_delays.blank == 30; });
+        setDelay("idleSeconds", 0);
+        setDelay("blankSeconds", 5);
+        wait([&] { return !lock.m_idle.isActive() && lock.m_delays.blank == 5; });
+        QProcess background;
+        background.start("/bin/sh", {"-c", "while :; do echo tick; sleep 0.1; done"});
+        assert(background.waitForStarted());
+        const auto pid = background.processId();
+        assert(shortcut() && lock.m_idle.interval() == 5000);
+        key(Qt::Key_X, "x");
+        QThread::msleep(200);
+        LockActivity::notify(LIBINPUT_EVENT_POINTER_MOTION);
+        lock.idleExpired();
+        assert(lock.locked() && !lock.m_blank && !blanks);
+        QElapsedTimer timeout;
+        timeout.start();
+        while (!lock.m_blank && timeout.elapsed() < 7000) {
+            QCoreApplication::processEvents();
+            QThread::msleep(5);
+        }
+        assert(lock.m_blank && timeout.elapsed() >= 4900);
+        assert(blanks == 1 && lock.m_secret.isEmpty() && blocked);
+        assert(background.readAllStandardOutput().count("tick") > 10);
+        QThread::msleep(350);
+        assert(background.waitForReadyRead(1000));
+        assert(background.processId() == pid && !background.readAllStandardOutput().isEmpty());
+        background.terminate();
+        assert(background.waitForFinished(2000));
+        LockActivity::notify(LIBINPUT_EVENT_DEVICE_ADDED);
+        LockActivity::notify(LIBINPUT_EVENT_KEYBOARD_KEY);
+        assert(lock.m_blank && !wakes);
+        key(Qt::Key_X, "x");
+        assert(wakes == 1 && lock.m_secret.isEmpty() && lock.locked());
+        lock.m_delays.blank = 1;
+        lock.schedule();
+        wait([&] { return lock.m_blank; });
+        rejectPower = true;
+        lock.activity();
+        assert(lock.m_blank && blocked && !failed);
+        rejectPower = false;
+        LockActivity::notify(LIBINPUT_EVENT_POINTER_MOTION);
+        assert(!lock.m_blank && lock.locked() && blocked);
+        rejectPower = true;
+        wait([&] { return blanks == 3; });
+        assert(!lock.m_blank && blocked && !failed);
+        rejectPower = false;
+        key(Qt::Key_X, "x");
+        rejectRepaint = true;
+        wait([&] { return !lock.m_idle.isActive(); });
+        assert(lock.m_secret.isEmpty() && lock.locked() && blocked && !failed && blanks == 3);
+        rejectRepaint = false;
+        enter("x");
+        finish();
+        assert(!lock.locked());
+        lock.m_delays = {1, 0};
+        lock.schedule();
+        wait([&] { return lock.locked(); });
+        assert(!lock.m_idle.isActive() && blocked);
+        enter("x");
+        finish();
+        assert(!lock.locked());
+        const LockCrtc::Outputs heads{{7, {1, 2}}, {9, {1}}};
+        int tests = 0, restored = 0;
+        assert(!LockCrtc::setPower(heads, false, [&](int fd, const auto &, bool on, bool test) {
+            if (test) ++tests;
+            if (on) ++restored;
+            return test || on || fd != 9;
+        }));
+        assert(tests == 2 && restored == 2);
         valid = false;
         assert(!lock.request(ends[0]) && failed && blocked && lock.locked());
         assert(recv(ends[1], &ack, 1, 0) == -1 && errno == EAGAIN);

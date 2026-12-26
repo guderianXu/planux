@@ -12,6 +12,11 @@ plan = runpy.run_path(str(TOOL))['plan']
 
 
 class UpdatePlan(unittest.TestCase):
+    def test_installed_update_tools_are_system_changes(self):
+        for path in ('distro/tools/planux-update', 'distro/tools/planux-system-update',
+                     'distro/package/planux-session/update-extract.c'):
+            self.assertEqual(plan([path])['scope'], 'system')
+
     def test_no_runtime_change(self):
         for paths in ([], ['docs/a.md', 'distro/tests/check.sh']):
             self.assertEqual(plan(paths)['scope'], 'none')

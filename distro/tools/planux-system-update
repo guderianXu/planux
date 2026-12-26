@@ -1,0 +1,761 @@
+#!/usr/bin/python3 -I
+"""Planux x86_64 EFI system slots. Never write raw disks or replace the running root."""
+import argparse
+import contextlib
+import ctypes
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import uuid
+
+STORE = Path('/.planux-updates')
+ETC = Path('/etc')
+EFI = Path('/sys/firmware/efi/efivars')
+SYSTEM = ('bin', 'sbin', 'lib', 'libexec', 'usr')
+MIB = 1 << 20
+IMAGE = 'planux-uefi-plaos-nvidia-x86_64.img'
+HELPER = Path(__file__).resolve()
+os.environ['PATH'] = '/usr/sbin:/usr/bin:/sbin:/bin'
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def run(*args):
+    return subprocess.check_output(args, text=True, env={'PATH': os.environ['PATH'], 'LC_ALL': 'C'}).strip()
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def save(path, data):
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(data, f, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(name, path)
+        fd = os.open(path.parent, os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def load(path):
+    return json.loads(path.read_text())
+
+
+def directory(path):
+    require(stat.S_ISDIR(path.lstat().st_mode), f'不是实体目录 {path}')
+    return path
+
+
+def regular(path):
+    require(stat.S_ISREG(path.lstat().st_mode), f'不是普通文件 {path}')
+    return path
+
+
+def inside(root, rel):
+    path = root / rel
+    require(path.parent.resolve().is_relative_to(root.resolve()), f'路径越界 {rel}')
+    return regular(path)
+
+
+def tree(path, skip=None, inaccessible=None):
+    for f in path.iterdir():
+        if f == skip:
+            continue
+        yield f
+        if stat.S_ISDIR(f.lstat().st_mode):
+            try:
+                yield from tree(f, skip, inaccessible)
+            except PermissionError:
+                if inaccessible is None:
+                    raise
+                inaccessible.append(f)
+
+
+def differences(current, system):
+    """Compare actual installed content, never infer a release from Git HEAD."""
+    unreadable = []
+    def index(base):
+        return {p.relative_to(base): p for d in SYSTEM
+                for p in tree(directory(base / d), base / 'usr/local', unreadable)}
+    before, after = index(current), index(system)
+    changed = []
+    for name in before.keys() & after.keys():
+        a, b = before[name], after[name]
+        try:
+            first, second = a.lstat(), b.lstat()
+            if (stat.S_IFMT(first.st_mode) != stat.S_IFMT(second.st_mode)
+                    or stat.S_ISLNK(first.st_mode) and a.readlink() != b.readlink()
+                    or stat.S_ISREG(first.st_mode) and
+                    (first.st_size != second.st_size or digest(a) != digest(b))):
+                changed.append(name)
+        except PermissionError:
+            unreadable.append(a)
+    return {k: sorted(map(str, items)) for k, items in (
+        ('added', after.keys() - before.keys()), ('changed', changed),
+        ('previous_only', before.keys() - after.keys()), ('unreadable', unreadable))}
+
+
+def layout(image):
+    # Never attach a loop device. Only accept this builder's GPT layout.
+    require(regular(image).stat().st_size >= 8002 * MIB, '镜像不完整')
+    with image.open('rb') as f:
+        f.seek(512)
+        hdr = f.read(512)
+        require(hdr[:8] == b'EFI PART' and struct.unpack_from('<QII', hdr, 72) == (2, 128, 128),
+                '不是受支持的 Planux GPT 镜像')
+        esp, root = f.read(128), f.read(128)
+        require(struct.unpack_from('<QQ', esp, 32) == (2048, 133119) and
+                struct.unpack_from('<QQ', root, 32) == (133120, 16386047) and
+                uuid.UUID(bytes_le=root[16:32]) == uuid.UUID('983ce345-d06e-47ee-9c61-7df912fd2f5b'),
+                'EFI 或根分区位置与发行配置不匹配')
+        f.seek(65 * MIB + 1024 + 56)
+        require(f.read(2) == b'\x53\xef', '未找到 ext4 根分区')
+
+
+def kernel_info(system):
+    kernel = inside(system, 'usr/share/planux/install-kernel.efi')
+    with kernel.open('rb') as f:
+        h = f.read(512 + 65536 + 256)
+    pe = int.from_bytes(h[60:64], 'little')
+    require(h[:2] == b'MZ' and h[pe:pe+6] == b'PE\0\0\x64\x86' and h[514:518] == b'HdrS',
+            '缺少 x86_64 EFI 内核')
+    pos = 512 + int.from_bytes(h[526:528], 'little')
+    version = h[pos:].split(b' ', 1)[0].split(b'\0', 1)[0].decode('ascii')
+    require(re.fullmatch(r'[0-9][a-zA-Z0-9._+-]*-uefi[a-zA-Z0-9._+-]*', version), '内核版本无效')
+    modules = f'lib/modules/{version}'
+    for path in ['sbin/init', 'usr/libexec/planux-greeter', 'usr/bin/planux-session',
+                 'usr/libexec/planux-sshd', 'usr/bin/desktop-preview', modules + '/modules.dep']:
+        require(inside(system, path).stat().st_size, f'缺少 {path}')
+    for name in ('nvidia', 'nvidia-modeset', 'nvidia-drm', 'nvidia-uvm'):
+        module = inside(system, f'{modules}/updates/{name}.ko')
+        require(b'vermagic=' + version.encode() + b' ' in module.read_bytes(), f'{name} 内核版本不匹配')
+    return kernel, version
+
+
+def records(path):
+    rows = [line.split(':') for line in regular(path).read_text().splitlines() if line]
+    result = {row[0]: int(row[2]) for row in rows}
+    require(len(result) == len(rows) and result.get('root') == 0, f'异常账户表 {path.name}')
+    return result
+
+
+def identities(local, defaults):
+    # Never renumber an installed account. This release adds just one locked
+    # service identity. Future changes require a reviewed migration.
+    maps, additions = [], {}
+    for name in ('passwd', 'group'):
+        old, new = records(local / name), records(defaults / name)
+        require('planux' in old and 'planux' in new, '无法确认桌面账户')
+        require(set(new) - set(old) <= {'plaos-display'}, f'{name} 有未支持的新账户')
+        if 'plaos-display' in new and 'plaos-display' not in old:
+            spare = next(i for i in range(999, 199, -1) if i not in old.values() and i not in new.values())
+            old['plaos-display'] = additions[name] = spare
+        require(len(set(new.values())) == len(new), '镜像包含重复的用户或组编号')
+        maps.append({v: old[k] for k, v in new.items()})
+    require(set(additions) in (set(), {'passwd', 'group'}), '登录服务账户与组不完整')
+    if 'plaos-display' in records(local / 'passwd'):
+        row = next(x.split(':') for x in (local / 'passwd').read_text().splitlines()
+                   if x.startswith('plaos-display:'))
+        require(int(row[2]) != 0 and row[-1] in ('/bin/false', '/usr/sbin/nologin', '/sbin/nologin'),
+                '现有显示服务账户不兼容')
+    return maps, additions
+
+
+def remap(system, maps):
+    seen = set()
+    for f in tree(system):
+        st = f.lstat()
+        if st.st_ino in seen:
+            continue
+        seen.add(st.st_ino)
+        uid, gid = maps[0].get(st.st_uid), maps[1].get(st.st_gid)
+        require(uid is not None and gid is not None, f'无法映射镜像文件属主 {f.name}')
+        if (uid, gid) == (st.st_uid, st.st_gid):
+            continue
+        attrs = {k: os.getxattr(f, k, follow_symlinks=False)
+                 for k in os.listxattr(f, follow_symlinks=False)}
+        os.lchown(f, uid, gid)
+        if not stat.S_ISLNK(st.st_mode):
+            os.chmod(f, stat.S_IMODE(st.st_mode))
+        for k, value in attrs.items():
+            os.setxattr(f, k, value, follow_symlinks=False)
+
+
+def snapshot(source, dest):
+    directory(source)
+    require(not os.path.lexists(dest), '目标副本已存在')
+    run('/bin/cp', '-ax', '--preserve=all', '--', source, dest)
+    for item in tree(source):
+        other = dest / item.relative_to(source)
+        a, b = item.lstat(), other.lstat()
+        require((a.st_uid, a.st_gid, a.st_mode) == (b.st_uid, b.st_gid, b.st_mode)
+                and (not stat.S_ISREG(a.st_mode) or digest(item) == digest(other))
+                and (not stat.S_ISLNK(a.st_mode) or item.readlink() == other.readlink()),
+                '配置或服务数据副本校验失败')
+        for key in os.listxattr(item, follow_symlinks=False):
+            require(os.getxattr(item, key, follow_symlinks=False) ==
+                    os.getxattr(other, key, follow_symlinks=False), '扩展属性复制失败')
+
+
+def add_login(etc, additions):
+    if not additions:
+        return
+    u, g = additions['passwd'], additions['group']
+    for name, line in [('group', f'plaos-display:x:{g}:'),
+                       ('shadow', 'plaos-display:!:::::::'),
+                       ('passwd', f'plaos-display:x:{u}:{g}:Plaos login compositor:/:/bin/false')]:
+        path = regular(etc / name)
+        data = path.read_bytes()
+        require(data.endswith(b'\n') and not any(r.startswith(b'plaos-display:') for r in data.splitlines())
+                and path.stat().st_nlink == 1, '账户文件需要手动核对')
+        with path.open('a') as f:
+            f.write(line + '\n')
+
+
+def snapshot_state(slot, source, meta):
+    # PID 1 runs this before any services start, so databases cannot change
+    # while being copied. Interrupted copies are never made visible.
+    state = slot / 'state'
+    if state.exists():
+        return directory(state)
+    require(meta['phase'] in ('trial', 'arming'), '该版本没有可用的试启动状态')
+    tmp = Path(tempfile.mkdtemp(dir=slot, prefix='snapshot-'))
+    defaults = slot / 'system/etc'
+    maps, additions = identities(source / 'etc', defaults)
+    require(meta['identities'] == id_map(maps),
+            '账户编号在准备后发生变化，需要重新准备')
+    for d in ('etc', 'var'):
+        snapshot(source / d, tmp / d)
+    add_login(tmp / 'etc', additions)
+    # Existing files and intentional removals win. Do not import credentials,
+    # sudoers, PAM, SSH keys or proxy subscriptions from installation media.
+    for rel in ('inputrc', 'plaagent/skills/plaos-computer-use'):
+        src, dest = defaults / rel, tmp / 'etc' / rel
+        if not src.exists() or os.path.lexists(dest):
+            continue
+        parent = tmp / 'etc'
+        for part in Path(rel).parts[:-1]:
+            parent /= part
+            if not os.path.lexists(parent):
+                parent.mkdir()
+                parent.chmod(0o755)
+            directory(parent)
+        run('/bin/cp', '-a', '--', src, dest)
+    os.sync()
+    tmp.rename(state)
+    os.sync()
+    return state
+
+
+def mount(source, target, kind=None, flags=4096):
+    libc = ctypes.CDLL(None, use_errno=True)
+    rc = libc.mount(os.fsencode(source) if source else None, os.fsencode(target),
+                    kind.encode() if kind else None, ctypes.c_ulong(flags), None)
+    if rc:
+        raise OSError(ctypes.get_errno(), f'挂载失败 {target}')
+
+
+def activate(slot, root):
+    # Keep user data, /opt, /usr/local and all other top-level paths in
+    # place. Only versioned trees are covered, never the root device.
+    local = directory(root / 'usr/local')
+    fd = os.open(local, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for name in (*SYSTEM, 'etc', 'var'):
+            src = slot / ('system' if name in SYSTEM else 'state') / name
+            mount(directory(src), directory(root / name))
+        mount(f'/proc/self/fd/{fd}', directory(root / 'usr/local'))
+    finally:
+        os.close(fd)
+
+
+def early_boot():
+    # Kernel init= is the only entry into this path. Do not reboot on
+    # permanent boot failure: firmware's original boot entry stays selectable.
+    trial = False
+    try:
+        if not Path('/proc/self').exists():
+            mount('proc', '/proc', 'proc', 0)
+        slot = HELPER.parent
+        require(slot.parent == STORE and re.fullmatch('[0-9a-f]{16}', slot.name), '启动路径无效')
+        meta = load(slot / 'meta.json')
+        trial = meta['phase'] in ('arming', 'trial')
+        require(meta['phase'] in ('arming', 'trial', 'confirming', 'confirmed', 'rolling-back')
+                and os.uname().release == meta['kernel'], '版本状态或内核不匹配')
+        source = STORE / meta['previous'] / 'state' if meta['previous'] else Path('/')
+        snapshot_state(slot, source, meta)
+        activate(slot, Path('/'))
+        os.chdir('/')
+        os.execve('/sbin/init', ['/sbin/init'], {'PATH': os.environ['PATH'], 'HOME': '/', 'TERM': 'linux'})
+    except BaseException as exc:
+        print(f'Planux update: {exc}', file=sys.stderr, flush=True)
+        os.sync()
+        if trial:
+            ctypes.CDLL(None).reboot(0x1234567)
+        while True:
+            signal.pause()
+
+def mounts():
+    for line in Path('/proc/self/mountinfo').read_text().splitlines():
+        before, after = line.split(' - ', 1)
+        fields = before.split()
+        yield fields[4], fields[3], fields[2], after.split()[0]
+
+
+def block_info(path):
+    return dict(line.split('=', 1) for line in (path / 'uevent').read_text().splitlines())
+
+
+def machine():
+    require(os.uname().machine == 'x86_64' and EFI.is_dir(), '需要 x86_64 UEFI')
+    require('ID=planux' in Path('/etc/os-release').read_text().splitlines(), '仅适用于 Planux')
+    require(not Path('/usr/share/planux/install-kernel.efi').exists(), '请在已安装的系统上运行')
+    table = list(mounts())
+    _, base, dev, fmt = next(m for m in table if m[0] == '/')
+    require(fmt == 'ext4' and base == '/', '只支持直接挂载的 ext4 根分区')
+    root = Path('/sys/dev/block', dev).resolve(strict=True)
+    info = block_info(root)
+    require('PARTUUID' in info and info.get('PARTNAME') == 'Planux-Root', '无法识别已安装的 Planux 根分区')
+    parts = [block_info(p.parent) for p in root.parent.glob('*/partition')]
+    esps = [p for p in parts if p.get('PARTNAME') == 'Planux-EFI']
+    require(len(esps) == 1, '同盘上没有唯一的 Planux EFI 分区')
+    esp = esps[0]
+    require(not any(m[2] == esp['MAJOR'] + ':' + esp['MINOR'] for m in table), 'EFI 分区正在使用')
+    active = ''
+    for path, sub, device, _ in table:
+        if path == '/usr':
+            match = re.fullmatch(r'/\.planux-updates/([0-9a-f]{16})/system/usr', sub)
+            require(match and dev == device, '未知的 /usr 挂载布局')
+            active = match[1]
+    allowed = {('/usr/local', '/usr/local')} if active else set()
+    if active:
+        for name in (*SYSTEM, 'etc', 'var'):
+            category = 'system' if name in SYSTEM else 'state'
+            allowed.add(('/' + name, f'{STORE}/{active}/{category}/{name}'))
+    for path, sub, device, _ in table:
+        if path.strip('/').split('/')[0] in (*SYSTEM, 'etc', 'var', STORE.name):
+            require((path, sub) in allowed and dev == device, f'不支持的嵌套挂载 {path}')
+            allowed.remove((path, sub))
+    require(not allowed, '当前版本挂载不完整')
+    return dict(root=str(uuid.UUID(info['PARTUUID'])), esp=str(uuid.UUID(esp['PARTUUID'])),
+                disk='/dev/' + root.parent.name, partition=esp['PARTN'], device='/dev/' + esp['DEVNAME'],
+                active=active, free_mib=shutil.disk_usage('/').free // MIB, kernel=os.uname().release)
+
+
+def available():
+    return Path.home() / 'planux-build/release-plaos/release/uefi-plaos-nvidia-0.2' / IMAGE
+
+
+def report(path):
+    m = machine()
+    if path is None:
+        path = available()
+    m.update(image=str(path), present=path.is_file(), checked=False)
+    if m['present']:
+        layout(path)
+        sums = path.with_name('SHA256SUMS')
+        if sums.is_file():
+            expected = [line[:64] for line in sums.read_text().splitlines() if line[64:] == '  ' + path.name]
+            require(len(expected) == 1 and digest(path) == expected[0], '本地镜像校验失败')
+            m.update(sha256=expected[0], checked=True)
+    return m
+
+
+def id_map(maps):
+    return [sorted([k, v] for k, v in m.items()) for m in maps]
+
+
+def prepare(slot, image, expected, preview=False):
+    require(re.fullmatch('[0-9a-f]{64}', expected), '需要指定可信镜像的完整 SHA-256')
+    private = slot / 'source.img'
+    with os.fdopen(os.open(image, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as src, private.open('xb') as dst:
+        st = os.fstat(src.fileno())
+        require(stat.S_ISREG(st.st_mode) and st.st_size == 8002 * MIB, '请使用标准无交换分区的 UEFI 镜像')
+        shutil.copyfileobj(src, dst, 4 * MIB)
+    require(digest(private) == expected, '镜像与指定的 SHA-256 不符')
+    layout(private)
+    system = slot / 'system'
+    helper = HELPER.with_name('planux-update-extract')
+    run(helper, private, system, '--preview' if preview else '--system')
+    private.unlink()
+    for name in (*SYSTEM, 'etc', 'var', 'usr/local'):
+        directory(system / name)
+    kernel, version = kernel_info(system)
+    kernel.rename(slot / 'linux.efi')
+    maps, additions = identities(ETC, system / 'etc')
+    if not preview:
+        remap(system, maps)
+    # Keep the management tool available on the first upgrade from an
+    # installer built before the updater was shipped.
+    for source, rel in [(HELPER, 'usr/libexec/planux-system-update'),
+                        (helper, 'usr/libexec/planux-update-extract'),
+                        (HELPER.parent.parent / 'bin/planux-update', 'usr/bin/planux-update')]:
+        dest = system / rel
+        if not preview and not os.path.lexists(dest):
+            directory(dest.parent)
+            with source.open('rb') as src, dest.open('xb') as out:
+                shutil.copyfileobj(src, out)
+            dest.chmod(0o755)
+    delta = differences(Path('/'), system)
+    save(slot / 'changes.json', delta)
+    return dict(kernel=version, identities=id_map(maps), new_accounts=['plaos-display'] if additions else [],
+                changes={key: len(paths) for key, paths in delta.items()},
+                image=expected, efi_digest=digest(slot / 'linux.efi'))
+
+
+def tree_hash(root):
+    h = hashlib.sha256()
+    for p in sorted(tree(root)):
+        st = p.lstat()
+        if stat.S_ISREG(st.st_mode):
+            content = digest(p)
+        elif stat.S_ISLNK(st.st_mode):
+            content = os.readlink(p)
+        else:
+            require(stat.S_ISDIR(st.st_mode), '系统目录含有特殊文件')
+            content = None
+        attrs = sorted((k, os.getxattr(p, k, follow_symlinks=False).hex())
+                       for k in os.listxattr(p, follow_symlinks=False))
+        h.update(json.dumps([str(p.relative_to(root)), st.st_uid, st.st_gid, st.st_mode,
+                             content, attrs]).encode())
+    return h.hexdigest()
+
+
+def private_mounts():
+    libc = ctypes.CDLL(None, use_errno=True)
+    require(libc.unshare(0x20000) == 0, '无法隔离挂载空间')  # CLONE_NEWNS
+    mount(None, '/', flags=16384 | 262144)  # MS_REC | MS_PRIVATE
+    if not EFI.is_mount():
+        mount('efivarfs', EFI, 'efivarfs', 0)
+    require(not (os.statvfs(EFI).f_flag & os.ST_RDONLY), 'UEFI 变量只读')
+
+
+class Firmware:
+    suffix = '-8be4df61-93ca-11d2-aa0d-00e098032b8c'
+
+    def __init__(self, info):
+        self.info = info
+        require(self.read('SecureBoot') == b'\0', '无法确认 Secure Boot 已关闭')
+
+    def read(self, key):
+        try:
+            return (EFI / (key + self.suffix)).read_bytes()[4:]
+        except FileNotFoundError:
+            return None
+
+    def numbers(self, name):
+        raw = self.read(name)
+        if raw is None:
+            return []
+        require(raw and len(raw) % 2 == 0, 'UEFI 变量无效')
+        return [f'{n:04X}' for n, in struct.iter_unpack('<H', raw)]
+
+    def on_disk(self, number, loader=None):
+        entry = self.read('Boot' + number)
+        require(entry and entry[0] & 1 and uuid.UUID(self.info['esp']).bytes_le in entry,
+                '启动项未启用或不属于本机 Planux EFI 分区')
+        if loader:
+            require((loader + '\0').encode('utf-16-le') in entry, '启动项路径与记录不符')
+        return entry
+
+    def fallback(self, number, base):
+        raw = self.on_disk(number)
+        # EFI_FILEPATH_DEVICE_PATH contains a NUL-terminated UTF-16 path.
+        prefix = '\\EFI\\Planux\\'.encode('utf-16-le')
+        start = raw.find(prefix)
+        require(start >= 0, '未找到原版 Planux 启动程序')
+        file = raw[start+len(prefix):].decode('utf-16-le', errors='ignore').split('\0', 1)[0]
+        require(re.fullmatch(r'[\w.-]+\.efi', file, re.I) and regular(base / file).stat().st_size > 4096,
+                '原版 EFI 启动程序不可用')
+        root = 'root=PARTUUID=' + self.info['root']
+        hashes = [hashlib.sha256(raw).hexdigest(), digest(base / file)]
+        if file.lower() == 'refind_x64.efi':
+            config = regular(base / 'refind.conf').read_text()
+            # Installed machines can use a versioned kernel. Verify the
+            # selected entry, not a stale linux.efi or a different menu item.
+            selection = re.findall(r'(?im)^[ \t]*default_selection[ \t]+(\d+)[ \t]*$', config)
+            entries = re.findall(r'(?im)^[ \t]*menuentry[ \t]+[^{\n]+\{([^{}]*)\}', config)
+            require(len(selection) == 1 and 1 <= int(selection[0]) <= len(entries),
+                    '原启动菜单没有可核验的默认项')
+            body = entries[int(selection[0]) - 1]
+            loaders = re.findall(r'(?im)^[ \t]*loader[ \t]+/EFI/Planux/([\w.-]+\.efi)[ \t]*$', body)
+            options = re.findall(r'(?im)^[ \t]*options[ \t]+"([^"\n]*)"[ \t]*$', body)
+            require(len(loaders) == len(options) == 1 and
+                    [s for s in options[0].split() if s.startswith('root=')] == [root]
+                    and regular(base / loaders[0]).stat().st_size > MIB, '原启动菜单无法定位本机根分区')
+            hashes.extend([digest(base / 'refind.conf'), digest(base / loaders[0])])
+        else:
+            require(root.encode('utf-16-le') in raw, '原启动项没有引用本机根分区')
+        return hashes
+
+    def create(self, meta):
+        label = 'Planux-' + meta['id']
+        # Retain the laptop's tested backlight override, never reuse root/init.
+        options = [x for x in Path('/proc/cmdline').read_text().split()
+                   if re.fullmatch('acpi_backlight=(native|vendor|video|none)', x)]
+        cmdline = ' '.join([f"root=PARTUUID={meta['root']}", 'rw', 'noresume',
+                            f"init={STORE}/{meta['id']}/boot", *options])
+        def matches():
+            return [p.name[4:8] for p in EFI.glob('Boot????' + self.suffix)
+                    if self.read(p.name[:8])[6:].startswith((label + '\0').encode('utf-16-le'))]
+        if not matches():
+            run('efibootmgr', '-C', '-d', self.info['disk'], '-p', self.info['partition'],
+                '-L', label, '-l', meta['loader'], '-u', cmdline)
+        ids = matches()
+        require(len(ids) == 1, '无法唯一识别新启动项')
+        self.on_disk(ids[0], meta['loader'])
+        require(cmdline.encode('utf-16-le') in self.read('Boot' + ids[0]), '启动参数写入失败')
+        return ids[0]
+
+    def schedule(self, number):
+        run('efibootmgr', '-n', number)
+
+    def cancel(self):
+        run('efibootmgr', '-N')
+
+    def reorder(self, order):
+        run('efibootmgr', '-o', ','.join(order))
+
+
+@contextlib.contextmanager
+def esp_mount(info):
+    # Never recursively clean a mount point, even when umount fails.
+    tmp = Path(tempfile.mkdtemp(dir='/run'))
+    try:
+        require(run('blkid', '-s', 'TYPE', '-o', 'value', info['device']) == 'vfat', 'EFI 文件系统不匹配')
+        require(run('blkid', '-s', 'PARTUUID', '-o', 'value', info['device']).lower() == info['esp'],
+                'EFI 分区身份已变化')
+        run('mount', '-t', 'vfat', '-o', 'nodev,noexec,nosuid,umask=0077', info['device'], tmp)
+        try:
+            yield directory(tmp / 'EFI/Planux')
+        finally:
+            run('umount', tmp)
+    finally:
+        tmp.rmdir()
+
+
+def ensure_loader(slot, info, meta, create, fw):
+    with esp_mount(info) as base:
+        require(list(fw.fallback(meta['order'][0], base)) == meta['fallback'], '旧启动项已变化')
+        dest = base / ('update-' + slot.name + '.efi')
+        if create and not dest.exists():
+            require(shutil.disk_usage(base).free > (slot / 'linux.efi').stat().st_size + 4 * MIB,
+                    'EFI 分区可用空间不足')
+            tmp = dest.with_suffix('.tmp')
+            with (slot / 'linux.efi').open('rb') as src, tmp.open('xb') as out:
+                shutil.copyfileobj(src, out)
+                out.flush()
+                os.fsync(out.fileno())
+            tmp.rename(dest)
+            os.sync()
+        require(digest(regular(dest)) == meta['efi_digest'], 'EFI 内核校验失败')
+
+
+def persist(slot, meta, phase):
+    meta['phase'] = phase
+    save(slot / 'meta.json', meta)
+
+
+def space_check(info):
+    used = sum(int(run('du', '-sx', '-B1', path).split()[0]) for path in ('/etc', '/var'))
+    require(info['free_mib'] > 20 * 1024 + used // MIB, '系统盘剩余空间不足以保留两个版本及服务数据')
+
+
+def stage(info, fw, image, expected):
+    space_check(info)
+    order = fw.numbers('BootOrder')
+    require(order and fw.numbers('BootCurrent') == order[:1] and not fw.numbers('BootNext'),
+            '当前启动项必须是默认项且无其他一次性启动计划')
+    with esp_mount(info) as base:
+        fallback = list(fw.fallback(order[0], base))
+    ident = uuid.uuid4().hex[:16]
+    slot = STORE / ident
+    slot.mkdir(mode=0o700)
+    persist(slot, {'id': ident}, 'preparing')
+    meta = prepare(slot, image, expected)
+    shutil.copyfile(HELPER, slot / 'boot')
+    (slot / 'boot').chmod(0o700)
+    meta.update(id=ident, root=info['root'], esp=info['esp'], previous=info['active'],
+                order=order, fallback=fallback, loader=rf'\EFI\Planux\update-{ident}.efi',
+                system_hash=tree_hash(slot / 'system'), bootstrap=digest(slot / 'boot'))
+    os.sync()
+    persist(slot, meta, 'staged')
+    return meta
+
+def transition(slot, info, fw, action, healthy=False):
+    meta = load(slot / 'meta.json')
+    phase = meta['phase']
+    require(meta['id'] == slot.name and phase != 'preparing', '未完成的暂存不能激活')
+    require((info['root'], info['esp']) == (meta['root'], meta['esp']), '机器分区身份发生变化')
+    old = meta['order']
+    fw.on_disk(old[0])
+    order, pending = fw.numbers('BootOrder'), fw.numbers('BootNext')
+    current = fw.numbers('BootCurrent')
+    if action == 'trial':
+        require(phase in ('staged', 'arming') and info['active'] == meta['previous']
+                and current == old[:1] and order == old and not pending, '不能从当前状态安排试启动')
+        require(digest(slot / 'boot') == meta['bootstrap'] and tree_hash(slot / 'system') == meta['system_hash'],
+                '暂存内容已变化')
+        space_check(info)
+        require(id_map(identities(ETC, slot / 'system/etc')[0]) == meta['identities'],
+                '账户信息在暂存后发生变化，请重新准备')
+        ensure_loader(slot, info, meta, True, fw)
+        meta['entry'] = fw.create(meta)
+        require(fw.numbers('BootOrder') == old and not fw.numbers('BootNext'), '固件改变了启动顺序')
+        persist(slot, meta, 'arming')
+        fw.schedule(meta['entry'])
+        require(fw.numbers('BootNext') == [meta['entry']], '一次性启动项未写入')
+        persist(slot, meta, 'trial')
+        return meta
+    require('entry' in meta, '没有已安排的启动项')
+    entry = meta['entry']
+    # Some firmware drops legacy BBS placeholders on the first EFI boot.
+    # Only prune vanished variables, never a disabled or reordered entry.
+    # Keep the recovery entry mandatory and preserve the original for audit.
+    if order not in (old, [entry, *old]) and current == [entry] and not pending:
+        surviving = [old[0], *(n for n in old[1:] if fw.read('Boot' + n) is not None)]
+        require(order in (surviving, [entry, *surviving]), '固件启动项顺序已变化')
+        meta.setdefault('original_order', old)
+        meta['order'] = old = surviving
+    new = [entry, *old]
+    require(order in (old, new) and pending in ([], [entry]), '启动顺序已被其他程序修改')
+    fw.on_disk(entry, meta['loader'])
+    if action == 'confirm':
+        require(phase in ('trial', 'arming', 'confirming') and healthy and not pending
+                and current == [entry] and info['active'] == slot.name and info['kernel'] == meta['kernel'],
+                '需要从指定试用版本启动并确认健康检查')
+        require(order == old or phase == 'confirming', '试启动期间默认项已变化')
+        ensure_loader(slot, info, meta, False, fw)
+        persist(slot, meta, 'confirming')
+        if order != new:
+            fw.reorder(new)
+        require(fw.numbers('BootOrder') == new, '新默认启动项写入失败')
+        persist(slot, meta, 'confirmed')
+    else:
+        require(action == 'rollback' and phase in ('trial', 'arming', 'confirming', 'confirmed', 'rolling-back')
+                and info['active'] in (slot.name, meta['previous']) and current in ([entry], old[:1]),
+                '只允许回退当前版本或取消待试版本')
+        require(order == new or phase != 'confirmed', '当前默认启动项已发生变化')
+        if order == new:
+            with esp_mount(info) as base:
+                require(list(fw.fallback(old[0], base)) == meta['fallback'], '原启动项已变化，暂停回滚')
+        persist(slot, meta, 'rolling-back')
+        if pending:
+            fw.cancel()
+        if order != old:
+            fw.reorder(old)
+        require(fw.numbers('BootOrder') == old and not fw.numbers('BootNext'), '旧启动顺序恢复失败')
+        persist(slot, meta, 'rolled-back')
+    return meta
+
+
+def health(info):
+    require(info['active'] and Path('/home/planux').is_dir() and Path('/data').is_dir(), '未进入试用系统')
+    user = records(Path('/etc/passwd'))['planux']
+    require(Path('/home/planux').stat().st_uid == user and
+            any(p.is_socket() and p.stat().st_uid == user
+                for p in Path('/run/planux-session').glob('wayland-*')), '尚未核实桌面登录及用户目录')
+    require(Path('/sys/module/nvidia').is_dir() and Path('/dev/nvidiactl').exists(), 'NVIDIA 模块尚未就绪')
+    require(any(f.name != 'lo' and (f / 'operstate').read_text().strip() == 'up'
+                for f in Path('/sys/class/net').iterdir()), '网络接口尚未连接')
+    require(Path('/proc/1/exe').samefile('/sbin/init'), '未启动目标系统的 init')
+    return True
+
+
+def manage(args):
+    require(os.geteuid() == 0, '需要管理员身份运行已安装的更新工具')
+    os.umask(0o077)
+    if args.command == 'status' and not STORE.exists():
+        return dict(machine=machine(), slots=[])
+    for p in (HELPER, HELPER.with_name('planux-update-extract'),
+              HELPER.parent.parent / 'bin/planux-update', *HELPER.parents, HELPER.parent.parent / 'bin'):
+        st = p.lstat()
+        require(st.st_uid == 0 and not st.st_mode & 0o022 and not stat.S_ISLNK(st.st_mode),
+                '管理命令必须使用 root 安装的更新工具')
+    STORE.mkdir(mode=0o700, exist_ok=True)
+    st = directory(STORE).stat()
+    require(st.st_uid == 0 and not st.st_mode & 0o077 and st.st_dev == Path('/').stat().st_dev,
+            '版本目录权限或设备不正确')
+    with (STORE / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        info = machine()
+        if args.command == 'status':
+            return dict(machine=info, slots=[load(p) for p in sorted(STORE.glob('*/meta.json'))])
+        private_mounts()
+        fw = Firmware(info)
+        if args.command == 'stage':
+            require(args.backup_verified, '请先验证独立备份可恢复，暂存不会自动备份用户数据')
+            if info['active']:
+                require(load(STORE / info['active'] / 'meta.json')['phase'] == 'confirmed', '当前版本尚未确认')
+            return stage(info, fw, args.image, args.sha256)
+        require(re.fullmatch('[a-f0-9]{16}', args.id), '版本 ID 格式错误')
+        return transition(directory(STORE / args.id), info, fw, args.command,
+                          args.command == 'confirm' and args.verified and health(info))
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Planux 本机更新。不会自动重启、格式化或覆盖旧系统。')
+    commands = parser.add_subparsers(dest='command', required=True)
+    check = commands.add_parser('check', help='检查本机布局与本地构建的 UEFI 镜像')
+    check.add_argument('--image', type=Path)
+    commands.add_parser('status', help='查看已准备和已启用的版本')
+    for name in ('preview', 'stage'):
+        p = commands.add_parser(name)
+        p.add_argument('--image', type=Path, required=True)
+        p.add_argument('--sha256', required=True, help='通过可信渠道独立核对的镜像 SHA-256')
+        if name == 'stage':
+            p.add_argument('--backup-verified', action='store_true', help='已验证独立备份和恢复路径')
+        else:
+            p.add_argument('--report', type=Path, help='仅创建新文件，保存系统目录差异清单')
+    for name in ('trial', 'confirm', 'rollback'):
+        p = commands.add_parser(name)
+        p.add_argument('id', help='由 stage 返回的 16 位版本 ID')
+        if name == 'confirm':
+            p.add_argument('--verified', action='store_true', help='已手动确认登录、项目、配置、网络和显卡正常')
+    args = parser.parse_args()
+    try:
+        if args.command == 'check':
+            result = report(args.image)
+        elif args.command == 'preview':
+            require(os.geteuid() != 0, '预检请使用普通用户')
+            with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
+                result = prepare(Path(tmp), args.image, args.sha256, True)
+                if args.report:
+                    with args.report.open('xb') as report_file:
+                        os.fchmod(report_file.fileno(), 0o600)
+                        report_file.write((Path(tmp) / 'changes.json').read_bytes())
+                result['preview_only'] = True
+        else:
+            result = manage(args)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError, StopIteration) as exc:
+        sys.exit(f'Planux 更新已停止。{exc}')
+
+
+if __name__ == '__main__':
+    if os.getpid() == 1 and HELPER.name == 'boot':
+        early_boot()
+    else:
+        main()

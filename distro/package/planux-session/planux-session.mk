@@ -5,7 +5,7 @@
 PLANUX_SESSION_VERSION = 0.2
 PLANUX_SESSION_SITE = $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-session
 PLANUX_SESSION_SITE_METHOD = local
-PLANUX_SESSION_DEPENDENCIES = linux-pam shadow sudo openssh bash
+PLANUX_SESSION_DEPENDENCIES = linux-pam shadow sudo openssh bash e2fsprogs
 PLANUX_SESSION_PKGDIR := $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-session
 
 define PLANUX_SESSION_USERS
@@ -15,6 +15,8 @@ endef
 define PLANUX_SESSION_BUILD_CMDS
 	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -I$(BR2_EXTERNAL_PLANUX_PATH)/src \
 		$(@D)/start-session.c -o $(@D)/planux-start-session
+	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) \
+		$(@D)/update-extract.c -lext2fs -o $(@D)/planux-update-extract
 endef
 
 define PLANUX_SESSION_INSTALL_TARGET_CMDS
@@ -22,6 +24,7 @@ define PLANUX_SESSION_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/planux-sshd $(TARGET_DIR)/usr/libexec/planux-sshd
 	$(INSTALL) -D -m 0644 $(@D)/sshd_config.desktop $(TARGET_DIR)/etc/ssh/sshd_config.desktop
 	$(INSTALL) -D -m 0755 $(@D)/planux-start-session $(TARGET_DIR)/usr/libexec/planux-start-session
+	$(INSTALL) -D -m 0755 $(@D)/planux-update-extract $(TARGET_DIR)/usr/libexec/planux-update-extract
 	$(INSTALL) -D -m 0755 $(@D)/lock-setup $(TARGET_DIR)/usr/sbin/lock-setup
 	$(INSTALL) -D -m 0644 $(@D)/passwd.pam $(TARGET_DIR)/etc/pam.d/passwd
 	$(INSTALL) -D -m 0644 $(@D)/sudo.pam $(TARGET_DIR)/etc/pam.d/sudo

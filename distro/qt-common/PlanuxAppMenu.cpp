@@ -5,6 +5,8 @@ void Planux::attachAppMenu(QObject *) {}
 #include <QtDBus/QtDBus>
 #include <QJSValue>
 #include <QWindow>
+#include <QTimer>
+#include <limits>
 #include <private/qdesktopunixservices_p.h>
 #include <private/qguiapplication_p.h>
 #include <qpa/qplatformintegration.h>
@@ -36,6 +38,8 @@ namespace {
 // The Plaos shell owns Finder in both nested and standalone sessions.
 // The canonical registrar only exists in a standalone session.
 constexpr auto shellService = "org.plaos.Finder";
+constexpr auto registrarService = "com.canonical.AppMenu.Registrar";
+constexpr auto fileManagerService = "org.freedesktop.FileManager1";
 Q_LOGGING_CATEGORY(menuLog, "planux.menu", QtInfoMsg)
 
 class WindowMenu final : public QObject, protected QDBusContext {
@@ -52,15 +56,28 @@ public:
                                             QDBusConnection::ExportAllSignals)) return;
         auto *watch = new QDBusServiceWatcher(shellService, bus,
             QDBusServiceWatcher::WatchForOwnerChange, this);
+        watch->addWatchedService(registrarService);
+        watch->addWatchedService(fileManagerService);
         connect(watch, &QDBusServiceWatcher::serviceOwnerChanged, this,
-                [this](const QString &, const QString &, const QString &owner) {
+                [this] {
+            const auto owner = shellOwner();
+            if (owner == shell) return;
             shell = owner;
+            cancelPending();
             this->window->setProperty("systemMenuReady", false);
         });
-        shell = bus.interface()->serviceOwner(shellService).value();
+        shell = shellOwner();
         const auto prop = window->metaObject()->property(window->metaObject()->indexOfProperty("systemMenus"));
         if (!prop.hasNotifySignal()) return;
         connect(window, prop.notifySignal(), this, metaObject()->method(metaObject()->indexOfSlot("refresh()")));
+        expiry.setSingleShot(true);
+        connect(&expiry, &QTimer::timeout, this, [this] { cancelPending(); });
+        connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, [this](QWindow *focused) {
+            if (!pending || !focused) return;
+            if (focused != this->window) return cancelPending();
+            deliverPending();
+        });
+        connect(window, &QWindow::activeChanged, this, [this] { deliverPending(); });
         services->registerDBusMenuForWindow(window, bus.baseService(), path);
         connect(window, &QObject::destroyed, this, [services,window] {
             services->unregisterDBusMenuForWindow(window);
@@ -74,7 +91,10 @@ signals:
 
 private slots:
     void refresh() {
-        if (window->property("systemMenuReady").toBool() && !exportable(menus()))
+        cancelPending();
+        actions.clear();
+        if (window->property("systemMenuReady").toBool()
+            && (dynamic() ? !menus().property("length").toUInt() : !exportable(menus())))
             window->setProperty("systemMenuReady", false);
         emit LayoutUpdated(++revision, 0);
     }
@@ -84,6 +104,21 @@ public slots:
     {
         if (!fromShell()) return 0;
         const auto groups = menus();
+        if (dynamic()) {
+            if (builtRevision != revision) {
+                builtRevision = revision;
+                actions.clear();
+                int remaining = 4095;
+                tree = {};
+                if (!appendItems(tree, groups, 0, true, remaining) || actions.isEmpty()) {
+                    tree = {};
+                    actions.clear();
+                }
+            }
+            result = parent ? find(tree, parent) : tree;
+            if (!parent && depth < 0) window->setProperty("systemMenuReady", !tree.children.isEmpty());
+            return revision;
+        }
         if (!exportable(groups)) {
             window->setProperty("systemMenuReady", false);
             result = {};
@@ -104,9 +139,40 @@ public slots:
     void Event(int id, const QString &event, const QDBusVariant &, uint)
     {
         if (event != "clicked" || !fromShell() || !window->property("systemMenuReady").toBool()
-            || id <= stride || !(id % stride)
-            || !window->isVisible() || !window->isActive()
-            || QGuiApplication::focusWindow() != window || QGuiApplication::modalWindow()) return;
+            || !window->isVisible() || window->visibility() == QWindow::Minimized || QGuiApplication::modalWindow()
+            || (QGuiApplication::focusWindow() && QGuiApplication::focusWindow() != window)) return;
+        if (dynamic() ? !actions.contains(id) : (id <= stride || !(id % stride))) return;
+        pending = id;
+        expiry.start(1500);
+        deliverPending();
+    }
+
+private:
+    QString shellOwner() const {
+        const auto finder = bus.interface()->serviceOwner(shellService).value();
+        if (!finder.isEmpty()) return finder;
+        // An unbundled Plaos shell uses its own Finder bus name. Only
+        // accept the registrar if that same peer also owns FileManager1.
+        const auto registrar = bus.interface()->serviceOwner(registrarService).value();
+        return !registrar.isEmpty() && registrar == bus.interface()->serviceOwner(fileManagerService).value()
+            ? registrar : QString();
+    }
+    bool dynamic() const { return window->property("systemMenuDynamic").toBool(); }
+    void cancelPending() { pending = 0; expiry.stop(); }
+    void deliverPending() {
+        if (!pending || !window->isActive() || QGuiApplication::focusWindow() != window) return;
+        const int id = pending;
+        cancelPending();
+        if (!window->isVisible() || window->visibility() == QWindow::Minimized || QGuiApplication::modalWindow()
+            || !window->property("systemMenuReady").toBool()) return;
+        if (dynamic()) {
+            auto run = actions.value(id);
+            if (!run.isCallable()) return;
+            qCDebug(menuLog) << "activate dynamic" << id;
+            const auto result = run.call();
+            if (result.isError()) qWarning() << "Menu action failed" << result.toString();
+            return;
+        }
         const auto group = menus().property(id / stride - 1);
         const auto item = group.property("items").property(id % stride - 1);
         auto run = item.property("run");
@@ -116,7 +182,32 @@ public slots:
         if (result.isError()) qWarning() << "Menu action failed" << result.toString();
     }
 
-private:
+    // Dynamic workbenches replace whole command trees. Never reuse an ID for
+    // a different command while a click from the old layout can be in flight.
+    bool appendItems(PlanuxMenuNode &parent, const QJSValue &items, int depth, bool enabled, int &remaining) {
+        const auto count = items.property("length").toUInt();
+        if (!items.isArray() || !count || count > uint(remaining) || depth >= 32) return false;
+        remaining -= int(count);
+        parent.properties.insert("children-display", "submenu");
+        for (uint i = 0; i < count; ++i) {
+            const auto item = items.property(i);
+            if (nextId == std::numeric_limits<int>::max() || !item.property("label").isString()) return false;
+            auto child = node(item, ++nextId, 0);
+            const auto children = item.property("items");
+            const bool allowed = enabled && available(item);
+            if (children.isArray()) {
+                if (!appendItems(child, children, depth + 1, allowed, remaining)) return false;
+            } else if (!depth) return false;
+            else if (item.property("separator").toBool()) child.properties.insert("type", "separator");
+            else if (allowed) {
+                const auto run = item.property("run");
+                if (!run.isCallable()) return false;
+                actions.insert(child.id, run);
+            }
+            parent.children << QVariant::fromValue(child);
+        }
+        return true;
+    }
     // Root is 0. Reserve one block per group, with its header at offset 0.
     static constexpr int stride = 1024;
     bool fromShell() const { return !shell.isEmpty() && message().service() == shell; }
@@ -185,6 +276,11 @@ private:
     QDBusConnection bus = QDBusConnection::sessionBus();
     QString path, shell;
     uint revision = 1;
+    uint builtRevision = 0;
+    int nextId = 0, pending = 0;
+    PlanuxMenuNode tree;
+    QHash<int, QJSValue> actions;
+    QTimer expiry;
 };
 }
 

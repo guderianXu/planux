@@ -122,6 +122,15 @@ If Vulkan fails before the first confirmed frame, Plaos retries once with
 native software rendering.
 An established session always returns to the login supervisor on exit.
 
+In the desktop terminal, type a request in Chinese at an empty local Bash
+prompt, or use `/ask` followed by a request in any language. Review the proposed
+command before pressing Enter to run it. Tab puts it back on the command line
+for editing and Esc dismisses it. In a project directory, use `/agent` for
+multi-step tasks, follow-ups and tool approvals. Ctrl+Shift+I and Ctrl+Shift+A
+open the two panels directly. Both use PlaAgent Core and its configured model.
+See the [terminal integration notes](../3rdparty/plaos/linux-desktop/docs/terminal-assistant.md)
+for supported shells, history and permission boundaries.
+
 The [native Plaos session](../docs/plaos-native-session.md) runs its own
 Wayland compositor on DRM through seatd. The compositor and Shell default
 to Vulkan. Use `planux.render=software` to request raster rendering.
@@ -160,7 +169,15 @@ precedence. Login and the native Plaos lock use **潮汐 · 月色** from the
 system directory. The lock preview follows a custom desktop
 selection when one is available.
 
-Press **Super+L** or use the desktop menu to lock. The native session checks
+Press **Super+L** or use the desktop menu to lock. By default the native
+session turns the displays off after five seconds of inactivity while locked.
+Move the mouse or press a key to wake the lock screen. The wake key is
+consumed. Enter your login password to resume the same desktop. In Lock Screen
+settings you can change the delay or enable automatic locking (off by default).
+Display power management does not request system sleep or stop applications.
+Unsupported displays stay on with the session locked.
+
+The native session checks
 the lock framebuffer on every configured display before sleep. It requires
 fresh PAM authentication after wake. Physical multi-GPU scanout, suspend
 and resume still need hardware testing.

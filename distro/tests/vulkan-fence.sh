@@ -16,8 +16,7 @@ for patch in "$pkg"/[0-9]*.patch; do
     fi
     patch --forward --batch --fuzz=0 -s -p1 < "$patch"
 done
-cp "$pkg"/{native_lock.h,display_layout.h} "$native/"
-cp "$pkg/lock-pam.h" linux-desktop/
+cp "$pkg"/display_layout.h "$native/"
 pkg-config --exact-version=6.12.0 Qt6Core Qt6Gui Qt6DBus || {
     echo "Native tests require Qt 6.12.0. Set PLANUX_QT_HOST to its host prefix." >&2; exit 1;
 }

@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""No real EFI, disk, or privileged operations. Optional private namespace exercise."""
+from pathlib import Path
+from contextlib import nullcontext
+import os
+import runpy
+import tempfile
+import unittest
+import uuid
+from unittest.mock import patch
+
+TOOL = Path(__file__).resolve().parents[1] / 'tools/planux-system-update'
+U = runpy.run_path(str(TOOL))
+ENV = U['transition'].__globals__
+
+
+class Firmware:
+    def __init__(self):
+        self.values = dict(BootOrder=['0004', '0002'], BootCurrent=['0004'], BootNext=[])
+        self.fail = False
+
+    def numbers(self, key):
+        return self.values[key]
+
+    def read(self, key):
+        return None if key == 'Boot0002' and getattr(self, 'pruned', False) else b'present'
+
+    def on_disk(self, number, loader=None):
+        assert number in ('0004', '0005')
+
+    def fallback(self, number, base):
+        return ('entry', 'old-loader')
+
+    def create(self, meta):
+        return '0005'
+
+    def schedule(self, number):
+        self.values['BootNext'] = [number]
+        if self.fail:
+            raise OSError('power loss')
+
+    def cancel(self):
+        self.values['BootNext'] = []
+
+    def reorder(self, order):
+        self.values['BootOrder'] = order
+        if self.fail:
+            raise OSError('power loss')
+
+
+def accounts(directory, new=False):
+    directory.mkdir(parents=True)
+    for name in ('passwd', 'group'):
+        n = 108 if name == 'passwd' else 114
+        text = 'root:x:0:0:root:/root:/bin/sh\n'
+        if new:
+            text += f'plaos-display:x:{n-1}:113:display:/:/bin/false\n'
+        text += f'planux-greeter:x:{n-1+new}:113:greeter:/:/bin/false\n'
+        text += f'planux:x:{n+new}:114:desktop:/home/planux:/bin/bash\n'
+        (directory / name).write_text(text)
+    (directory / 'shadow').write_text('root:!:1::::::\nplanux:local:1::::::\n')
+    (directory / 'shadow').chmod(0o600)
+
+
+class Slots(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.slot = self.root / '.planux-updates/0123456789abcdef'
+        self.system = self.slot / 'system'
+        for d in (*U['SYSTEM'], 'usr/local'):
+            (self.root / d).mkdir(exist_ok=True, parents=True)
+            (self.system / d).mkdir(exist_ok=True, parents=True)
+        accounts(self.root / 'etc')
+        accounts(self.system / 'etc', True)
+        (self.root / 'var').mkdir()
+        (self.root / 'var/db').write_text('old')
+        (self.root / 'etc/secret').write_text('private')
+        (self.root / 'etc/sym').symlink_to('../var/db')
+        (self.system / 'etc/secret').write_text('factory')
+        (self.system / 'etc/inputrc').write_text('new defaults')
+        (self.slot / 'boot').write_text('boot')
+        self.fw = Firmware()
+        self.info = dict(active='', root='a', esp='b', kernel='old')
+        self.meta = dict(id=self.slot.name, root='a', esp='b', order=['0004', '0002'], previous='',
+                         kernel='new', loader='test', fallback=['entry', 'old-loader'],
+                         system_hash=U['tree_hash'](self.system),
+                         bootstrap=U['digest'](self.slot / 'boot'),
+                         identities=U['id_map'](U['identities'](self.root / 'etc', self.system / 'etc')[0]))
+        U['persist'](self.slot, self.meta, 'staged')
+        mock = patch.dict(ENV, space_check=lambda info: None, ensure_loader=lambda *args: None,
+                          ETC=self.root / 'etc',
+                          esp_mount=lambda info: nullcontext(self.root))
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def step(self, action, healthy=False):
+        return U['transition'](self.slot, self.info, self.fw, action, healthy)
+
+    def boot(self):
+        self.fw.values.update(BootNext=[], BootCurrent=['0005'])
+        self.info.update(active=self.slot.name, kernel='new')
+
+    def test_trial_confirm_rollback(self):
+        self.step('trial')
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0004', '0002'])
+        self.assertEqual(self.fw.numbers('BootNext'), ['0005'])
+        with self.assertRaises(ValueError):
+            self.step('confirm', True)
+        self.boot()
+        with self.assertRaises(ValueError):
+            self.step('confirm')
+        self.step('confirm', True)
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0005', '0004', '0002'])
+        self.step('rollback')
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0004', '0002'])
+        self.assertTrue((self.slot / 'system').is_dir())
+
+    def test_cancel_before_reboot(self):
+        self.step('trial')
+        self.step('rollback')
+        self.assertEqual(self.fw.numbers('BootNext'), [])
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0004', '0002'])
+
+    def test_firmware_removes_obsolete_boot_option(self):
+        self.step('trial')
+        self.boot()
+        self.fw.values['BootOrder'] = ['0004']
+        with self.assertRaises(ValueError):  # Still exists, just hidden.
+            self.step('confirm', True)
+        self.fw.pruned = True
+        self.fw.values['BootOrder'] = ['0004', '0009']
+        with self.assertRaises(ValueError):  # Foreign entry added.
+            self.step('confirm', True)
+        self.fw.values['BootOrder'] = ['0004']
+        result = self.step('confirm', True)
+        self.assertEqual(result['original_order'], ['0004', '0002'])
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0005', '0004'])
+        self.step('rollback')
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0004'])
+
+    def test_refuse_changed_recovery_loader(self):
+        self.step('trial')
+        self.boot()
+        self.step('confirm', True)
+        self.fw.fallback = lambda *a: ('entry', 'foreign')
+        with self.assertRaises(ValueError):
+            self.step('rollback')
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0005', '0004', '0002'])
+
+    def test_read_efi_variables_and_verify_fallback(self):
+        cls = U['Firmware']
+        suffix = cls.suffix
+        guid = uuid.uuid4()
+        root = str(uuid.uuid4())
+        (self.root / ('SecureBoot' + suffix)).write_bytes(b'attr\0')
+        (self.root / ('BootOrder' + suffix)).write_bytes(b'attr\x04\x00\x02\x00')
+        loader = r'\EFI\Planux\linux.efi'
+        efi = b'attr\x01\x00\x00\x00' + guid.bytes_le + (loader + '\0root=PARTUUID=' + root).encode('utf-16-le')
+        (self.root / ('Boot0004' + suffix)).write_bytes(efi)
+        (self.root / 'linux.efi').write_bytes(b'X' * 8192)
+        with patch.dict(ENV, EFI=self.root):
+            fw = cls(dict(esp=str(guid), root=root))
+            self.assertEqual(fw.numbers('BootOrder'), ['0004', '0002'])
+            self.assertEqual(fw.numbers('BootNext'), [])
+            self.assertEqual(len(fw.fallback('0004', self.root)), 2)
+            fw.info['root'] = str(uuid.uuid4())
+            with self.assertRaises(ValueError):
+                fw.fallback('0004', self.root)
+            fw.info['esp'] = str(uuid.uuid4())
+            with self.assertRaises(ValueError):
+                fw.on_disk('0004')
+
+    def test_reject_bad_digest_before_extraction(self):
+        image = self.root / 'disk.img'
+        image.write_bytes(b'not a disk')
+        with self.assertRaises(ValueError):
+            U['prepare'](self.slot, image, '../not-a-digest', True)
+        with self.assertRaises(ValueError):
+            U['layout'](image)
+
+    def test_refind_fingerprints_selected_versioned_kernel(self):
+        fw = object.__new__(U['Firmware'])
+        fw.info = {'root': 'local'}
+        fw.on_disk = lambda number: (r'\EFI\Planux\refind_x64.efi' + '\0').encode('utf-16-le')
+        (self.root / 'refind_x64.efi').write_bytes(b'F' * 8192)
+        kernel = self.root / 'linux-6.18.63-uefi-idle1.efi'
+        kernel.write_bytes(b'K' * (2 << 20))
+        conf = self.root / 'refind.conf'
+        conf.write_text('default_selection 1\nmenuentry "Native" {\n'
+                        ' loader /EFI/Planux/linux-6.18.63-uefi-idle1.efi\n'
+                        ' options "root=PARTUUID=local rw noresume acpi_backlight=native"\n}\n'
+                        'menuentry "Other" {\n loader /EFI/Planux/linux.efi\n'
+                        ' options "root=PARTUUID=other rw"\n}\n')
+        self.assertEqual(fw.fallback('0001', self.root)[-1], U['digest'](kernel))
+        conf.write_text(conf.read_text().replace('selection 1', 'selection 2'))
+        with self.assertRaises(ValueError):
+            fw.fallback('0001', self.root)
+
+    def test_power_loss_after_setting_next(self):
+        self.fw.fail = True
+        with self.assertRaises(OSError):
+            self.step('trial')
+        self.fw.fail = False
+        self.step('rollback')
+        self.assertEqual(self.fw.numbers('BootNext'), [])
+
+    def test_power_loss_after_setting_order(self):
+        self.step('trial')
+        self.boot()
+        self.fw.fail = True
+        with self.assertRaises(OSError):
+            self.step('confirm', True)
+        self.fw.fail = False
+        self.step('rollback')
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0004', '0002'])
+
+    def test_foreign_changes_are_not_overwritten(self):
+        self.step('trial')
+        self.fw.values['BootNext'] = ['0002']
+        with self.assertRaises(ValueError):
+            self.step('rollback')
+        self.assertEqual(self.fw.numbers('BootNext'), ['0002'])
+        self.fw.values.update(BootNext=[], BootOrder=['0002', '0004'])
+        with self.assertRaises(ValueError):
+            self.step('rollback')
+
+    def test_wrong_disk_or_modified_payload(self):
+        self.info['esp'] = 'other'
+        with self.assertRaises(ValueError):
+            self.step('trial')
+        self.info['esp'] = 'b'
+        (self.system / 'bin/new').write_text('drift')
+        with self.assertRaises(ValueError):
+            self.step('trial')
+        self.assertFalse(self.fw.numbers('BootNext'))
+
+    def test_identity_mapping(self):
+        maps, additions = U['identities'](self.root / 'etc', self.system / 'etc')
+        self.assertEqual((maps[0][109], maps[1][115]), (108, 114))
+        self.assertNotIn(additions['passwd'], (0, 107, 108))
+        with (self.system / 'etc/passwd').open('a') as f:
+            f.write('other:x:200:200:other:/:/bin/false\n')
+        with self.assertRaises(ValueError):
+            U['identities'](self.root / 'etc', self.system / 'etc')
+
+    def test_differences_skip_shared_data(self):
+        (self.root / 'usr/local/private').write_text('not a system file')
+        (self.root / 'usr/original').write_text('old')
+        (self.system / 'usr/new').write_text('new')
+        (self.root / 'bin/x').write_text('first')
+        (self.system / 'bin/x').write_text('other')
+        self.assertEqual(U['differences'](self.root, self.system),
+                         dict(added=['usr/new'], previous_only=['usr/original'],
+                              changed=['bin/x'], unreadable=[]))
+
+    def state(self):
+        self.meta['phase'] = 'trial'
+        return U['snapshot_state'](self.slot, self.root, self.meta)
+
+    def test_local_state_and_repeat(self):
+        state = self.state()
+        self.assertEqual((state / 'etc/secret').read_text(), 'private')
+        self.assertEqual((state / 'etc/inputrc').read_text(), 'new defaults')
+        self.assertEqual((state / 'etc/shadow').stat().st_mode & 0o777, 0o600)
+        self.assertIn('planux:local:', (state / 'etc/shadow').read_text())
+        self.assertIn('plaos-display:!', (state / 'etc/shadow').read_text())
+        self.assertNotIn('plaos-display', (self.root / 'etc/shadow').read_text())
+        (state / 'var/db').write_text('new')
+        self.assertEqual((self.state() / 'etc/sym').read_text(), 'new')
+        self.assertEqual((self.root / 'var/db').read_text(), 'old')
+
+    def test_snapshot_refuses_new_identity(self):
+        with (self.root / 'etc/group').open('a') as f:
+            f.write('taken:x:999:\n')
+        with self.assertRaises(ValueError):
+            self.state()
+        self.assertFalse((self.slot / 'state').exists())
+
+    def test_interrupted_snapshot(self):
+        with patch.dict(ENV, snapshot=lambda *args: (_ for _ in ()).throw(OSError('ENOSPC'))):
+            with self.assertRaises(OSError):
+                self.state()
+        self.assertFalse((self.slot / 'state').exists())
+        self.assertEqual((self.state() / 'var/db').read_text(), 'old')
+
+    def test_reject_symlink_import(self):
+        (self.root / 'etc/plaagent').symlink_to(self.root / 'var')
+        (self.system / 'etc/plaagent/skills/plaos-computer-use').mkdir(parents=True)
+        with self.assertRaises(ValueError):
+            self.state()
+        self.assertFalse((self.root / 'var/skills').exists())
+
+    @unittest.skipUnless(os.environ.get('PLANUX_TEST_MOUNTS') == '1', 'requires unshare -Urm')
+    def test_real_mount_and_unmount(self):
+        self.state()
+        for p in ('home', 'data', 'root', 'opt', 'usr/local'):
+            (self.root / p).mkdir(exist_ok=True)
+            (self.root / p / 'file').write_text('original')
+        (self.system / 'usr/version').write_text('trial')
+        try:
+            U['activate'](self.slot, self.root)
+            self.assertEqual((self.root / 'usr/version').read_text(), 'trial')
+            for p in ('home', 'data', 'root', 'opt', 'usr/local'):
+                f = self.root / p / 'file'
+                self.assertEqual(f.read_text(), 'original')
+                f.write_text('post-upgrade')
+            (self.root / 'var/db').write_text('trial edits')
+        finally:
+            for name in ('usr/local', 'var', 'etc', *reversed(U['SYSTEM'])):
+                if os.path.ismount(self.root / name) or any(m[0] == str(self.root / name) for m in U['mounts']()):
+                    U['run']('umount', self.root / name)
+        self.assertFalse((self.root / 'usr/version').exists())
+        self.assertEqual((self.root / 'var/db').read_text(), 'old')
+        self.assertEqual((self.slot / 'state/var/db').read_text(), 'trial edits')
+        for p in ('home', 'data', 'root', 'opt', 'usr/local'):
+            self.assertEqual((self.root / p / 'file').read_text(), 'post-upgrade')
+
+
+if __name__ == '__main__':
+    unittest.main()

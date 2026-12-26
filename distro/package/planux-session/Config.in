@@ -7,6 +7,7 @@ config BR2_PACKAGE_PLANUX_SESSION
 	select BR2_PACKAGE_DASH
 	select BR2_PACKAGE_BASH
 	select BR2_PACKAGE_DBUS
+	select BR2_PACKAGE_E2FSPROGS # read verified system updates via libext2fs
 	select BR2_PACKAGE_LINUX_PAM
 	select BR2_PACKAGE_SUDO
 	select BR2_PACKAGE_SHADOW

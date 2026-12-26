@@ -1,0 +1,50 @@
+# Planux 本机系统升级与回滚
+
+## 适用范围
+
+本工具针对 x86_64、UEFI、Secure Boot 关闭、同盘 Planux-EFI 与 Planux-Root 分区、直接挂载的 ext4 根和 NVIDIA 驱动。使用标准的 8002 MiB 无交换分区 UEFI 镜像。系统版本放在原分区的独立目录里，不缩小分区，不写裸盘，不改原内核和 rEFInd 配置。新内核使用原根的 PARTUUID 和单独的 init 入口。原版 Linux、Python 和引导目录仍是恢复链的一部分，不能清理。
+
+**先验证独立备份。** 两个版本共用一块盘。硬盘故障、用户删除文件、应用迁移用户数据库不受系统回滚保护。工具不会创建外部备份或自动验证恢复能力。磁盘外应保留能恢复的所有个人数据、配置、密钥、项目、未提交改动和旧 EFI 文件。保留可用的应急启动介质。未验证前只执行检查和预检。
+
+## 只读检查与预检
+
+- 在系统设置的「通用 → 软件更新」中按「检查更新」。只读取当前用户目录下的标准构建产物 `~/planux-build/release-plaos/release/uefi-plaos-nvidia-0.2/planux-uefi-plaos-nvidia-x86_64.img` 和同目录的 SHA256SUMS。检查通过表示文件一致，不代表新版一定更新或来自可信发布者。
+- 旧系统可从已核实的工具包目录运行 `usr/bin/planux-update check`。生产管理命令使用由管理员安装并持有的 `/usr/bin/planux-update`、`/usr/libexec/planux-system-update` 和 `/usr/libexec/planux-update-extract`。不把普通用户的源码目录直接作为有权限的部署服务。
+- 通过可信构建记录独立核对完整 SHA-256。不得仅凭镜像旁边的校验文件授权安装。当前不提供在线签名分发。
+
+```sh
+planux-update check --image "$IMAGE"
+planux-update preview --image "$IMAGE" --sha256 "$TRUSTED_SHA256" --report "$HOME/planux-changes.json"
+```
+
+预检用普通用户的临时目录读取镜像，预留约 16 GiB。它核对 GPT 布局、EFI 内核版本、NVIDIA 模块、登录组件和账号编号，并比较本机系统目录中的实际文件内容。报告只以 0600 权限新建，包含路径，不包含文件内容。普通用户不能读取的文件单列，权限差异不计入内容变化。检查 previous_only 和 changed 中的自装工具、依赖及本机定制。覆盖范围内的旧文件保留在原版本中，切到新版时不会自动加载。必要时先单独迁移或暂停升级。没有经过验证的旧发布清单，无法自动区分可淘汰系统文件与用户定制。
+
+## 暂存、试启动、确认
+
+仅在确认备份可以恢复、旧版能独立启动、已核对差异后执行以下管理命令。每步分开操作。只有 trial 及后续的确认、回退会修改启动设置。命令本身不会主动重启正在运行的桌面。
+
+1. 管理员使用 `sudo planux-update stage --image "$IMAGE" --sha256 "$TRUSTED_SHA256" --backup-verified`。备份参数是操作人的明确声明。输入先复制到私有目录，再校验副本。记录输出中的 16 位版本 ID。保留 20 GiB 加 /etc 和 /var 的副本空间。
+2. `sudo planux-update status` 查看状态。检查 `/.planux-updates/<ID>/changes.json`。未完成的 preparing 目录不能激活。发生错误时保留诊断，确认没有进行中的事务后才重新暂存。
+3. `sudo planux-update trial "$ID"` 复核已暂存内容、账号映射、原 EFI 程序和固件顺序。在同一 ESP 中创建独立内核，通过 create-only 建立启动项，再设置 BootNext。已有其他一次性启动计划、固件顺序漂移或签名策略不符合时停止。关机前保存全部工作，主动重启一次。
+4. 首次进入新版时，PID 1 在服务启动前复制并核对 /etc 与 /var。准备失败时尝试重启回旧版。固件正常消费 BootNext 后，未确认时下一次开机会选择旧默认项。硬件卡死或内核早期故障可能需要人工重启或使用固件菜单选择原启动项。
+5. 登录后验证显示、网络、输入、用户目录、应用和项目，检查 `sudo planux-update status` 的 active 与内核。只有本次试启动环境能执行 `sudo planux-update confirm "$ID" --verified`。它检查当前启动项、PID 1、桌面套接字、个人目录属主、网卡和 NVIDIA 模块，确认后把新版放在原顺序之前。实际画面、联网能力、配置和项目可用性仍需人工验收。
+6. `sudo planux-update rollback "$ID"` 可以取消已安排的试启动、结束未确认的试用或恢复确认前的固件顺序。保存工作后手动重启生效。不清空版本目录，不主动删除固件项。若断电时停在 arming、confirming 或 rolling-back，检查状态与固件顺序后可以回退；confirming 也可以在已验证的新版本中再次确认。固件项被第三方改动时先人工核查。
+
+## 数据边界
+
+| 路径 | 升级与回滚行为 |
+|---|---|
+| /home、/data、/root、/opt、/usr/local 和外部数据盘 | 沿用原位置。回滚不会恢复旧的用户文件，也不会撤销应用对共享数据做的写入。 |
+| /etc、/var | 每个版本首次启动时从前一版本复制。现有内容优先，保留密码、Wi-Fi、SSH、机器 ID、应用配置、权限与扩展属性。只补缺失的 inputrc、指定的 PlaAgent 技能和缺失的锁定显示服务账号。不会导入安装介质的密码、公钥或订阅。回滚后新版独有的配置、服务数据留在该版本的 state 目录，不自动回写旧版。 |
+| /bin、/sbin、/lib、/libexec、/usr | PID 1 用独立的系统目录做绑定挂载。按账号名映射镜像文件属主，不重编号现有用户。原系统目录保持原位。/usr/local 单独保留。 |
+| EFI | 新内核单独存放。旧版启动文件、配置和旧启动顺序保留。 |
+
+## 隔离测试
+
+在 Planux 普通用户会话中执行。测试在独立目录模拟 EFI 状态，不操作真实启动项。最后一项使用独立 PID 和挂载命名空间，将控制权交给测试用 init。
+
+```sh
+python3 distro/tests/planux-update.py
+PLANUX_TEST_MOUNTS=1 unshare -Urm python3 distro/tests/planux-system-update.py
+bash distro/tests/planux-update-boot.sh
+```

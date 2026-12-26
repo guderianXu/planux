@@ -41,5 +41,7 @@ if [ -n "${BR2_CONFIG:-}" ] && grep -qx 'BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW=y' "
         "$target_dir" "$STAGING_DIR" "$HOST_DIR"
     install -D -m 0755 "$(dirname "$0")/../../tools/planux-dev" "$target_dir/usr/bin/planux-dev"
     install -D -m 0755 "$(dirname "$0")/../../tools/planux-dev-boot" "$target_dir/usr/sbin/planux-dev-boot"
+    install -D -m 0755 "$(dirname "$0")/../../tools/planux-update" "$target_dir/usr/bin/planux-update"
+    install -D -m 0755 "$(dirname "$0")/../../tools/planux-system-update" "$target_dir/usr/libexec/planux-system-update"
     /bin/sh "$(dirname "$0")/../../tests/command-tools.sh" --check-root "$target_dir"
 fi

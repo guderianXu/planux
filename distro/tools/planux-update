@@ -1,9 +1,11 @@
-#!/usr/bin/env python3
-"""Read-only Planux release scope planner. Never build or install."""
+#!/usr/bin/python3 -I
+"""Planux release scope planner and system slot management."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 SCOPES = ('none', 'app', 'desktop', 'system')
@@ -26,7 +28,7 @@ for group in APPS.values():
 
 def classify(path):
     if path.startswith(('docs/', 'distro/docs/', 'distro/tests/')) or path in (
-            'AGENTS.md', 'distro/README.md', 'distro/tools/planux-update'):
+            'AGENTS.md', 'distro/README.md'):
         return 'none', ()
     if path.startswith('3rdparty/plaos/linux-desktop/greeter-compositor/'):
         return 'desktop', ('planux-greeter',)
@@ -81,7 +83,11 @@ def commit(ref):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='只比较已提交的版本，不含工作区，不构建、不安装。')
+    if sys.argv[1:2] and sys.argv[1] in ('check', 'preview', 'status', 'stage', 'trial', 'confirm', 'rollback'):
+        here = Path(__file__).resolve().parent
+        helper = (here.parent / 'libexec' if here.name == 'bin' else here) / 'planux-system-update'
+        os.execv(sys.executable, [sys.executable, '-I', str(helper), *sys.argv[1:]])
+    parser = argparse.ArgumentParser(description='plan 比较提交。系统更新命令有 check、preview、status、stage、trial、confirm、rollback。各命令支持 --help。')
     parser.add_argument('command', choices=['plan'])
     parser.add_argument('--base', required=True, help='明确指定基线提交，不推测已安装版本')
     parser.add_argument('--target', default='HEAD')
