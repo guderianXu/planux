@@ -8,7 +8,7 @@ case ${1:-} in
     --gpu) action=gpu; set -- qt /bin/dash ;;
 esac
 case ${1:-} in
-    qt|gtk|electron|placode|plafox) toolkit=$1; shift ;;
+    qt|gtk|electron|plafox) toolkit=$1; shift ;;
     *) fail 64 'expected toolkit and absolute executable path' ;;
 esac
 case ${1:-} in /*) ;; *) fail 64 'expected absolute executable path' ;; esac
@@ -19,10 +19,10 @@ fi
 # Profiles are data, never shell code. Restrict names to a single component.
 profile=${1##*/}
 case $profile in ''|*[!a-zA-Z0-9_.-]*) profile=unknown ;; esac
+[ "$profile" != placode-qt ] || profile=placode
 family=$toolkit
 case $toolkit in
     plafox) family=gtk ;;
-    placode) family=electron ;;
 esac
 display=auto
 mode=auto
@@ -169,7 +169,7 @@ if [ "$toolkit" != qt ]; then
                         esac
                     fi ;;
             esac ;;
-        electron|placode)
+        electron)
             program=$1; shift
             case $mode in
                 software) set -- --disable-gpu "$@" ;;
@@ -179,10 +179,6 @@ if [ "$toolkit" != qt ]; then
                 wayland) set -- --ozone-platform=wayland "$@" ;;
                 xwayland) set -- --ozone-platform=x11 "$@" ;;
             esac
-            if [ "$toolkit" = placode ]; then
-                export ELECTRON_RUN_AS_NODE=1
-                set -- /usr/lib/placode/resources/app/out/cli.js "$@"
-            fi
             set -- "$program" "$@" ;;
     esac
     exec "$@"

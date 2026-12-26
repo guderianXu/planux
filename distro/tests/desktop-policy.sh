@@ -225,13 +225,15 @@ check_clean planux-plaagent-desktop-dirclean
 pladesk_ref=updated
 check_clean planux-pladesk-dirclean
 echo changed >> "$source_dir/package/planux-freerdp3/planux-freerdp3.mk"
-check_clean planux-freerdp3-dirclean planux-pladesk-dirclean
+check_clean planux-freerdp3-dirclean planux-pladesk-dirclean planux-remote-desktop-dirclean
+echo changed >> "$source_dir/package/planux-remote-desktop/peer.c"
+check_clean planux-remote-desktop-dirclean
 echo changed >> "$source_dir/package/planux-qtkeychain/planux-qtkeychain.mk"
 check_clean planux-qtkeychain-dirclean
 check_clean
 placode_ref=updated
 check_clean planux-placode-dirclean
-echo changed >> "$source_dir/package/planux-placode/placode.desktop"
+echo changed >> "$source_dir/package/planux-placode/planux-placode.mk"
 check_clean planux-placode-dirclean
 echo changed >> "$source_dir/src/plaverge/Main.qml"
 check_clean planux-clash-verge-dirclean

@@ -10,7 +10,7 @@ RUN = "/usr/libexec/planux-app-run"
 APPS = {
     "plaverge": ("qt", "/usr/libexec/plaverge"),
     "plafox": ("plafox", "/usr/lib/plafox/plafox"),
-    "placode": ("placode", "/usr/lib/placode/placode"),
+    "placode": ("qt", "/usr/libexec/placode-qt/placode-qt"),
     "plaagent": ("qt", "/usr/libexec/plaagent"),
 }
 

@@ -10,11 +10,13 @@ for script in planux-app-run planux-app-watch planux-runtime planux-qt-run; do
     sed -e "s|/usr/share/planux/runtime|$tmp/runtime|g" -e "s@/usr/libexec/@$tmp/@g" -e "s@/usr/lib/plaos-wsl/gpu@$tmp/gpu@g" \
         "$src/package/planux-desktop-preview/qt-render/$script" > "$script"
 done
-for wrapper in clash-verge/planux-clash-verge placode/placode plafox/plafox; do
+for wrapper in clash-verge/planux-clash-verge plafox/plafox; do
     sed -e "s|/usr/share/planux/runtime|$tmp/runtime|g" -e "s@/usr/libexec/plaverge@$tmp/app@g" -e "s@/usr/libexec/@$tmp/@g" \
-        -e "s@/usr/lib/placode/placode@$tmp/app@g" -e "s@/usr/lib/plafox/plafox@$tmp/app@g" \
+        -e "s@/usr/lib/plafox/plafox@$tmp/app@g" \
         "$src/package/planux-$wrapper" > "${wrapper##*/}"
 done
+sed -e "s@/usr/libexec/placode-qt/placode-qt@$tmp/app@g" -e "s@/usr/libexec/@$tmp/@g" \
+    "$src/../3rdparty/placode/qt/planux/placode" > placode
 mkdir gpu
 touch gpu/50_mesa.json
 cat >app <<'APP'
@@ -69,9 +71,9 @@ echo WSLDisableDMABuf=false > runtime/defaults/gtk.conf
 [[ $(plafox_env "${wsl[@]}") == '1|||' ]]
 rm runtime/defaults/gtk.conf
 actual=$("${base[@]}" PLANUX_APP_DISPLAY=xwayland PLANUX_APP_RENDERER=software ./placode "${args[@]}")
-[[ $actual == "|x11||
-1|1|
-</usr/lib/placode/resources/app/out/cli.js><--ozone-platform=x11><--disable-gpu>$want" ]]
+[[ $actual == "||xcb|
+||
+$want" ]]
 actual=$("${base[@]}" PLANUX_APP_RENDERER=opengl "${run[@]}" electron "$tmp/app" "${args[@]}")
 [[ $actual == *"<--use-gl=angle><--use-angle=gl>$want" ]]
 actual=$("${base[@]}" "${run[@]}" gtk "$tmp/app" "${args[@]}")

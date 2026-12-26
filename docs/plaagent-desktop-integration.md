@@ -6,7 +6,7 @@
 
 - [Shell 集成补丁](../distro/package/planux-desktop-preview/0110-plaagent.patch) 提供访达入口、截图投递、Dock 和顶栏。桌面与网页进程各自注册 `org.plaos.PlaAgent.Desktop` 和 `org.plaos.PlaAgent.Web`。Shell 在登录会话内汇总状态，无需额外常驻进程。关闭执行端不会把正在运行的任务转移到另一端。
 - [PlaAgent 接口](../3rdparty/plaagent/src/platform/desktopintegration.h) 使用对象路径 `/org/plaos/PlaAgent` 和接口 `org.plaos.PlaAgent1`。无参信号 `Changed` 提醒 Shell 调用 `Snapshot`，`Reveal` 根据本轮临时标识请求打开会话。任务仅由执行端发布，额度优先取桌面当前账号，通知只提供查看入口。
-- 访达通过 `plaagent --open-project <目录>` 打开项目。[Placode 内置扩展](../distro/package/planux-placode/plaagent/extension.js) 使用 `plaagent --selection [项目目录]`，从标准输入读取至多 256 KiB 的 UTF-8 文本。[系统截图](../distro/package/planux-desktop-preview/0111-screenshot-tools.patch) 通过异步 `Compose` 将至多 12 MiB 的 PNG 以只读文件描述符交给运行中的实例，不覆盖剪贴板。服务未运行或会话总线不支持文件描述符时，通过 `plaagent --screenshot` 从标准输入接收。超时不重复投递。接收端按请求去重，目标选择和提交由 [分享弹窗](../3rdparty/plaagent/qml/app/IncomingShare.qml) 处理。
+- 访达通过 `plaagent --open-project <目录>` 打开项目。[Placode 内置扩展](../3rdparty/placode/qt/plaagent/extension.js) 使用 `plaagent --selection [项目目录]`，从标准输入读取至多 256 KiB 的 UTF-8 文本。[系统截图](../distro/package/planux-desktop-preview/0111-screenshot-tools.patch) 通过异步 `Compose` 将至多 12 MiB 的 PNG 以只读文件描述符交给运行中的实例，不覆盖剪贴板。服务未运行或会话总线不支持文件描述符时，通过 `plaagent --screenshot` 从标准输入接收。超时不重复投递。接收端按请求去重，目标选择和提交由 [分享弹窗](../3rdparty/plaagent/qml/app/IncomingShare.qml) 处理。
 - 「设置 → 桌面控制 → 系统联动」分别管理项目、代码、截图入口，角标、顶栏、任务标题、额度和三类通知。关闭任务标题后，Shell 只收到任务序号。额度读取失败、过期或十分钟未更新时隐藏。
 - 单条通知打开对应会话并尝试定位该轮回复。失效轮次保留会话并提示。待批通知只定位，完成审批后撤回。每个执行端合并 1.2 秒内完成的后台任务，点击后可从完成列表选择目标。任务失败单独提醒，主动停止不发送完成通知。
 - 独立桌面上运行的临时工作区在对话输入框上方显示预览卡。点击画面打开原预览窗，卡片支持暂停、接管、继续、交还和二次确认结束。收起卡片停止读取缩略图，原预览窗最小化时仍会暂停工作区。切换会话保留各自的工作区进程。网页服务和共享浏览器配置不导出此预览。

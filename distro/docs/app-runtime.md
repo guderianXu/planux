@@ -7,9 +7,9 @@ working directory, PID and exit status. It does not modify the desktop session.
 - Keep using /usr/libexec/planux-qt-run for standalone Qt Quick applications.
   The wrapper delegates to /usr/libexec/planux-app-run qt.
 - For other applications use /usr/libexec/planux-app-run TOOLKIT /absolute/program
-  followed by the original arguments. Supported profiles are gtk, electron,
-  plafox and placode. The last two handle private libraries
-  and editor CLI arguments respectively.
+  followed by the original arguments. Supported profiles are gtk, electron
+  and plafox. PlaCode uses planux-qt-run with the placode application profile
+  and a private Node runtime for the editor service.
 - Both plaverge and its clash-verge compatibility command use planux-qt-run
   to launch the native Qt executable at /usr/libexec/plaverge.
 

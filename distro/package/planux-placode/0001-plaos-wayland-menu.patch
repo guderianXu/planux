@@ -1,5 +1,0 @@
---- a/source/src/mainImpl.ts
-+++ b/source/src/mainImpl.ts
-@@ -73 +73 @@
--	const usesGlobalMenu = isPlaosDesktop() && app.commandLine.getSwitchValue('ozone-platform') === 'x11';
-+	const usesGlobalMenu = process.env['PLANUX_PLACODE_APP_MENU'] === '1' || isPlaosDesktop() && app.commandLine.getSwitchValue('ozone-platform') === 'x11';
