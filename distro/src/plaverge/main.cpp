@@ -30,7 +30,7 @@ int main(int argc, char **argv) {
     if (test || activationTest || app.arguments().contains("--check-core"))
         app.setApplicationName("plaverge-ui-test");
     QQuickStyle::setStyle("Basic");
-    QStandardPaths::setTestModeEnabled(test || activationTest);
+    QStandardPaths::setTestModeEnabled(test || activationTest || app.arguments().contains("--check-core"));
     const auto instance =
         activationTest
             ? QString("test-%1").arg(qEnvironmentVariableIntValue("PLAVERGE_TEST_INSTANCE"))

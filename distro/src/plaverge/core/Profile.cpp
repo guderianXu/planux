@@ -42,6 +42,19 @@ QByteArray profile(const QByteArray &input, bool tun, const QString &secret, int
     if (!resolver.isEmpty())
         local["dns"] = QJsonObject{{"enable", true}, {"ipv6", local.value("ipv6")},
                                    {"nameserver", QJsonArray{resolver}}};
+#ifdef Q_OS_LINUX
+    // With auto-route, Mihomo intercepts port 53 even if the subscription's DNS
+    // block was stripped. Supply a local policy without exposing a DNS listener.
+    if (tun) {
+        auto settings = local["tun"].toObject();
+        settings["dns-hijack"] = QJsonArray{"any:53", "tcp://any:53"};
+        local["tun"] = settings;
+        const QJsonArray upstream{resolver.isEmpty() ? QStringLiteral("system") : resolver};
+        local["dns"] = QJsonObject{{"enable",true}, {"ipv6",local.value("ipv6")},
+                                   {"enhanced-mode","fake-ip"}, {"nameserver",upstream},
+                                   {"fake-ip-filter",QJsonArray{"+.lan","+.local","localhost"}}};
+    }
+#endif
     try {
         auto source = YAML::Load(input.toStdString());
         if (!source["proxies"].IsSequence() || !source["proxies"].size())

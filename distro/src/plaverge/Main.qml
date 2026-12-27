@@ -149,6 +149,7 @@ ApplicationWindow {
     }
     Popup {
         id: toast
+        objectName: "noticeToast"
         parent: Overlay.overlay
         anchors.centerIn: parent
         padding: 16
@@ -637,7 +638,7 @@ ApplicationWindow {
                     anchors.rightMargin: 16
                     spacing: 10
                     Txt {
-                        text: win.pages[win.page]
+                        text: win.page === 1 ? "代理组" : win.pages[win.page]
                         font.bold: true
                         font.pixelSize: 22
                     }
@@ -667,11 +668,12 @@ ApplicationWindow {
                                 contentItem: Txt {
                                     text: modeBtn.modelData
                                     horizontalAlignment: Text.AlignHCenter
-                                    color: modeBtn.chosen ? win.blue : win.muted
+                                    color: modeBtn.chosen ? "white" : win.blue
                                 }
                                 background: Rectangle {
-                                    radius: 8
-                                    color: modeBtn.chosen ? ui.selected : modeBtn.hovered ? ui.hover : "transparent"
+                                    radius: 4
+                                    border.color: Qt.alpha(win.blue,0.6)
+                                    color: modeBtn.chosen ? ui.primary : modeBtn.hovered ? ui.hover : ui.surface
                                 }
                                 onClicked: backend.setMode(win.modes[index])
                             }

@@ -96,6 +96,13 @@ rules: ["MATCH,Example"])";
     if (meter.interval() != 5000) return 105;
     setLite(false);
     if (meter.interval() != 1000) return 106;
+    probe({"local", "local", "DIRECT"});
+    if (probeTotal != 1 || latency.value("local").toInt() != -3) return 125;
+    if (!wait([&] { return !probeTotal; }) || nodeInfo.value("local").toMap()["delay"].toInt() == -1 ||
+        !latency.isEmpty()) return 126;
+    probe({"local"});
+    cancelProbe();
+    if (probeTotal || !latency.isEmpty() || !probeReplies.isEmpty()) return 127;
     loadRules();
     if (!wait([&] { return !rules.isEmpty() && stats.contains("count"); }))
         return 13;

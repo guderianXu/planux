@@ -74,7 +74,7 @@ Rectangle {
                 width: list.width
                 height: 50
                 readonly property var node: backend.nodeInfo[modelData]
-                readonly property int ms: node?.delay ?? -1
+                readonly property int ms: backend.latency[modelData] ?? node?.delay ?? -1
                 Rectangle { height: 1; width: parent.width; color: root.theme.line }
                 RowLayout {
                     anchors.fill: parent
@@ -83,8 +83,8 @@ Rectangle {
                     LabelText { Layout.fillWidth: true; text: modelData }
                     LabelText { text: node?.type ?? ""; color: root.theme.muted }
                     LabelText {
-                        text: ms === -1 ? "未测试" : ms === -2 ? "失败" : ms === 0 ? "超时" : ms + " ms"
-                        color: ms === -1 ? root.theme.muted : ms <= 0 ? root.theme.error : ms < 150 ? root.theme.success : root.theme.warning
+                        text: ms === -3 ? "检测中…" : ms === -1 ? "未测试" : ms === -2 ? "失败" : ms === 0 ? "超时" : ms + " ms"
+                        color: ms === -3 ? root.theme.accent : ms === -1 ? root.theme.muted : ms <= 0 ? root.theme.error : ms < 150 ? root.theme.success : root.theme.warning
                     }
                     Action {
                         text: "测试"

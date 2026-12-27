@@ -85,6 +85,24 @@ Canvas {
             path(points)
             circle(12,12,3.2,false)
             break
+        case "gauge":
+            ctx.beginPath()
+            ctx.arc(12,14,9,Math.PI*0.94,Math.PI*2.06)
+            ctx.stroke()
+            path([5,18,3,18,3,15])
+            path([21,15,21,18,19,18])
+            path([12,15,16,9])
+            circle(12,15,1.6,true)
+            break
+        case "target":
+            circle(12,12,7.5,false)
+            circle(12,12,3,true)
+            path([12,2,12,5]); path([12,19,12,22]); path([2,12,5,12]); path([19,12,22,12])
+            break
+        case "selected":
+            circle(12,12,9,false)
+            path([7,12,10.5,15.5,17,9])
+            break
         case "traffic": path([2,13,6,13,9,5,14,20,17,11,22,11]); break
         case "chip":
             ctx.strokeRect(5,5,14,14)

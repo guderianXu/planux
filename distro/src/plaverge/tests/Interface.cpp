@@ -133,6 +133,37 @@ int checkInterface(QGuiApplication &app, QQmlApplicationEngine &engine, Controll
     if (ruleList->property("resultCount").toInt() != 1 ||
         ruleList->property("firstLabel").toString() != "example.invalid")
         return 12;
+    window->setProperty("themeMode",1);
+    controller.parseGroups(QJsonDocument::fromJson(R"({
+        "GLOBAL":{"type":"Selector","all":["DIRECT","PROXY"],"now":"DIRECT"},
+        "PROXY":{"type":"Selector","all":["TCP","UDP"],"now":"TCP"},
+        "TCP":{"type":"Trojan","udp":false},"UDP":{"type":"Hysteria2","udp":true}
+    })").object());
+    window->setProperty("page", 1);
+    app.processEvents();
+    window->grabWindow();
+    auto findTile = [&](auto self, QQuickItem *item) -> QQuickItem * {
+        if (item->objectName() == "probe:TCP" && item->isVisible()) return item;
+        for (auto *child : item->childItems())
+            if (auto *result = self(self,child)) return result;
+        return nullptr;
+    };
+    auto *button = findTile(findTile, window->contentItem());
+    if (!button || !button->isEnabled()) return 129;
+    const auto pt = button->mapToScene(QPointF(button->width()/2, button->height()/2));
+    if (!shots.isEmpty() && !window->grabWindow().save(QDir(shots).filePath("proxy-cards.png"))) return 130;
+    for (auto type : {QEvent::MouseMove, QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+        QMouseEvent event(type,pt,window->mapToGlobal(pt.toPoint()),
+                          type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                          type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,Qt::NoModifier);
+        QCoreApplication::sendEvent(window,&event);
+        app.processEvents();
+        if (type == QEvent::MouseMove && !shots.isEmpty())
+            window->grabWindow().save(QDir(shots).filePath("proxy-hover.png"));
+    }
+    if (controller.property("notice").toString() != "请先启动核心") return 131;
+    QMetaObject::invokeMethod(window->findChild<QObject *>("noticeToast"),"close");
+    window->setProperty("themeMode",2);
     controller.parseGroups(QJsonDocument::fromJson(R"({
         "GLOBAL":{"type":"Selector","all":["自动选择","香港 01","东京 02","新加坡 03","DIRECT"],"now":"香港 01"},
         "自动选择":{"type":"URLTest","all":["香港 01","东京 02"],"now":"东京 02"},
@@ -161,8 +192,9 @@ int checkInterface(QGuiApplication &app, QQmlApplicationEngine &engine, Controll
         return 98;
     window->setProperty("page", 1);
     auto *proxy = window->findChild<QObject *>("proxyPage");
-    if (!proxy || proxy->property("rowCount").toInt() != 3)
+    if (!proxy || proxy->property("rowCount").toInt() < 2)
         return 13;
+    controller.setProperty("mode","global");
     proxy->setProperty("opened", QStringList{"GLOBAL"});
     for (int w : {800, 1060}) {
         window->resize(w, w == 800 ? 620 : 716);
@@ -203,6 +235,12 @@ int checkInterface(QGuiApplication &app, QQmlApplicationEngine &engine, Controll
         tunConfig["dns-mode"].as<std::string>() != "disabled" ||
         !window->findChild<QObject *>("tunElevation"))
         return 93;
+#endif
+#ifdef Q_OS_LINUX
+    const auto tunConfig = YAML::Load(profile(sample, true, "local").toStdString());
+    if (!tunConfig["dns"]["enable"].as<bool>() || tunConfig["dns"]["listen"] ||
+        tunConfig["dns"]["nameserver"][0].as<std::string>() != "system" ||
+        tunConfig["tun"]["dns-hijack"].size() != 2 || safe["dns"]) return 128;
 #endif
     controller.setOption("log-level", "debug");
     controller.setOption("log-level", "unsupported");

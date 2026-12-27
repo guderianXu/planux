@@ -1,4 +1,5 @@
 #include "../Controller.h"
+#include <algorithm>
 
 void Controller::request(QString path, QByteArray method, QJsonObject body) {
     if (!running())
@@ -80,9 +81,17 @@ void Controller::dispatchProbe() {
             if (status == 200 && !r->error())
                 ms = QJsonDocument::fromJson(r->readAll()).object()["delay"].toInt(-2);
             results.insert(name, ms);
-            if (probeDone() == probeTotal)
+            latency.insert(name, ms);
+            if (probeDone() == probeTotal) {
+                const int count = probeTotal;
+                const int ok = int(std::count_if(results.cbegin(), results.cend(), [](int t) { return t > 0; }));
                 finishProbe();
-            else
+                if (count == 1)
+                    notify(ms > 0 ? QString("延迟 %1 ms").arg(ms) :
+                           ms == 0 ? QStringLiteral("检测超时，请检查节点或切换线路") : QStringLiteral("检测失败，请查看内核日志"));
+                else
+                    notify(QString("检测完成，%1 / %2 个节点可用").arg(ok).arg(count));
+            } else
                 dispatchProbe();
         });
     }
@@ -103,6 +112,7 @@ void Controller::finishProbe() {
         nodeInfo[it.key()] = meta;
     }
     results.clear();
+    latency.clear();
     probeTotal = 0;
     emit probeChanged();
     emit changed();
@@ -120,15 +130,17 @@ void Controller::cancelProbe() {
 }
 
 void Controller::probe(const QStringList &names) {
-    if (busy || !running() || probeTotal)
-        return;
+    if (!running()) return notify("请先启动核心");
+    if (working()) return notify("核心正在切换配置，请稍后重试");
+    if (probeTotal) return notify("已有检测任务，可先取消再重试");
     for (const auto &name : names)
         if (nodeInfo.value(name).toMap().value("probeable").toBool())
             probing.append(name);
     probing.removeDuplicates();
     probeTotal = probing.size();
-    if (probeTotal)
-        dispatchProbe();
+    if (!probeTotal) return notify("没有可检测的节点");
+    for (const auto &name : std::as_const(probing)) latency.insert(name, -3);
+    dispatchProbe();
 }
 
 void Controller::parseGroups(const QJsonObject &all) {
@@ -162,10 +174,7 @@ void Controller::parseGroups(const QJsonObject &all) {
                           {"type", type},
                           {"now", item["now"].toString()},
                           {"all", item["all"].toArray().toVariantList()}};
-        if (it.key() == "GLOBAL")
-            groups.prepend(group);
-        else
-            groups.append(group);
+        groups.append(group);
     }
     nodeInfo = std::move(nodes);
     emit changed();

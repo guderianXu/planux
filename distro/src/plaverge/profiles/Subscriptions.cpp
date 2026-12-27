@@ -79,7 +79,7 @@ bool Controller::loadProfiles() {
     } else {
         auto url = read("subscription.url");
 #ifndef Q_OS_WIN
-        if (url.isEmpty())
+        if (url.isEmpty() && !QStandardPaths::isTestModeEnabled())
             url = read("/etc/plaverge/subscription.url");
 #endif
         if (!url.isEmpty() || dir.exists("profile.yaml")) {

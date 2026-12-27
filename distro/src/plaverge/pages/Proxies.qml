@@ -11,11 +11,25 @@ ColumnLayout {
     signal activate
     property alias query: search.text
     property var opened: []
+    property bool initialized: false
+    onGroupsChanged: {
+        if (!groups.length) { initialized = false; return }
+        if (!initialized || (opened.length && !groups.some(g => opened.includes(g.name)))) {
+            const first = groups.find(g => g.name !== "GLOBAL" && g.type === "Selector") ||
+                          groups.find(g => g.name !== "GLOBAL") || groups[0]
+            opened = [first.name]
+            initialized = true
+        }
+    }
     property var collapsedMatches: []
     onQueryChanged: collapsedMatches = []
-    readonly property int columns: Math.max(2, Math.floor(view.width / 205))
+    readonly property int columns: Math.max(2, Math.min(5, Math.floor(view.width / 312)))
     readonly property int rowCount: rows.length
-    readonly property var groups: backend.groups
+    readonly property var groups: {
+        const all = backend.groups
+        if (backend.mode === "global") return all.filter(g => g.name === "GLOBAL").concat(all.filter(g => g.name !== "GLOBAL"))
+        return all.length > 1 ? all.filter(g => g.name !== "GLOBAL") : all
+    }
     readonly property var info: backend.nodeInfo
     readonly property var rows: {
         const key = query.trim().toLowerCase(), out = [];
@@ -47,7 +61,7 @@ ColumnLayout {
         }
         return out;
     }
-    spacing: 12
+    spacing: 8
     property string selectedName: ''
     readonly property var detail: info[selectedName] || ({})
     function showDetails(n: string) {
@@ -55,10 +69,45 @@ ColumnLayout {
         details.open();
     }
     function delayText(ms) {
-        return ms === -2 ? '失败' : ms < 0 ? '测延迟' : ms === 0 ? '超时' : ms + ' ms';
+        return ms === -3 ? '检测中…' : ms === -2 ? '失败' : ms < 0 ? '检测' : ms === 0 ? '超时' : ms + ' ms';
     }
     function tint(ms) {
-        return ms === -1 ? theme.accent : ms <= 0 || ms > 300 ? theme.error : ms > 100 ? theme.warning : theme.success;
+        return ms === -1 || ms === -3 ? theme.accent : ms <= 0 || ms > 300 ? theme.error : ms > 100 ? theme.warning : theme.success;
+    }
+    component Tag: Rectangle {
+        id: tag
+        required property string label
+        property color ink: root.theme.ink
+        implicitHeight: 18
+        implicitWidth: caption.implicitWidth + 10
+        color: "transparent"
+        border.color: Qt.alpha(ink, 0.36)
+        radius: 4
+        LabelText { id: caption; anchors.centerIn: parent; text: tag.label; color: tag.ink; font.pixelSize: 11 }
+    }
+    component IconAction: ToolButton {
+        id: action
+        required property string glyph
+        required property string description
+        implicitHeight: 34
+        implicitWidth: 34
+        padding: 7
+        hoverEnabled: true
+        Accessible.name: description
+        ToolTip.visible: hovered
+        ToolTip.delay: 400
+        ToolTip.text: description
+        background: Rectangle { radius: 7; color: action.hovered || action.visualFocus ? root.theme.selected : "transparent" }
+        contentItem: Glyph { kind: action.glyph; ink: action.enabled ? root.theme.ink : root.theme.muted }
+    }
+    function locate(group) {
+        if (!group.now) return
+        if (query.trim()) search.clear()
+        if (!opened.includes(group.name)) opened = opened.concat([group.name])
+        Qt.callLater(() => {
+            const i = rows.findIndex(r => r.g.name === group.name && r.nodes && r.nodes.includes(group.now))
+            if (i >= 0) view.positionViewAtIndex(i, ListView.Contain)
+        })
     }
     component Chip: Button {
         id: chip
@@ -165,7 +214,7 @@ ColumnLayout {
                     font.pixelSize: 12
                 }
                 Chip {
-                    text: backend.probeTotal ? '测试中' : '测试延迟'
+                    text: backend.latency[root.selectedName] === -3 ? '检测中…' : '检测延迟'
                     enabled: backend.running && !backend.probeTotal
                     onClicked: backend.probe([root.selectedName])
                 }
@@ -264,142 +313,164 @@ ColumnLayout {
             readonly property var group: modelData.g
             readonly property bool header: !modelData.nodes
             width: view.width - 10
-            height: header ? 78 : 80
-            Button {
-                id: head
+            height: header ? 78 : 67
+            Rectangle {
                 visible: row.header
                 width: parent.width
-                height: 68
-                padding: 0
-                Accessible.name: row.group.name
-                onClicked: {
-                    if (search.text.trim()) {
-                        const name = row.group.name;
-                        root.collapsedMatches = row.modelData.expanded ? root.collapsedMatches.concat([name]) : root.collapsedMatches.filter(x => x !== name);
-                        return;
-                    }
-                    const n = row.group.name;
-                    root.opened = row.modelData.expanded ? root.opened.filter(x => x !== n) : root.opened.concat([n]);
-                }
-                background: Rectangle {
-                    radius: 10
-                    color: head.hovered ? root.theme.hover : root.theme.surface
-                    border.color: root.theme.line
-                }
-                contentItem: RowLayout {
-                    spacing: 14
-                    LabelText {
-                        Layout.leftMargin: 16
-                        text: '›'
-                        font.pixelSize: 26
-                        rotation: row.modelData.expanded ? 90 : 0
-                        color: root.theme.muted
-                    }
-                    ColumnLayout {
-                        spacing: 3
+                height: 69
+                radius: 9
+                color: head.hovered ? root.theme.hover : root.theme.surface
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 10
+                    spacing: 5
+                    Button {
+                        id: head
                         Layout.fillWidth: true
-                        LabelText {
-                            text: row.group.name
-                            Layout.fillWidth: true
-                            font.pixelSize: 16
-                            font.weight: Font.DemiBold
+                        Layout.fillHeight: true
+                        padding: 0
+                        Accessible.name: row.group.name
+                        onClicked: {
+                            const n = row.group.name
+                            if (search.text.trim())
+                                root.collapsedMatches = row.modelData.expanded ? root.collapsedMatches.concat([n]) : root.collapsedMatches.filter(x => x !== n)
+                            else
+                                root.opened = row.modelData.expanded ? root.opened.filter(x => x !== n) : root.opened.concat([n])
                         }
-                        LabelText {
-                            text: row.group.type + '   ›   ' + (row.group.now || '—')
-                            Layout.fillWidth: true
-                            color: root.theme.muted
-                            font.pixelSize: 13
-                        }
-                    }
-                    LabelText {
-                        text: row.group.type === 'Selector' ? '手动选择' : '自动策略'
-                        color: root.theme.muted
-                        font.pixelSize: 12
-                    }
-                    Rectangle {
-                        Layout.rightMargin: row.modelData.targets?.length ? 0 : 16
-                        implicitWidth: countLabel.implicitWidth + 20
-                        implicitHeight: 26
-                        radius: 13
-                        color: root.theme.hover
-                        LabelText {
-                            id: countLabel
-                            anchors.centerIn: parent
-                            color: root.theme.accent
-                            text: row.modelData.count ?? ''
+                        background: Rectangle { color: "transparent"; border.color: head.visualFocus ? root.theme.accent : "transparent" }
+                        contentItem: ColumnLayout {
+                            spacing: 5
+                            Item { Layout.fillHeight: true }
+                            LabelText { text: row.group.name; font.bold: true; font.pixelSize: 17; Layout.fillWidth: true }
+                            RowLayout {
+                                spacing: 8
+                                Tag { label: row.group.type; ink: root.theme.accent }
+                                LabelText { text: row.group.now || "—"; color: root.theme.muted; Layout.fillWidth: true }
+                            }
+                            Item { Layout.fillHeight: true }
                         }
                     }
-                    Chip {
-                        visible: !!row.modelData.targets?.length
-                        Layout.rightMargin: 14
-                        text: root.query.trim() ? '测匹配项' : '整组测速'
-                        enabled: backend.running && !backend.probeTotal
-                        ToolTip.visible: hovered
-                        ToolTip.text: '测试 ' + (row.modelData.targets?.length || 0) + ' 个节点到 www.gstatic.com 的延迟'
+                    IconAction {
+                        glyph: "target"
+                        description: "定位当前节点"
+                        enabled: !!row.group.now
+                        onClicked: root.locate(row.group)
+                    }
+                    IconAction {
+                        glyph: "gauge"
+                        description: "检测组内 " + (row.modelData.targets?.length || 0) + " 个节点"
+                        enabled: !!row.modelData.targets?.length && !backend.probeTotal
                         onClicked: backend.probe(row.modelData.targets)
+                    }
+                    IconAction {
+                        glyph: "fold"
+                        description: row.modelData.expanded ? "收起分组" : "展开分组"
+                        rotation: row.modelData.expanded ? 90 : -90
+                        onClicked: head.clicked()
                     }
                 }
             }
             Row {
+                x: 5
                 spacing: 8
                 Repeater {
                     model: row.modelData.nodes || []
-                    Button {
+                    Rectangle {
                         id: tile
                         required property string modelData
                         readonly property var meta: root.info[modelData] || ({})
                         readonly property bool selected: row.group.now === modelData
-                        width: (row.width - 8 * (root.columns - 1)) / root.columns
-                        height: 70
-                        padding: 12
-                        Accessible.name: modelData
-                        ToolTip.visible: hovered && name.truncated
-                        ToolTip.text: modelData
-                        onClicked: if (backend.running && row.group.type === 'Selector' && !selected)
-                            backend.choose(row.group.name, modelData)
-                        background: Rectangle {
-                            radius: 9
-                            color: tile.selected ? root.theme.selected : tile.hovered ? root.theme.hover : root.theme.surface
-                            border.color: tile.selected ? root.theme.accent : root.theme.line
+                        readonly property int ms: backend.latency[modelData] ?? meta.delay ?? -1
+                        readonly property bool over: pointer.hovered || latencyButton.visualFocus
+                        width: (row.width - 10 - 8 * (root.columns - 1)) / root.columns
+                        height: 58
+                        radius: 7
+                        color: selected ? root.theme.selected : over ? root.theme.hover : root.theme.surface
+                        border.color: choose.visualFocus ? root.theme.accent : "transparent"
+                        HoverHandler { id: pointer }
+                        Rectangle {
+                            visible: tile.selected
+                            width: 7; height: parent.height; radius: 6; color: root.theme.primary
+                            Rectangle { anchors.right: parent.right; height: parent.height; width: 4; color: tile.color }
                         }
-                        contentItem: ColumnLayout {
-                            spacing: 3
-                            RowLayout {
-                                LabelText {
-                                    id: name
-                                    text: (tile.selected ? '✓  ' : '') + tile.modelData
-                                    Layout.fillWidth: true
-                                    font.weight: Font.DemiBold
-                                    color: tile.selected ? root.theme.accent : root.theme.ink
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 15
+                            anchors.rightMargin: 6
+                            spacing: 2
+                            Button {
+                                id: choose
+                                Layout.fillHeight: true
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 40
+                                padding: 0
+                                Accessible.name: tile.modelData
+                                Accessible.description: tile.selected ? "当前节点" : "切换节点"
+                                ToolTip.visible: hovered && name.truncated
+                                ToolTip.text: tile.modelData
+                                background: Item {}
+                                onClicked: {
+                                    if (backend.running && row.group.type === "Selector" && !tile.selected)
+                                        backend.choose(row.group.name, tile.modelData)
+                                    else root.showDetails(tile.modelData)
                                 }
-                                Chip {
-                                    implicitHeight: 23
-                                    horizontalPadding: 6
-                                    tone: root.theme.muted
-                                    text: '•••'
-                                    Accessible.name: '节点详情'
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: '节点详情'
-                                    onClicked: root.showDetails(tile.modelData)
+                                contentItem: ColumnLayout {
+                                    spacing: 3
+                                    Item { Layout.fillHeight: true }
+                                    LabelText { id: name; text: tile.modelData; font.pixelSize: 15; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                                    RowLayout {
+                                        spacing: 5
+                                        Tag { label: tile.meta.type || "—" }
+                                        Tag { visible: tile.meta.udp === true; label: "UDP" }
+                                    }
+                                    Item { Layout.fillHeight: true }
                                 }
                             }
-                            RowLayout {
-                                LabelText {
-                                    text: tile.meta.type || '—'
-                                    Layout.fillWidth: true
-                                    color: root.theme.muted
-                                    font.pixelSize: 12
-                                }
-                                Chip {
-                                    visible: !!tile.meta.probeable
-                                    readonly property int ms: tile.meta.delay ?? -1
-                                    text: root.delayText(ms)
-                                    tone: root.tint(ms)
-                                    implicitHeight: 23
-                                    enabled: backend.running && !backend.probeTotal
-                                    ToolTip.visible: hovered
-                                    ToolTip.text: '点击测试延迟 · www.gstatic.com'
-                                    onClicked: backend.probe([tile.modelData])
+                            ToolButton {
+                                id: more
+                                Layout.preferredWidth: 25
+                                Layout.preferredHeight: 34
+                                opacity: tile.over || visualFocus || !tile.meta.probeable ? 1 : 0
+                                text: "···"
+                                Accessible.name: "节点详情"
+                                ToolTip.visible: hovered
+                                ToolTip.text: "节点详情"
+                                onClicked: root.showDetails(tile.modelData)
+                            }
+                            Button {
+                                id: latencyButton
+                                objectName: "probe:" + tile.modelData
+                                Layout.preferredWidth: 68
+                                Layout.fillHeight: true
+                                padding: 0
+                                visible: !!tile.meta.probeable || tile.selected
+                                enabled: !!tile.meta.probeable && !backend.probeTotal
+                                Accessible.name: "检测延迟 " + tile.modelData
+                                hoverEnabled: true
+                                ToolTip.visible: hovered
+                                ToolTip.delay: 400
+                                ToolTip.text: "检测到 www.gstatic.com 的延迟，超时 5 秒"
+                                onClicked: backend.probe([tile.modelData])
+                                background: Rectangle { color: "transparent"; radius: 6; border.color: latencyButton.visualFocus ? root.theme.accent : "transparent" }
+                                contentItem: Item {
+                                    Glyph {
+                                        visible: tile.selected && tile.ms === -1 && (!tile.over || !tile.meta.probeable)
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 6
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 17; height: 17
+                                        kind: "selected"; ink: root.theme.accent
+                                    }
+                                    LabelText {
+                                        visible: !!tile.meta.probeable && (tile.ms !== -1 || tile.over)
+                                        text: root.delayText(tile.ms)
+                                        color: root.tint(tile.ms)
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 6
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        font.pixelSize: 14
+                                    }
                                 }
                             }
                         }

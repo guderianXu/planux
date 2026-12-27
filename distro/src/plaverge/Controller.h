@@ -120,6 +120,8 @@ class Controller : public QObject {
     Q_PROPERTY(int probeTotal MEMBER probeTotal NOTIFY probeChanged)
     Q_PROPERTY(int probeDone READ probeDone NOTIFY probeChanged)
 
+    Q_PROPERTY(QVariantMap latency MEMBER latency NOTIFY probeChanged)
+    QVariantMap latency;
     int probeTotal = 0;
     QStringList probing;
     QSet<QNetworkReply *> probeReplies;
@@ -128,10 +130,11 @@ class Controller : public QObject {
     void dispatchProbe();
     // Commit together so latency sorting never moves tiles under the pointer mid-batch.
     void finishProbe();
+
+  public:
     Q_INVOKABLE void cancelProbe();
     Q_INVOKABLE void probe(const QStringList &names);
 
-  public:
     bool recovering() const { return recovery.timer.isActive(); }
     bool ready() const { return running() && !busy && !stopping && !version.isEmpty(); }
     bool working() const { return busy || stopping; }
