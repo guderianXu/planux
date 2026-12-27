@@ -12,7 +12,6 @@ ColumnLayout {
     readonly property int resultCount: rows.length
     readonly property string firstLabel: rows[0]?.label || ""
     required property bool rulesPage
-    signal activate
     spacing: 12
     readonly property bool connected: backend.running
     readonly property bool needRules: visible && rulesPage && connected
@@ -92,7 +91,7 @@ ColumnLayout {
             Layout.fillWidth: true
             implicitHeight: 38
             leftPadding: 14
-            placeholderText: root.rulesPage ? '搜索规则、类型或策略' : '搜索域名、IP、进程或代理链'
+            placeholderText: '搜索'
             selectByMouse: true
             onTextChanged: list.positionViewAtBeginning()
             Keys.onEscapePressed: clear()
@@ -214,30 +213,10 @@ ColumnLayout {
                         }
                     }
                 }
-                ColumnLayout {
-                    anchors.centerIn: parent
+                EmptyState {
                     visible: !list.count
-                    spacing: 12
-                    Glyph {
-                        kind: root.rulesPage ? "rules" : "connections"
-                        ink: root.theme.accent
-                        implicitWidth: 46
-                        implicitHeight: 46
-                        Layout.alignment: Qt.AlignHCenter
-                    }
-                    LabelText {
-                        Layout.alignment: Qt.AlignHCenter
-                        text: !root.connected ? (root.rulesPage ? '启动核心后查看分流规则' : '启动核心后查看实时连接') : root.sourceRows.length ? '没有符合条件的结果' : root.rulesPage ? backend.ruleState || '暂无规则' : backend.stats.count === undefined ? '等待核心返回数据' : '暂无活动连接'
-                        color: root.theme.muted
-                    }
-                    Action {
-                        primary: true
-                        Layout.alignment: Qt.AlignHCenter
-                        visible: !root.connected || !!search.text
-                        enabled: !backend.busy
-                        text: root.connected ? '清除搜索' : backend.configured || backend.subscription ? '启动核心' : '添加订阅'
-                        onClicked: root.connected ? search.clear() : root.activate()
-                    }
+                    ink: root.theme.muted
+                    text: root.sourceRows.length ? "无匹配结果" : root.rulesPage ? backend.ruleState || "暂无规则" : "暂无连接"
                 }
             }
         }

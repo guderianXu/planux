@@ -7,8 +7,6 @@ ColumnLayout {
     id: root
     required property QtObject theme
     objectName: "proxyPage"
-    required property string actionText
-    signal activate
     property alias query: search.text
     property var opened: []
     property bool initialized: false
@@ -22,8 +20,27 @@ ColumnLayout {
         }
     }
     property var collapsedMatches: []
+    property var ordering: ({})
+    property var basic: []
+    property bool filtering: false
+    function filterNodes(enabled) {
+        filtering = enabled
+        if (enabled) search.forceActiveFocus()
+        else search.clear()
+    }
+    Shortcut { sequence: "Ctrl+F"; enabled: root.visible; onActivated: root.filterNodes(true) }
+    Shortcut { sequence: "Ctrl+R"; enabled: root.visible && backend.running; onActivated: backend.reload() }
+    Shortcut {
+        sequence: "Ctrl+Shift+E"
+        enabled: root.visible && !root.query
+        onActivated: root.opened = root.groups.every(g => root.opened.includes(g.name)) ? [] : root.groups.map(g => g.name)
+    }
     onQueryChanged: collapsedMatches = []
-    readonly property int columns: Math.max(2, Math.min(5, Math.floor(view.width / 312)))
+    // Same window breakpoints as proxy/use-render-list.ts.
+    readonly property int columns: {
+        const w = Window.window?.width ?? width
+        return w > 1920 ? 5 : w > 1450 ? 4 : w > 1024 ? 3 : w >= 600 ? 2 : 1
+    }
     readonly property int rowCount: rows.length
     readonly property var groups: {
         const all = backend.groups
@@ -49,10 +66,12 @@ ColumnLayout {
             });
             if (!expanded)
                 continue;
-            if (sort.currentIndex === 1) {
+            const order = ordering[g.name] || 0
+            if (order === 1) {
                 const rank = n => info[n]?.delay > 0 ? info[n].delay : Infinity;
                 nodes = nodes.slice().sort((a, b) => rank(a) - rank(b));
             }
+            if (order === 2) nodes = nodes.slice().sort((a,b) => a.localeCompare(b))
             for (let i = 0; i < nodes.length; i += columns)
                 out.push({
                     g,
@@ -176,7 +195,7 @@ ColumnLayout {
                 color: root.theme.line
             }
             LabelText {
-                text: '最近延迟  ·  从旧到新'
+                text: '延迟记录'
                 color: root.theme.muted
             }
             GridLayout {
@@ -221,28 +240,6 @@ ColumnLayout {
             }
         }
     }
-    RowLayout {
-        visible: backend.probeTotal > 0
-        LabelText {
-            text: '测试延迟   ' + backend.probeDone + ' / ' + backend.probeTotal
-        }
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: 5
-            radius: 3
-            color: root.theme.line
-            Rectangle {
-                height: parent.height
-                width: parent.width * backend.probeDone / Math.max(1, backend.probeTotal)
-                radius: 3
-                color: root.theme.accent
-            }
-        }
-        Chip {
-            text: '取消'
-            onClicked: backend.cancelProbe()
-        }
-    }
     component LabelText: Text {
         textFormat: Text.PlainText
         elide: Text.ElideRight
@@ -251,54 +248,23 @@ ColumnLayout {
         verticalAlignment: Text.AlignVCenter
     }
     RowLayout {
-        spacing: 8
-        visible: root.groups.length > 0
+        visible: root.filtering || backend.probeTotal > 1
         TextField {
             id: search
+            objectName: "nodeSearch"
+            visible: root.filtering
             Layout.fillWidth: true
-            Layout.minimumWidth: 100
-            implicitHeight: 36
-            placeholderText: '搜索策略组、节点或协议'
-            leftPadding: 14
-            rightPadding: 34
-            background: Rectangle {
-                color: root.theme.surface
-                radius: 8
-                border.color: search.activeFocus ? root.theme.accent : root.theme.line
-            }
-            ToolButton {
-                visible: search.length > 0
-                anchors.right: parent.right
-                text: '×'
-                onClicked: search.clear()
-            }
+            implicitHeight: 34
+            leftPadding: 12
+            placeholderText: "搜索"
+            selectByMouse: true
+            background: Rectangle { color: root.theme.surface; radius: 7; border.color: root.theme.accent }
+            Keys.onEscapePressed: root.filterNodes(false)
         }
-        ComboBox {
-            id: sort
-            model: ['默认排序', '延迟优先']
-            implicitHeight: 36
-            implicitWidth: 124
-            leftPadding: 14
-            background: Rectangle {
-                color: root.theme.surface
-                radius: 8
-                border.color: sort.hovered ? root.theme.accent : root.theme.line
-            }
-        }
-        Button {
-            id: expandAll
-            implicitHeight: 36
-            horizontalPadding: 16
-            background: Rectangle {
-                radius: 8
-                color: expandAll.hovered ? root.theme.selected : root.theme.surface
-                border.color: root.theme.line
-            }
-            visible: !search.text.trim()
-            readonly property bool expanded: root.groups.every(g => root.opened.includes(g.name))
-            text: expanded ? '全部收起' : '全部展开'
-            onClicked: root.opened = expanded ? [] : root.groups.map(g => g.name)
-        }
+        Chip { visible: root.filtering; text: "关闭"; onClicked: root.filterNodes(false) }
+        Item { Layout.fillWidth: true; visible: !root.filtering }
+        LabelText { visible: backend.probeTotal > 1; text: backend.probeDone + " / " + backend.probeTotal }
+        Chip { visible: backend.probeTotal > 1; text: "取消"; onClicked: backend.cancelProbe() }
     }
     ListView {
         id: view
@@ -312,7 +278,7 @@ ColumnLayout {
             required property var modelData
             readonly property var group: modelData.g
             readonly property bool header: !modelData.nodes
-            width: view.width - 10
+            width: view.width - (view.contentHeight > view.height ? 9 : 0)
             height: header ? 78 : 67
             Rectangle {
                 visible: row.header
@@ -324,7 +290,7 @@ ColumnLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 16
                     anchors.rightMargin: 10
-                    spacing: 5
+                    spacing: 1
                     Button {
                         id: head
                         Layout.fillWidth: true
@@ -358,15 +324,52 @@ ColumnLayout {
                         onClicked: root.locate(row.group)
                     }
                     IconAction {
+                        objectName: "groupProbe:" + row.group.name
                         glyph: "gauge"
                         description: "检测组内 " + (row.modelData.targets?.length || 0) + " 个节点"
                         enabled: !!row.modelData.targets?.length && !backend.probeTotal
                         onClicked: backend.probe(row.modelData.targets)
                     }
                     IconAction {
+                        readonly property int order: root.ordering[row.group.name] || 0
+                        glyph: ["sort","clock","alphabet"][order]
+                        description: ["默认排序","按延迟排序","按名称排序"][order]
+                        onClicked: {
+                            const next = Object.assign({}, root.ordering)
+                            next[row.group.name] = (order + 1) % 3
+                            root.ordering = next
+                        }
+                    }
+                    IconAction {
+                        glyph: "eye"
+                        readonly property bool simplified: root.basic.includes(row.group.name)
+                        opacity: simplified ? 0.45 : 1
+                        description: simplified ? "显示协议" : "隐藏协议"
+                        onClicked: root.basic = simplified ? root.basic.filter(n => n !== row.group.name) : root.basic.concat([row.group.name])
+                    }
+                    IconAction {
+                        glyph: "search"
+                        description: "搜索"
+                        onClicked: root.filterNodes(!root.filtering)
+                    }
+                    Rectangle {
+                        Layout.leftMargin: 5
+                        implicitWidth: Math.max(26, countLabel.implicitWidth + 12)
+                        implicitHeight: 23
+                        radius: 12
+                        color: Qt.alpha(root.theme.accent, 0.10)
+                        LabelText {
+                            id: countLabel
+                            anchors.centerIn: parent
+                            text: row.modelData.count ?? 0
+                            color: root.theme.accent
+                            font.pixelSize: 13
+                        }
+                    }
+                    IconAction {
                         glyph: "fold"
-                        description: row.modelData.expanded ? "收起分组" : "展开分组"
-                        rotation: row.modelData.expanded ? 90 : -90
+                        contentItem.rotation: row.modelData.expanded ? 90 : -90
+                        description: row.modelData.expanded ? "收起" : "展开"
                         onClicked: head.clicked()
                     }
                 }
@@ -413,30 +416,26 @@ ColumnLayout {
                                 onClicked: {
                                     if (backend.running && row.group.type === "Selector" && !tile.selected)
                                         backend.choose(row.group.name, tile.modelData)
-                                    else root.showDetails(tile.modelData)
                                 }
+                                Keys.onMenuPressed: root.showDetails(tile.modelData)
+                                Keys.onSpacePressed: root.showDetails(tile.modelData)
+                                TapHandler {
+                                    acceptedButtons: Qt.RightButton
+                                    onTapped: root.showDetails(tile.modelData)
+                                }
+                                TapHandler { onLongPressed: root.showDetails(tile.modelData) }
                                 contentItem: ColumnLayout {
                                     spacing: 3
                                     Item { Layout.fillHeight: true }
                                     LabelText { id: name; text: tile.modelData; font.pixelSize: 15; Layout.fillWidth: true; Layout.minimumWidth: 0 }
                                     RowLayout {
                                         spacing: 5
+                                        visible: !root.basic.includes(row.group.name)
                                         Tag { label: tile.meta.type || "—" }
                                         Tag { visible: tile.meta.udp === true; label: "UDP" }
                                     }
                                     Item { Layout.fillHeight: true }
                                 }
-                            }
-                            ToolButton {
-                                id: more
-                                Layout.preferredWidth: 25
-                                Layout.preferredHeight: 34
-                                opacity: tile.over || visualFocus || !tile.meta.probeable ? 1 : 0
-                                text: "···"
-                                Accessible.name: "节点详情"
-                                ToolTip.visible: hovered
-                                ToolTip.text: "节点详情"
-                                onClicked: root.showDetails(tile.modelData)
                             }
                             Button {
                                 id: latencyButton
@@ -445,13 +444,13 @@ ColumnLayout {
                                 Layout.fillHeight: true
                                 padding: 0
                                 visible: !!tile.meta.probeable || tile.selected
-                                enabled: !!tile.meta.probeable && !backend.probeTotal
+                                enabled: !!tile.meta.probeable && (!backend.probeTotal || tile.ms === -3)
                                 Accessible.name: "检测延迟 " + tile.modelData
                                 hoverEnabled: true
-                                ToolTip.visible: hovered
+                                ToolTip.visible: hovered && tile.ms === -3
                                 ToolTip.delay: 400
-                                ToolTip.text: "检测到 www.gstatic.com 的延迟，超时 5 秒"
-                                onClicked: backend.probe([tile.modelData])
+                                ToolTip.text: "取消检测"
+                                onClicked: tile.ms === -3 ? backend.cancelProbe() : backend.probe([tile.modelData])
                                 background: Rectangle { color: "transparent"; radius: 6; border.color: latencyButton.visualFocus ? root.theme.accent : "transparent" }
                                 contentItem: Item {
                                     Glyph {
@@ -464,8 +463,9 @@ ColumnLayout {
                                     }
                                     LabelText {
                                         visible: !!tile.meta.probeable && (tile.ms !== -1 || tile.over)
-                                        text: root.delayText(tile.ms)
-                                        color: root.tint(tile.ms)
+                                        readonly property int shown: tile.over && tile.ms <= 0 && tile.ms !== -3 ? -1 : tile.ms
+                                        text: root.delayText(shown)
+                                        color: root.tint(shown)
                                         anchors.right: parent.right
                                         anchors.rightMargin: 6
                                         anchors.verticalCenter: parent.verticalCenter
@@ -478,43 +478,10 @@ ColumnLayout {
                 }
             }
         }
-        Column {
-            anchors.centerIn: parent
+        EmptyState {
             visible: !root.rowCount
-            spacing: 12
-            Glyph {
-                kind: "proxies"
-                ink: root.theme.accent
-                implicitWidth: 46
-                implicitHeight: 46
-                anchors.horizontalCenter: parent.horizontalCenter
-            }
-            LabelText {
-                anchors.horizontalCenter: parent.horizontalCenter
-                font.pixelSize: 18
-                font.bold: true
-                text: root.groups.length ? '没有匹配的节点' : backend.running ? '暂无策略组' : '尚未加载代理'
-            }
-            LabelText {
-                anchors.horizontalCenter: parent.horizontalCenter
-                color: root.theme.muted
-                text: root.groups.length ? '试试其他名称或协议' : backend.running ? '请刷新节点或检查配置' : '导入订阅并启动内核后，在这里切换节点'
-            }
-            Button {
-                id: primary
-                implicitHeight: 38
-                horizontalPadding: 20
-                palette.buttonText: 'white'
-                background: Rectangle {
-                    radius: 8
-                    color: primary.hovered ? '#0064db' : root.theme.primary
-                }
-                anchors.horizontalCenter: parent.horizontalCenter
-                visible: !backend.running || root.groups.length > 0
-                enabled: !backend.busy
-                text: root.groups.length ? '清除搜索' : root.actionText
-                onClicked: root.groups.length ? search.clear() : root.activate()
-            }
+            ink: root.theme.muted
+            text: root.groups.length ? "无匹配结果" : "暂无代理组"
         }
     }
 }

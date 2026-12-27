@@ -136,6 +136,14 @@ ApplicationWindow {
     Connections {
         target: backend
         function onNoticeChanged() { win.showNotice(backend.notice) }
+        property string previous: ""
+        function onChanged() {
+            const message = backend.status
+            if (message === previous) return
+            previous = message
+            if (message && !backend.busy && !message.startsWith("运行中") && !message.startsWith("正在") &&
+                    !message.startsWith("已") && message !== "尚未启动") win.showNotice(message)
+        }
     }
     Connections {
         target: typeof planuxFinder === "undefined" ? null : planuxFinder
@@ -151,9 +159,11 @@ ApplicationWindow {
         id: toast
         objectName: "noticeToast"
         parent: Overlay.overlay
-        anchors.centerIn: parent
-        padding: 16
-        background: Rectangle { color: ui.ink; radius: 9 }
+        x: (parent.width - width) / 2
+        y: parent.height - height - 22
+        padding: 12
+        focus: false
+        background: Rectangle { color: ui.ink; radius: 8 }
         contentItem: Txt { id: toastLabel; color: ui.surface }
         Timer { id: toastTimer; interval: 2700; onTriggered: toast.close() }
     }
@@ -274,6 +284,20 @@ ApplicationWindow {
             }
         }
     }
+    component HeaderAction: ToolButton {
+        id: tool
+        required property string glyph
+        implicitHeight: 34
+        implicitWidth: 34
+        padding: 6
+        opacity: enabled ? 1 : 0.45
+        Accessible.name: text
+        ToolTip.visible: hovered
+        ToolTip.text: text
+        ToolTip.delay: 350
+        contentItem: Glyph { kind: tool.glyph; ink: tool.glyph === "power" && win.live ? ui.success : win.ink }
+        background: Rectangle { radius: 7; color: tool.hovered || tool.visualFocus ? ui.selected : "transparent" }
+    }
     component Section: Card {
         id: section
         required property string heading
@@ -296,6 +320,7 @@ ApplicationWindow {
         Layout.minimumHeight: 42
         spacing: 8
         property bool active: false
+        property string help: ""
         Rectangle {
             visible: line.active
             implicitWidth: 8
@@ -312,7 +337,21 @@ ApplicationWindow {
                 color: Qt.alpha(ui.success, ui.dark ? 0.16 : 0.08)
             }
         }
-        Txt { text: line.label; font.pixelSize: 15; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+        Txt { text: line.label; font.pixelSize: 15; Layout.minimumWidth: 0 }
+        ToolButton {
+            id: infoButton
+            visible: !!line.help
+            implicitHeight: 22
+            implicitWidth: 22
+            padding: 3
+            Accessible.name: line.help
+            hoverEnabled: true
+            ToolTip.visible: hovered || visualFocus || pressed
+            ToolTip.text: line.help
+            contentItem: Glyph { kind: "info"; ink: win.muted }
+            background: Item {}
+        }
+        Item { Layout.fillWidth: true }
     }
     component Small: Act {
         implicitHeight: 32
@@ -392,6 +431,7 @@ ApplicationWindow {
         }
         Txt {
             width: parent.width
+            visible: !!parent.hint
             text: parent.hint
             color: win.muted
             font.pixelSize: 12
@@ -461,7 +501,7 @@ ApplicationWindow {
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 48
-                    Layout.leftMargin: prefs.compact ? 4 : 7
+                    Layout.leftMargin: prefs.compact ? 4 : win.width < 920 ? 2 : 7
                     Layout.bottomMargin: 7
                     spacing: 8
                     Image {
@@ -474,8 +514,9 @@ ApplicationWindow {
                     Txt {
                         visible: !prefs.compact
                         text: "PlaVerge"
+                        Layout.minimumWidth: 0
                         font.bold: true
-                        font.pixelSize: 20
+                        font.pixelSize: win.width < 920 ? 17 : 20
                     }
                     Item { Layout.fillWidth: true }
                 }
@@ -521,39 +562,7 @@ ApplicationWindow {
                     }
                 }
                 Item { Layout.fillHeight: true }
-                ToolButton {
-                    id: fold
-                    Layout.fillWidth: true
-                    implicitHeight: 32
-                    Accessible.name: prefs.compact ? "展开侧栏" : "收起侧栏"
-                    ToolTip.visible: hovered
-                    ToolTip.text: Accessible.name + "  Ctrl+B"
-                    ToolTip.delay: 400
-                    onClicked: prefs.compact = !prefs.compact
-                    background: Rectangle {
-                        radius: 8
-                        color: fold.hovered || fold.visualFocus ? ui.hover : "transparent"
-                    }
-                    contentItem: Row {
-                        leftPadding: (width - (prefs.compact ? 16 : 76))/2
-                        spacing: 5
-                        Glyph {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 16; height: 16
-                            kind: "fold"
-                            rotation: prefs.compact ? 180 : 0
-                            ink: win.muted
-                        }
-                        Txt {
-                            anchors.verticalCenter: parent.verticalCenter
-                            visible: !prefs.compact
-                            text: "收起侧栏"
-                            font.pixelSize: 13
-                            color: win.muted
-                        }
-                    }
-                    Shortcut { sequence: "Ctrl+B"; onActivated: fold.clicked() }
-                }
+                Shortcut { sequence: "Ctrl+B"; onActivated: prefs.compact = !prefs.compact }
                 Rectangle {
                     Layout.fillWidth: true
                     color: ui.line
@@ -612,9 +621,24 @@ ApplicationWindow {
                     Layout.leftMargin: prefs.compact ? 17 : 10
                     Layout.rightMargin: 8
                     Layout.bottomMargin: 6
-                    Rectangle { width: 9; height: 9; radius: 5; color: win.live ? ui.success : win.muted }
-                    Txt { visible: !prefs.compact; Layout.fillWidth: true; text: win.live ? "运行中" : "未运行"; font.pixelSize: 13 }
-                    Txt { visible: !prefs.compact; text: backend.stats.memory ? Math.round(backend.stats.memory/1048576) + " MB" : "Mihomo"; font.pixelSize: 12; color: win.muted }
+                    Glyph {
+                        kind: "chip"
+                        ink: win.ink
+                        Layout.preferredWidth: 16
+                        Layout.preferredHeight: 16
+                        Accessible.name: win.live ? "内核运行中" : "内核未运行"
+                        HoverHandler { id: coreHover }
+                        ToolTip.visible: coreHover.hovered
+                        ToolTip.text: Accessible.name
+                    }
+                    Txt {
+                        visible: !prefs.compact
+                        text: win.live && backend.stats.memory ? Math.round(backend.stats.memory / 1048576) : "—"
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignHCenter
+                        font.pixelSize: 15
+                    }
+                    Txt { visible: !prefs.compact; text: "MB"; font.pixelSize: 12 }
                 }
             }
         }
@@ -645,16 +669,15 @@ ApplicationWindow {
                     Item {
                         Layout.fillWidth: true
                     }
-                    Txt {
-                        visible: win.page !== 1
-                        text: backend.status
-                        color: win.muted
-                        Layout.maximumWidth: 300
-                        Layout.minimumWidth: 0
+                    BusyIndicator {
+                        running: backend.busy && !backend.logPending
+                        visible: running
+                        Layout.preferredWidth: 23
+                        Layout.preferredHeight: 23
                     }
                     Row {
                         visible: win.page === 1
-                        spacing: 2
+                        spacing: -1
                         Repeater {
                             model: ["规则", "全局", "直连"]
                             Button {
@@ -671,25 +694,47 @@ ApplicationWindow {
                                     color: modeBtn.chosen ? "white" : win.blue
                                 }
                                 background: Rectangle {
-                                    radius: 4
+                                    radius: modeBtn.index === 1 ? 0 : 4
                                     border.color: Qt.alpha(win.blue,0.6)
                                     color: modeBtn.chosen ? ui.primary : modeBtn.hovered ? ui.hover : ui.surface
+                                    Rectangle {
+                                        visible: modeBtn.index !== 1
+                                        width: 5
+                                        x: modeBtn.index === 0 ? parent.width - width : 0
+                                        height: parent.height
+                                        color: parent.color
+                                        border.color: parent.border.color
+                                        Rectangle { width: 2; x: modeBtn.index === 0 ? -1 : parent.width-1; y: 1; height: parent.height-2; color: parent.color }
+                                    }
                                 }
                                 onClicked: backend.setMode(win.modes[index])
                             }
                         }
                     }
-                    Act {
-                        visible: win.page === 1
-                        text: "刷新节点"
-                        soft: true
-                        enabled: live
-                        onClicked: backend.reload()
+                    RowLayout {
+                        visible: win.page === 6
+                        spacing: 6
+                        HeaderAction {
+                            glyph: backend.logs.paused ? "play" : "pause"
+                            text: backend.logs.paused ? "继续" : "暂停"
+                            onClicked: backend.logs.paused = !backend.logs.paused
+                        }
+                        HeaderAction {
+                            glyph: "swap"
+                            text: logsPage.newest ? "最早在前" : "最新在前"
+                            onClicked: { logsPage.newest = !logsPage.newest; logsPage.refresh() }
+                        }
+                        HeaderAction {
+                            glyph: "export"
+                            text: "导出"
+                            enabled: logsPage.count > 0
+                            onClicked: logsPage.exportLog()
+                        }
+                        Act { text: "清空"; implicitHeight: 32; horizontalPadding: 14; onClicked: backend.logs.clear() }
                     }
-                    Act {
-                        white: true
-                        horizontalPadding: 12
+                    HeaderAction {
                         visible: win.page === 0
+                        glyph: "settings"
                         text: "自定义首页"
                         onClicked: customize.open()
                         Menu {
@@ -709,8 +754,9 @@ ApplicationWindow {
                             }
                         }
                     }
-                    Act {
+                    HeaderAction {
                         id: power
+                        glyph: "power"
                         visible: win.page === 0
                         text: backend.recovering ? "取消恢复" : live ? "停止核心" : win.fresh ? "添加订阅" : "启动核心"
                         enabled: !backend.busy
@@ -744,7 +790,7 @@ ApplicationWindow {
                             onFollow: win.page = 2
                             Detail {
                                 value: backend.profileName || "暂无订阅"
-                                hint: backend.configured ? "配置已就绪" : "导入订阅链接或本地 YAML"
+                                hint: backend.profiles.find(p => p.current)?.updated || ""
                             }
                         }
                         Panel {
@@ -757,7 +803,7 @@ ApplicationWindow {
                             readonly property var selectedGroup: live ? backend.groups.find(g => backend.mode === "global" ? g.name === "GLOBAL" : g.name !== "GLOBAL") || backend.groups[0] : null
                             Detail {
                                 value: parent.selectedGroup?.now || "暂无节点"
-                                hint: parent.selectedGroup?.name || (live ? "没有可选策略组" : "核心未运行")
+                                hint: parent.selectedGroup?.name || ""
                             }
                         }
                         Panel {
@@ -775,11 +821,18 @@ ApplicationWindow {
                                     margins: 15
                                 }
                                 Txt {
-                                    text: backend.systemProxy ? "系统代理已开启" : "系统代理已关闭"
-                                    font.pixelSize: 12
-                                    color: win.muted
-                                    Layout.fillWidth: true
+                                    text: "系统代理"
                                 }
+                                Toggle {
+                                    Accessible.name: "系统代理"
+                                    enabled: !backend.busy && (backend.systemProxy || (win.live && !!backend.version))
+                                    checked: backend.systemProxy
+                                    onClicked: {
+                                        backend.setSystemProxy(checked)
+                                        checked = Qt.binding(() => backend.systemProxy)
+                                    }
+                                }
+                                Item { Layout.fillWidth: true }
                                 Txt {
                                     text: "TUN 模式"
                                 }
@@ -906,16 +959,10 @@ ApplicationWindow {
                                 Txt {
                                     anchors.centerIn: parent
                                     visible: win.history.length < 2
-                                    text: live ? "等待核心返回流量数据" : "启动核心后显示流量曲线"
+                                    text: "暂无数据"
                                     color: win.muted
                                     font.pixelSize: 13
                                 }
-                            }
-                            Txt {
-                                visible: win.history.length >= 2
-                                text: "最近 60 次采样"
-                                color: win.muted
-                                font.pixelSize: 12
                             }
                         }
                     }
@@ -946,7 +993,7 @@ ApplicationWindow {
                             onFollow: win.page = 5
                             Detail {
                                 value: backend.systemInfo
-                                hint: backend.tunAvailable ? "支持 TUN" : Qt.platform.os === "windows" ? "可在设置中以管理员身份重启" : "未检测到可用的 TUN 服务"
+                                hint: backend.tunAvailable ? "TUN" : ""
                             }
                         }
                     }
@@ -957,8 +1004,6 @@ ApplicationWindow {
                 visible: win.page === 1
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                actionText: power.text
-                onActivate: win.activateCore()
             }
             Profiles {
                 theme: ui
@@ -974,7 +1019,6 @@ ApplicationWindow {
                 rulesPage: false
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                onActivate: win.activateCore()
             }
             Activity {
                 theme: ui
@@ -982,9 +1026,10 @@ ApplicationWindow {
                 rulesPage: true
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                onActivate: win.activateCore()
             }
             Logs {
+                id: logsPage
+                onFeedback: message => win.showNotice(message)
                 theme: ui
                 visible: win.page === 6
                 Layout.fillWidth: true
@@ -1034,12 +1079,6 @@ ApplicationWindow {
                                     color: win.muted
                                     font.pixelSize: 12
                                 }
-                                Txt {
-                                    visible: backend.tunAvailable && backend.tun && !win.live
-                                    text: "启动核心后生效"
-                                    color: win.muted
-                                    font.pixelSize: 12
-                                }
                                 Toggle {
                                     Accessible.name: "虚拟网卡模式"
                                     enabled: win.canChangeTun
@@ -1053,7 +1092,6 @@ ApplicationWindow {
                             Setting {
                                 label: "系统代理"
                                 active: backend.systemProxy
-                                Txt { visible: !win.live && !backend.systemProxy; text: "需先启动核心"; font.pixelSize: 12; color: win.muted }
                                 Toggle {
                                     Accessible.name: "系统代理"
                                     checked: backend.systemProxy
@@ -1097,7 +1135,6 @@ ApplicationWindow {
                         }
                         Section {
                             heading: "内核设置"
-                            Txt { text: settingsView.editable ? "日志级别即时生效，其余下次启动生效" : "运行中仅可修改日志级别"; color: win.muted; font.pixelSize: 12 }
                             Setting {
                                 label: "DNS 覆盖"
                                 TextField {
@@ -1149,6 +1186,7 @@ ApplicationWindow {
                             }
                             Setting {
                                 label: "日志级别"
+                                help: "日志级别即时生效，其他内核设置在停止核心后修改"
                                 Choice {
                                     Accessible.name: "日志级别"
                                     enabled: !backend.busy && !backend.logPending && !backend.recovering && (!win.live || !!backend.version)
@@ -1339,15 +1377,9 @@ ApplicationWindow {
                             heading: "PlaVerge 高级设置"
                             Setting {
                                 label: "本地备份"
+                                help: "备份含明文订阅和节点凭据。停止核心后恢复并合并订阅。"
                                 Small { text: "备份"; enabled: !backend.busy; onClicked: saveBackup.open() }
                                 Small { text: "恢复"; enabled: settingsView.editable && !backend.systemProxy; onClicked: importBackup.open() }
-                            }
-                            Txt {
-                                Layout.fillWidth: true
-                                wrapMode: Text.Wrap
-                                font.pixelSize: 12
-                                color: win.muted
-                                text: "备份含明文订阅和节点凭据。停止核心后恢复，保留原订阅并应用备份设置。"
                             }
                             Setting {
                                 label: win.live ? "运行配置" : "启动配置"
@@ -1361,35 +1393,23 @@ ApplicationWindow {
                             }
                             Setting {
                                 label: "轻量模式"
-                                Txt { text: "每 5 秒采样"; color: win.muted; font.pixelSize: 12 }
+                                help: "每 5 秒采样"
                                 Toggle { Accessible.name: "轻量模式"; checked: backend.lite; onClicked: backend.setLite(checked) }
                             }
                             Setting {
                                 label: "保存日志到磁盘"
-                                Small { text: "查看日志"; onClicked: win.page = 6 }
+                                help: "保留 3 个 4 MB 文件，可能包含域名和 IP。关闭后保留已有文件。"
                                 Toggle { Accessible.name: "保存日志到磁盘"; checked: backend.logs.recording; onClicked: backend.logs.recording = checked }
                             }
-                            Txt {
-                                Layout.fillWidth: true
-                                wrapMode: Text.Wrap
-                                font.pixelSize: 12
-                                color: win.muted
-                                text: backend.logs.notice || "最多保留 3 个 4 MB 文件，可能包含访问域名和 IP。关闭后保留已有文件。"
-                            }
+                            Txt { visible: !!backend.logs.notice; text: backend.logs.notice; color: ui.error }
                             Setting {
                                 label: "诊断信息"
                                 Small { text: "查看"; onClicked: viewer.display(true) }
                                 Small { text: "导出"; onClicked: exportReport.open() }
                             }
                             Setting {
-                                label: "应用更新"
-                                Txt { text: "由 Planux 管理"; color: win.muted }
-                            }
-                        }
-                        Section {
-                            heading: "订阅管理"
-                            Setting {
-                                label: "当前订阅自动刷新"
+                                label: "订阅自动刷新"
+                                help: "仅在核心运行时刷新当前远程订阅"
                                 Choice {
                                     id: period
                                     Accessible.name: "当前订阅自动刷新间隔"
@@ -1401,10 +1421,9 @@ ApplicationWindow {
                                     onActivated: index => backend.setIntervalMinutes(periods[index])
                                 }
                             }
-                            Txt { text: backend.subscription ? "核心运行时按所选周期更新" : "选择远程订阅后可设置刷新周期"; font.pixelSize: 12; color: win.muted }
                             Setting {
-                                label: "从旧版迁移"
-                                Small { text: "导入旧版订阅"; enabled: !backend.busy; onClicked: backend.importLegacy() }
+                                label: "旧版订阅"
+                                Small { text: "导入"; enabled: !backend.busy; onClicked: backend.importLegacy() }
                             }
                         }
                         Small { Layout.alignment: Qt.AlignRight; text: "停止并退出"; onClicked: backend.quitApplication() }
@@ -1427,7 +1446,6 @@ ApplicationWindow {
                             contentItem: ColumnLayout {
                                 spacing: 14
                                 Txt { text: "修改混合代理端口"; font.bold: true; font.pixelSize: 17 }
-                                Txt { text: "仅本机可用，HTTP 和 SOCKS5 共用。"; color: win.muted }
                                 TextField {
                                     id: field
                                     Layout.fillWidth: true
@@ -1455,12 +1473,6 @@ ApplicationWindow {
                                 }
                             }
                         }
-            }
-            Txt {
-                visible: win.live
-                text: prefs.background && backend.backgroundAvailable ? "关闭窗口后继续运行，可从启动器唤回，在设置中停止并退出" : "关闭窗口将停止本程序启动的代理核心"
-                color: win.muted
-                font.pixelSize: 12
             }
         }
     }

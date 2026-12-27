@@ -75,7 +75,7 @@ ColumnLayout {
             Keys.onEscapePressed: clear()
         }
         Action {
-            text: '本地 YAML'
+            text: '本地文件'
             enabled: root.available
             onClicked: picker.open()
         }
@@ -83,7 +83,9 @@ ColumnLayout {
             id: submit
             primary: true
             enabled: address.enabled && address.text.trim().length > 0
-            text: backend.running ? '导入并切换' : '导入并启动'
+            text: '导入'
+            ToolTip.visible: hovered
+            ToolTip.text: backend.running ? '导入并切换' : '导入并启动'
             onClicked: {
                 backend.update(address.text.trim());
                 if (backend.busy)
@@ -91,46 +93,11 @@ ColumnLayout {
             }
         }
     }
-    Label {
-        color: root.theme.muted
-        font.pixelSize: 13
-        text: backend.running ? '校验通过后直接切换，无需重启核心。仅支持内联节点的 YAML。' : '导入后自动启动。仅支持内联节点的 YAML，本地文件上限 8 MiB。'
-    }
-    Rectangle {
-        color: root.theme.surface
+    Item {
+        Layout.fillHeight: true
         Layout.fillWidth: true
-        Layout.preferredHeight: 252
         visible: !root.replacing
-        radius: 10
-        border.color: root.theme.line
-        ColumnLayout {
-            anchors.centerIn: parent
-            visible: !root.replacing
-            spacing: 12
-            Glyph {
-                kind: "profiles"
-                ink: root.theme.accent
-                implicitWidth: 46
-                implicitHeight: 46
-                Layout.alignment: Qt.AlignHCenter
-            }
-            Label {
-                Layout.alignment: Qt.AlignHCenter
-                text: '还没有订阅'
-                font.pixelSize: 18
-                font.bold: true
-            }
-            Label {
-                text: '在上方粘贴服务商提供的订阅链接，导入后即可选择代理节点。'
-                color: root.theme.muted
-            }
-            Action {
-                Layout.alignment: Qt.AlignHCenter
-                text: '输入订阅链接'
-                enabled: root.available
-                onClicked: address.forceActiveFocus()
-            }
-        }
+        EmptyState { ink: root.theme.muted; text: "暂无订阅" }
     }
     function amount(n) {
         const unit = Math.min(4, Math.floor(Math.log2(Math.max(1, n)) / 10));
@@ -212,7 +179,7 @@ ColumnLayout {
                     Label {
                         color: root.theme.muted
                         font.pixelSize: 12
-                        text: (tile.info.remote ? 'HTTPS' : 'YAML') + (tile.info.updated ? '   ·   更新于 ' + tile.info.updated : '')
+                        text: tile.info.updated || ''
                     }
                     Item {
                         Layout.fillHeight: true
@@ -222,7 +189,7 @@ ColumnLayout {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             color: tile.info.total ? root.theme.ink : root.theme.muted
-                            text: tile.info.total ? root.amount(tile.info.used) + ' / ' + root.amount(tile.info.total) : tile.info.remote ? '未提供流量信息' : '本地 YAML 配置'
+                            text: tile.info.total ? root.amount(tile.info.used) + ' / ' + root.amount(tile.info.total) : ''
                         }
                         Label {
                             visible: !!tile.info.total
@@ -232,6 +199,7 @@ ColumnLayout {
                     }
                     Rectangle {
                         Layout.fillWidth: true
+                        visible: !!tile.info.total
                         height: 5
                         radius: 3
                         color: root.theme.line
@@ -251,7 +219,7 @@ ColumnLayout {
                             color: root.theme.muted
                             font.pixelSize: 12
                             elide: Text.ElideRight
-                            text: !tile.info.remote ? '本地副本' : tile.info.expiry ? tile.info.expiry + ' 到期' : '到期时间未知'
+                            text: tile.info.expiry ? tile.info.expiry + ' 到期' : ''
                         }
                         Action {
                             visible: tile.info.remote

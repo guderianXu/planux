@@ -31,16 +31,10 @@ Rectangle {
         spacing: 14
         RowLayout {
             spacing: 12
-            LabelText {
-                text: "节点延迟"
-                font.bold: true
-                font.pixelSize: 17
-            }
-            Item { Layout.fillWidth: true }
             TextField {
                 id: query
                 objectName: "diagnosticFilter"
-                Layout.preferredWidth: 185
+                Layout.fillWidth: true
                 placeholderText: "搜索节点"
                 color: root.theme.ink
                 background: Rectangle { radius: 6; color: root.theme.inset; border.color: query.activeFocus ? root.theme.accent : root.theme.line }
@@ -54,12 +48,10 @@ Rectangle {
                 }
             }
         }
-        LabelText {
+        ProgressBar {
+            visible: root.probing
             Layout.fillWidth: true
-            color: root.theme.muted
-            font.pixelSize: 13
-            text: root.probing ? "测试进度  " + backend.probeDone + " / " + backend.probeTotal :
-                "通过节点访问 www.gstatic.com 测量延迟 · " + root.filtered.length + " 个节点"
+            value: backend.probeDone / Math.max(1, backend.probeTotal)
         }
         ListView {
             id: list
@@ -93,11 +85,10 @@ Rectangle {
                     }
                 }
             }
-            LabelText {
-                anchors.centerIn: parent
+            EmptyState {
                 visible: list.count === 0
-                color: root.theme.muted
-                text: !backend.running ? "启动核心后可测试节点延迟" : "没有匹配的节点"
+                ink: root.theme.muted
+                text: query.text ? "无匹配结果" : "暂无节点"
             }
         }
     }

@@ -1,5 +1,4 @@
 #include "../Controller.h"
-#include <algorithm>
 
 void Controller::request(QString path, QByteArray method, QJsonObject body) {
     if (!running())
@@ -83,14 +82,7 @@ void Controller::dispatchProbe() {
             results.insert(name, ms);
             latency.insert(name, ms);
             if (probeDone() == probeTotal) {
-                const int count = probeTotal;
-                const int ok = int(std::count_if(results.cbegin(), results.cend(), [](int t) { return t > 0; }));
                 finishProbe();
-                if (count == 1)
-                    notify(ms > 0 ? QString("延迟 %1 ms").arg(ms) :
-                           ms == 0 ? QStringLiteral("检测超时，请检查节点或切换线路") : QStringLiteral("检测失败，请查看内核日志"));
-                else
-                    notify(QString("检测完成，%1 / %2 个节点可用").arg(ok).arg(count));
             } else
                 dispatchProbe();
         });

@@ -142,16 +142,41 @@ int checkInterface(QGuiApplication &app, QQmlApplicationEngine &engine, Controll
     window->setProperty("page", 1);
     app.processEvents();
     window->grabWindow();
-    auto findTile = [&](auto self, QQuickItem *item) -> QQuickItem * {
-        if (item->objectName() == "probe:TCP" && item->isVisible()) return item;
+    auto findControl = [&](auto self, QQuickItem *item, const QString &name) -> QQuickItem * {
+        if (item->objectName() == name && item->isVisible()) return item;
         for (auto *child : item->childItems())
-            if (auto *result = self(self,child)) return result;
+            if (auto *result = self(self,child,name)) return result;
         return nullptr;
     };
-    auto *button = findTile(findTile, window->contentItem());
+    // A delegate can be visible before its Canvas has painted the action icon.
+    auto groupFrame = [&](const QString &group) -> QImage {
+        QElapsedTimer timer;
+        timer.start();
+        do {
+            app.processEvents();
+            const auto frame = window->grabWindow();
+            const auto *gauge = findControl(findControl, window->contentItem(), "groupProbe:" + group);
+            if (gauge && !frame.isNull()) {
+                const auto area = gauge->mapRectToScene(gauge->boundingRect());
+                const auto dpr = frame.devicePixelRatio();
+                const auto rect = QRectF(area.topLeft() * dpr, area.size() * dpr).toAlignedRect().intersected(frame.rect());
+                if (rect.isEmpty()) return {};
+                const auto background = frame.pixelColor(rect.topLeft()).lightness();
+                for (int y = rect.top(); y <= rect.bottom(); ++y)
+                    for (int x = rect.left(); x <= rect.right(); ++x)
+                        if (qAbs(frame.pixelColor(x, y).lightness() - background) > 100)
+                            return frame;
+            }
+            QThread::msleep(2);
+        } while (timer.elapsed() < 1500);
+        return {};
+    };
+    const auto cards = groupFrame("PROXY");
+    if (cards.isNull()) return 104;
+    auto *button = findControl(findControl, window->contentItem(), "probe:TCP");
     if (!button || !button->isEnabled()) return 129;
     const auto pt = button->mapToScene(QPointF(button->width()/2, button->height()/2));
-    if (!shots.isEmpty() && !window->grabWindow().save(QDir(shots).filePath("proxy-cards.png"))) return 130;
+    if (!shots.isEmpty() && !cards.save(QDir(shots).filePath("proxy-cards.png"))) return 130;
     for (auto type : {QEvent::MouseMove, QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
         QMouseEvent event(type,pt,window->mapToGlobal(pt.toPoint()),
                           type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
@@ -199,9 +224,11 @@ int checkInterface(QGuiApplication &app, QQmlApplicationEngine &engine, Controll
     for (int w : {800, 1060}) {
         window->resize(w, w == 800 ? 620 : 716);
         app.processEvents();
-        if (proxy->property("rowCount").toInt() <= 3)
+        if (proxy->property("rowCount").toInt() <= 3 || proxy->property("columns").toInt() != (w == 800 ? 2 : 3))
             return 14;
-        if (!shots.isEmpty() && !window->grabWindow().save(QDir(shots).filePath(QString("groups-%1.png").arg(w))))
+        const auto frame = groupFrame("GLOBAL");
+        if (frame.isNull()) return 103;
+        if (!shots.isEmpty() && !frame.save(QDir(shots).filePath(QString("groups-%1.png").arg(w))))
             return 15;
     }
     window->setProperty("themeMode", 0);
@@ -215,12 +242,21 @@ int checkInterface(QGuiApplication &app, QQmlApplicationEngine &engine, Controll
     if (!shots.isEmpty() && !window->grabWindow().save(QDir(shots).filePath("node.png")))
         return 22;
     QMetaObject::invokeMethod(details, "close");
+    auto *search = window->findChild<QObject *>("nodeSearch");
+    if (!search || search->property("visible").toBool() ||
+        !QMetaObject::invokeMethod(proxy, "filterNodes", Q_ARG(QVariant, QVariant(true))) ||
+        !search->property("visible").toBool())
+        return 101;
     proxy->setProperty("query", "新加坡");
     if (proxy->property("rowCount").toInt() != 2)
         return 16;
     proxy->setProperty("query", "unknown");
     if (proxy->property("rowCount").toInt() != 0)
         return 17;
+    if (!QMetaObject::invokeMethod(proxy, "filterNodes", Q_ARG(QVariant, QVariant(false))) ||
+        search->property("visible").toBool() || !proxy->property("query").toString().isEmpty() ||
+        proxy->property("rowCount").toInt() <= 3)
+        return 102;
     const QByteArray sample =
         "proxies: [{name: sample, type: direct}]\nallow-lan: true\nexternal-ui: /tmp\ntun: {enable: true}\n";
     auto safe = YAML::Load(profile(sample, false, "local").toStdString());

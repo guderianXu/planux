@@ -10,7 +10,9 @@ Rectangle {
     radius: 9
     color: theme.surface
     property bool newest: true
-    property string result: ""
+    readonly property int count: list.count
+    signal feedback(string message)
+    function exportLog() { save.open() }
     function refresh() {
         book.filter(source.currentIndex > 0 ? source.currentText : "",
                     level.currentIndex > 0 ? level.currentText : "", search.text, newest)
@@ -22,12 +24,8 @@ Rectangle {
         fileMode: FileDialog.SaveFile
         defaultSuffix: "log"
         nameFilters: ["日志文件 (*.log)", "文本文件 (*.txt)"]
-        onAccepted: {
-            root.result = root.book.exportFile(selectedFile) ? "已导出" : "导出失败"
-            feedback.restart()
-        }
+        onAccepted: root.feedback(root.book.exportFile(selectedFile) ? "已导出" : "导出失败")
     }
-    Timer { id: feedback; interval: 2400; onTriggered: root.result = "" }
     component Txt: Text {
         color: root.theme.ink
         font.pixelSize: 14
@@ -57,16 +55,6 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 15
         spacing: 12
-        RowLayout {
-            spacing: 7
-            Txt { text: "实时日志"; font.bold: true; font.pixelSize: 17 }
-            Txt { text: list.count + " 条"; color: root.theme.muted }
-            Item { Layout.fillWidth: true }
-            Act { text: root.book.paused ? "继续" : "暂停"; onClicked: root.book.paused = !root.book.paused }
-            Act { text: root.newest ? "最新在前" : "最早在前"; onClicked: { root.newest = !root.newest; root.refresh() } }
-            Act { text: "导出"; enabled: list.count > 0; onClicked: save.open() }
-            Act { text: "清空"; onClicked: root.book.clear() }
-        }
         RowLayout {
             spacing: 9
             Choice {
@@ -107,6 +95,7 @@ Rectangle {
             ScrollBar.vertical: ScrollBar {}
             delegate: Item {
                 id: row
+                HoverHandler { id: pointer }
                 required property int index
                 required property string stamp
                 required property string origin
@@ -146,34 +135,16 @@ Rectangle {
                         wrapMode: TextEdit.Wrap
                     }
                     Act {
+                        opacity: pointer.hovered || visualFocus ? 1 : 0
                         text: "复制"
                         implicitHeight: 25
                         horizontalPadding: 7
                         Layout.alignment: Qt.AlignTop
-                        onClicked: { root.book.copy(row.index); root.result = "已复制"; feedback.restart() }
+                        onClicked: { root.book.copy(row.index); root.feedback("已复制") }
                     }
                 }
             }
-            Txt { anchors.centerIn: parent; visible: list.count === 0; text: "暂无匹配日志"; color: root.theme.muted }
-        }
-        RowLayout {
-            spacing: 8
-            Txt {
-                Layout.fillWidth: true
-                font.pixelSize: 12
-                color: root.theme.muted
-                text: root.result || root.book.notice || (root.book.paused ? "已暂停显示 · 缓冲 " + root.book.buffered + " 条" :
-                      "最多 5000 条 · " + (root.book.recording ? "正在写入磁盘" : "仅保留在内存"))
-            }
-            Txt { text: "内核输出"; color: root.theme.muted; font.pixelSize: 13 }
-            Choice {
-                id: output
-                Accessible.name: "内核日志级别"
-                enabled: !backend.busy && !backend.recovering && !backend.logPending && (!backend.running || !!backend.version)
-                model: ["silent","error","warning","info","debug"]
-                currentIndex: model.indexOf(backend.options["log-level"])
-                onActivated: backend.setLogLevel(currentText)
-            }
+            EmptyState { visible: list.count === 0; ink: root.theme.muted; text: search.text || source.currentIndex || level.currentIndex ? "无匹配结果" : "暂无日志" }
         }
     }
 }
