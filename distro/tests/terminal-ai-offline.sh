@@ -12,7 +12,17 @@ if [[ ${1:-} == --gpu ]]; then
     if [[ -e $node ]]; then gpu+=(--dev-bind "$node" "$node"); fi
   done
 fi
-if (( $# > 1 )); then echo "Usage: $0 [--gpu] [root]" >&2; exit 2; fi
+commands=()
+if [[ ${1:-} == --commands ]]; then
+  # Test a staged native install against the same read-only libraries and weights.
+  staged=$(realpath -- "$2")
+  shift 2
+  for path in usr/bin/ai usr/libexec/planux-ai/planux_ai.py usr/libexec/plaagent-core; do
+    test -x "$staged/$path"
+    commands+=(--ro-bind "$staged/$path" "/$path")
+  done
+fi
+if (( $# > 1 )); then echo "Usage: $0 [--gpu] [--commands staging-dir] [root]" >&2; exit 2; fi
 root=$(realpath -- "${1:-/}")
 distro=$(cd -- "$(dirname -- "$0")/.." && pwd)
 read -r digest model < "$distro/package/planux-desktop-preview/ai-service/model.sha256"
@@ -21,14 +31,18 @@ test "$(readlink "$root/usr/bin/planux-ai")" = ../libexec/planux-ai/planux_ai.py
 ulimit -c 0
 timeout 240 bwrap --unshare-all --die-with-parent --new-session \
   --ro-bind "$root/usr" /usr --ro-bind "$root/lib" /lib --symlink lib /lib64 \
+  "${commands[@]}" \
   --proc /proc --dev /dev "${gpu[@]}" --tmpfs /tmp --dir /tmp/home --dir /run/test \
   --chdir /tmp/home --clearenv --setenv HOME /tmp/home --setenv LANG C.UTF-8 \
   --setenv PATH /usr/bin --setenv XDG_CONFIG_HOME /tmp/home/.config \
   --setenv XDG_RUNTIME_DIR /run/test /usr/bin/python3 -IBu - "$mode" <<'PY'
 from concurrent.futures import ThreadPoolExecutor
+import errno
 import json
 import os
 from pathlib import Path
+import pty
+import select
 import subprocess
 import sys
 import time
@@ -53,6 +67,39 @@ def workers(gpu=False):
         except (FileNotFoundError, ProcessLookupError):
             pass
     return result
+
+def interactive(device):
+    # Split pseudo-terminals retain the real TTY paths and allow the test to
+    # distinguish the first status from the first visible piece of the answer.
+    out, writer = pty.openpty()
+    status, err = pty.openpty()
+    data = {out:b"", status:b""}
+    events = {}
+    start = time.monotonic()
+    with subprocess.Popen(["ai","只用阿拉伯数字回答，12加18等于几？"],stdin=subprocess.DEVNULL,
+                          stdout=writer,stderr=err,env={**os.environ,"TERM":"xterm-256color"}) as proc:
+        os.close(writer)
+        os.close(err)
+        opened = set(data)
+        while opened and time.monotonic()-start<90:
+            for fd in select.select(list(opened),[],[],1)[0]:
+                try:
+                    chunk = os.read(fd,16384)
+                except OSError as exc:
+                    if exc.errno!=errno.EIO:
+                        raise
+                    chunk = b""
+                if not chunk:
+                    opened.remove(fd)
+                    os.close(fd)
+                    continue
+                events.setdefault(fd,time.monotonic()-start)
+                data[fd] += chunk
+        assert proc.wait(timeout=3)==0, data[status]
+    assert b"Ctrl+C" in data[status] and device.encode() in data[status]
+    assert b"30" in data[out] and b"<think>" not in data[out] and b"\x1b" not in data[out],data
+    assert events[status]<events[out]
+    print(f"{device} status {events[status]:.3f}s first text {events[out]:.3f}s total {time.monotonic()-start:.3f}s")
 
 def ask(number, provider=None):
     request = {"prompt": f"Reply with only the decimal answer to {number} + 15. No words."}
@@ -82,6 +129,9 @@ history = sock.parent / (pane + ".json")
 assert history.is_file() and history.stat().st_mode & 0o077 == 0
 subprocess.run(["ai", "--new"], check=True, timeout=5)
 assert not history.exists() and workers() == worker
+interactive("CPU")
+assert workers()==worker
+subprocess.run(["ai","--new"],check=True,timeout=5)
 assert not workers(True)
 if sys.argv[1] == "gpu":
     cfg = config / "ai.ini"
@@ -103,6 +153,8 @@ if sys.argv[1] == "gpu":
     assert gpu_sock.is_socket() and gpu_sock.stat().st_mode & 0o077 == 0
     answer = subprocess.check_output(["ai", "只用阿拉伯数字回答，12加18等于几？"], text=True, timeout=90)
     assert "30" in answer and workers(True) == gpu_workers, answer
+    interactive("GPU")
+    assert workers(True)==gpu_workers
     assert subprocess.check_output(["ai", "--complete"], input="git sta", text=True, timeout=45).strip() == "tus"
     choose("vulkan:" + "0"*32)
     missing = subprocess.run(["planux-ai"], input=b'{"prompt":"test"}', capture_output=True, timeout=15)

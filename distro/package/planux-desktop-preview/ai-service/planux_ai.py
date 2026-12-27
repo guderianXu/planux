@@ -119,56 +119,243 @@ def network_available():
         return True
 
 
-def online(prompt, prefs, completion=False, catalog=False):
-    """Use the same account and provider routing as PlaAgent. No shell thread or tools."""
-    with subprocess.Popen([CORE, "app-server", "--listen", "stdio://", "--desktop"],
-                          cwd=Path.home(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL) as process:
+CONNECT_BUDGET = 12
+RESPONSE_BUDGET = 16
+PROGRESS = {"connecting": "连接服务", "headers": "等待服务器响应", "waiting": "等待模型开始回复",
+            "thinking": "模型正在思考", "writing": "生成正文"}
+
+
+def model_label(row):
+    """Keep service identifiers out of terminal output, even with an older core."""
+    title = row.get("plaAgentLabel") or row.get("displayName") or ""
+    return title if title and "gpt" not in title.lower() else "PlaAgent 模型"
+
+
+def resolve_model(name, labels):
+    """The original desktop picker could only persist its displayed string."""
+    if name in labels:
+        return name
+    matches = [key for key,label in labels.items() if name.casefold()==label.casefold()]
+    return matches[0] if len(matches)==1 else ""
+
+
+def terminal_connection(stack):
+    """Socket-activate a short-lived, text-only core for one local terminal."""
+    session = os.environ.get("PLANUX_TERMINAL_ID","")
+    if (sys.platform!="linux" or not re.fullmatch("[a-f0-9]{32}",session)
+            or not os.environ.get("XDG_RUNTIME_DIR")
+            or any(k.startswith(("PLAAGENT_","CODEX_","OPENAI_")) or k.lower().endswith("_proxy")
+                   for k in os.environ)):
+        return None
+    # Custom providers, SSH, background completions and plain pipes keep the
+    # existing one-process-per-call transport. Never persist an API key in argv.
+    import fcntl
+    import hashlib
+    import struct
+    root = private_dir()
+    profile = [session,str(Path.home()),os.getenv("XDG_CONFIG_HOME"),os.stat(CORE).st_ino]
+    key = hashlib.sha256(json.dumps(profile).encode()).hexdigest()[:32]
+    path = root/("terminal-"+key+".sock")
+    if len(os.fsencode(path))>=108:
+        return None
+    client = stack.enter_context(socket.socket(socket.AF_UNIX))
+    client.settimeout(2)
+    guard = os.open(root,os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:
+        fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        try:
+            client.connect(str(path))
+        except (FileNotFoundError,ConnectionRefusedError):
+            if path.is_socket() and not path.is_symlink() and path.stat().st_uid==os.getuid():
+                path.unlink()
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(str(path))
+                path.chmod(0o600)
+                listener.listen(2)
+                listener.setblocking(False)
+                client.connect(str(path))
+                # No shell environment, project or terminal descriptors in the idle process.
+                env = {k:os.environ[k] for k in ("HOME","XDG_CONFIG_HOME","XDG_RUNTIME_DIR",
+                       "XDG_DATA_HOME","XDG_CACHE_HOME") if k in os.environ}
+                child = subprocess.Popen([CORE,"--terminal-fd",str(listener.fileno())],pass_fds=(listener.fileno(),),
+                                         cwd=Path.home(),start_new_session=True,umask=0o077,env={**WORKER_ENV,**env},
+                                         stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                # A long-running client may still be alive when the idle core exits.
+                threading.Thread(target=child.wait,daemon=True).start()
+    finally:
+        os.close(guard)
+    peer = client.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize("3i"))
+    if struct.unpack("3i",peer)[1]!=os.getuid():
+        raise OSError("终端连接所属用户不符")
+    stream = stack.enter_context(client.makefile("rwb"))
+    if stream.readline(64)!=b"planux-terminal/1\n":
+        raise OSError("终端连接未就绪")
+    client.settimeout(None)
+    return client,stream
+
+
+@contextlib.contextmanager
+def core_channel(reuse):
+    with contextlib.ExitStack() as stack:
+        shared = None
+        if reuse:
+            # Fall back only during the handshake, before sending a prompt.
+            try:
+                shared = terminal_connection(stack)
+            except (OSError,subprocess.SubprocessError):
+                stack.close()
+        if shared:
+            client,stream = shared
+            writer = reader_file = stream
+        else:
+            process = stack.enter_context(subprocess.Popen([CORE,"app-server","--listen","stdio://","--desktop"],
+                                          cwd=Path.home(),stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                          stderr=subprocess.DEVNULL))
+            writer,reader_file = process.stdin,process.stdout
         replies = queue.Queue()
 
         def reader():
             try:
-                for line in process.stdout:
+                while line := reader_file.readline(1048577):
+                    if len(line)>1048576:
+                        break
                     item = json.loads(line)
-                    if "id" in item and "method" not in item:
+                    if isinstance(item,dict) and ("id" in item or
+                            str(item.get("method","")).startswith("terminal/sample/")):
                         replies.put(item)
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):
                 pass
             finally:
                 replies.put(None)
 
         worker = threading.Thread(target=reader, daemon=True)
         worker.start()
-        deadline = time.monotonic() + (4 if completion else 8 if catalog else 35)
-
-        def call(index, method, params):
-            data = {"id": index, "method": method, "params": params}
-            process.stdin.write(json.dumps(data, ensure_ascii=False).encode() + b"\n")
-            process.stdin.flush()
-            response = replies.get(timeout=max(0, deadline-time.monotonic()))
-            if not isinstance(response,dict) or response.get("id") != index or not isinstance(response.get("result"),dict):
-                raise Unavailable("PlaAgent 请求未完成")
-            return response["result"]
-
         try:
-            call(1, "initialize", {})
-            # Each short-lived core validates account model IDs against its
-            # own catalog. Populate it before selecting a non-default model.
-            models = call(2, "model/list", {"preferCached": True})["data"]
-            if catalog:
-                return models
-            params = {"prompt": prompt, "completion": completion, "effort": prefs.get("aieffort", "")}
-            if prefs.get("aimodel"):
-                params["model"] = prefs["aimodel"]
-            return call(3, "terminal/sample", params)["text"]
+            yield writer,replies
         finally:
-            if process.poll() is None:
+            if shared:
+                with contextlib.suppress(OSError):
+                    client.shutdown(socket.SHUT_RDWR)
+            elif process.poll() is None:
                 process.terminate()
                 try:
                     process.wait(timeout=1)
                 except subprocess.TimeoutExpired:
                     process.kill()
             worker.join(timeout=1)
+
+
+def online(prompt, prefs, completion=False, catalog=False, *, details=False, refresh=False,
+           on_text=None, on_status=None, fast_fallback=False):
+    """Use PlaAgent account routing, without project threads or tools."""
+    with core_channel(not completion and not catalog and on_text is not None) as (writer,replies):
+        start = time.monotonic()
+        deadline = start + (4 if completion else 16 if catalog else 35)
+        # Bound connection failures only. A responding model, especially one
+        # with an explicit reasoning level, must not be cut off mid-answer.
+        early_deadline = start+CONNECT_BUDGET if fast_fallback and not completion and not catalog else None
+        source = "PlaAgent"
+        stream = not completion and (on_text is not None or on_status is not None)
+        labels = {}
+        total = 0
+
+        def call(index, method, params):
+            nonlocal early_deadline, deadline, source, total
+            data = {"id": index, "method": method, "params": params}
+            writer.write(json.dumps(data, ensure_ascii=False).encode() + b"\n")
+            writer.flush()
+            while True:
+                limit = min(deadline,early_deadline) if early_deadline is not None else deadline
+                remaining = limit-time.monotonic()
+                if remaining <= 0:
+                    raise Unavailable("等待 PlaAgent 超时")
+                response = replies.get(timeout=remaining)
+                if response is None:
+                    raise Unavailable("PlaAgent 请求未完成")
+                if "method" not in response:
+                    if response.get("id") != index:
+                        continue
+                    if not isinstance(response.get("result"),dict):
+                        raise Unavailable("PlaAgent 请求未完成")
+                    return response["result"]
+                event = response.get("params")
+                if not stream or method!="terminal/sample" or not isinstance(event,dict) or event.get("requestId")!=index:
+                    continue
+                kind = response["method"]
+                if kind=="terminal/sample/started":
+                    actual = event.get("model","")
+                    if actual in labels:
+                        source = "PlaAgent · "+labels[actual]
+                        if on_status:
+                            on_status("连接服务",source)
+                elif kind=="terminal/sample/progress":
+                    stage = event.get("stage","")
+                    if stage=="headers" and early_deadline is not None:
+                        early_deadline = start+RESPONSE_BUDGET
+                    if stage in ("waiting","thinking","writing"):
+                        early_deadline = None
+                    if on_status and stage in PROGRESS:
+                        on_status(PROGRESS[stage],source)
+                elif kind=="terminal/sample/textDelta":
+                    chunk = event.get("delta")
+                    if isinstance(chunk,str) and chunk:
+                        early_deadline = None
+                        total += len(chunk)
+                        if total>1048576:
+                            raise Unavailable("PlaAgent 回答过长")
+                        deadline = min(start+180,time.monotonic()+35)
+                        if on_text:
+                            on_text(chunk)
+
+        call(1, "initialize", {})
+        # Populate this short-lived core's account-scoped allowlist. A
+        # normal question needs no network round trip to list models.
+        wanted = prefs.get("aimodel","")
+        options = {"terminal":True,"preferCached":True,"limit":100}
+        if catalog:
+            options["refresh"] = refresh
+        else:
+            options["cacheOnly"] = True
+        index = 2
+        reply = call(index, "model/list", options)
+        if (not catalog and not completion and wanted and reply.get("catalogSource")=="fallback"
+                and not any(wanted in (row.get("model"),model_label(row)) for row in reply["data"])):
+            if on_status:
+                on_status("核对所选账号模型",source)
+            index += 1
+            reply = call(index,"model/list",{"terminal":True,"preferCached":True,"limit":100})
+        origin = reply.get("catalogSource","configured")
+        if origin=="superseded":
+            raise Unavailable("模型列表已变更，请重新获取")
+        models = list(reply["data"])
+        while reply.get("nextCursor"):
+            # PlaAgent's cursor is an absolute row offset. Keep the first
+            # page's freshness, then read the rest of this core's snapshot.
+            if not reply["data"] or reply["nextCursor"]!=str(len(models)):
+                raise Unavailable("模型列表分页异常，请重新获取")
+            index += 1
+            reply = call(index,"model/list",{"terminal":True,"preferCached":True,"cacheOnly":True,
+                                              "limit":100,"cursor":reply["nextCursor"]})
+            if reply.get("catalogSource","configured") not in (origin,"cache","stale") or not reply["data"]:
+                raise Unavailable("模型列表已变更，请重新获取")
+            models.extend(reply["data"])
+        labels = {row["model"]:model_label(row) for row in models if not row.get("hidden") and row.get("model")}
+        if catalog:
+            return {"catalogSource":origin,"data":models} if details else models
+        if origin=="signedOut":
+            raise Unavailable("请先登录 PlaAgent")
+        params = {"prompt": prompt, "completion": completion, "effort": prefs.get("aieffort", "")}
+        if origin!="configured":
+            params["modelProvider"]="openai"
+            if wanted:
+                wanted = resolve_model(wanted,labels)
+                if not wanted:
+                    raise Unavailable("当前账号模型列表中没有所选模型，请刷新")
+        if wanted:
+            params["model"] = wanted
+        if stream:
+            params["stream"]=True
+        return call(index+1, "terminal/sample", params)["text"]
 
 
 class UnixHTTP(http.client.HTTPConnection):
@@ -196,7 +383,51 @@ def local_body(prompt, level, completion=False, prefix=""):
     return body
 
 
-def query(sock, route, timeout, data=None):
+def read_stream(response, on_text):
+    """Read bounded OpenAI chat SSE. Only assistant content is terminal output."""
+    parts = []
+    budget = 1048576
+    while budget>0:
+        line = response.readline(min(131073,budget+1))
+        budget -= len(line)
+        if not line or len(line)>131072 or budget<0:
+            break
+        if not line.startswith(b"data:"):
+            continue
+        payload = line[5:].strip()
+        if payload==b"[DONE]":
+            if parts:
+                return "".join(parts)
+            break
+        packet = json.loads(payload)
+        if not isinstance(packet,dict) or "error" in packet or not isinstance(packet.get("choices"),list):
+            break
+        if not packet["choices"]:  # Optional usage-only event.
+            continue
+        choice = packet["choices"][0]
+        if not isinstance(choice,dict) or choice.get("finish_reason") not in (None,"stop"):
+            break
+        delta = choice.get("delta",{})
+        if not isinstance(delta,dict):
+            break
+        text = delta.get("content")
+        if isinstance(text,str) and text:
+            parts.append(text)
+            on_text(text)
+    raise Unavailable("本机模型回复不完整")
+
+
+def chat_reply(response, on_text):
+    if on_text and response.getheader("Content-Type","").split(";")[0].strip().lower()=="text/event-stream":
+        return read_stream(response,on_text)
+    # Some compatible servers ignore stream and return a single JSON result.
+    choice = json.loads(response.read(1048576))["choices"][0]
+    if not isinstance(choice,dict) or choice.get("finish_reason") not in ("stop",None):
+        raise Unavailable("本机模型回复不完整")
+    return choice["message"]["content"]
+
+
+def query(sock, route, timeout, data=None, on_text=None):
     with contextlib.closing(UnixHTTP(str(sock), timeout=timeout)) as connection:
         connection.request("GET" if data is None else "POST", route,
                            None if data is None else json.dumps(data).encode(),
@@ -204,7 +435,9 @@ def query(sock, route, timeout, data=None):
         response = connection.getresponse()
         if response.status != 200:
             raise Unavailable("本地模型尚未就绪")
-        return json.loads(response.read(1048576))
+        if data is None:
+            return json.loads(response.read(1048576))
+        return chat_reply(response,on_text)
 
 
 def local_server():
@@ -345,7 +578,7 @@ def ensure_worker(sock, device):
                 raise Unavailable("本地模型暂时无法响应")
 
 
-def local(prompt, prefs, completion=False, prefix=""):
+def local(prompt, prefs, completion=False, prefix="", *, on_text=None, on_status=None):
     if not Path(WEIGHTS).is_file() or not os.access(SERVER, os.X_OK):
         raise Unavailable("本机缺少内置模型或推理程序")
     root = private_dir()
@@ -355,10 +588,11 @@ def local(prompt, prefs, completion=False, prefix=""):
     with gpu_lease(sock) if gpu else contextlib.nullcontext():
         ensure_worker(sock, device)
         body = local_body(prompt, prefs.get("ailocaleffort", "none"), completion, prefix)
-        answer = query(sock, "/v1/chat/completions", 24 if completion else 180, body)["choices"][0]
-    if not isinstance(answer, dict) or answer.get("finish_reason") == "length":
-        raise Unavailable("本地模型回答不完整")
-    return answer["message"]["content"]
+        if on_text and not completion:
+            body["stream"]=True
+        if on_status:
+            on_status("等待本地模型回复",BUILTIN+(" · GPU" if gpu else " · CPU"))
+        return query(sock, "/v1/chat/completions", 24 if completion else 180, body, on_text)
 
 
 FAILURES = (OSError, ValueError, TypeError, KeyError, IndexError, http.client.HTTPException,
@@ -378,12 +612,12 @@ def settings():
         return {}
 
 
-def loopback(backend, model, prompt, effort, completion):
+def loopback(backend, model, prompt, effort, completion, *, on_text=None):
     """Talk only to explicitly configured local providers, without redirects or proxies."""
     port = {"ollama": 11434, "strata": 8080}[backend]
     body = {"messages": [{"role": "user", "content": prompt}], "model": model,
             "temperature": 0, "max_tokens": 56 if completion else 640 + LOCAL_BUDGET.get(effort, 0),
-            "stream": False}
+            "stream": bool(on_text and not completion)}
     if completion:
         body["stop"] = ["\n"]
     if backend == "strata":
@@ -394,13 +628,11 @@ def loopback(backend, model, prompt, effort, completion):
         response = conn.getresponse()
         if response.status != 200:
             raise Unavailable("本机模型服务不可用")
-        choice = json.loads(response.read(1048576))["choices"][0]
-        if not isinstance(choice, dict) or choice.get("finish_reason") not in ("stop", None):
-            raise Unavailable("本机模型回复不完整")
-        return choice["message"]["content"]
+        return chat_reply(response,on_text)
 
 
-def sample(make_prompt, prefs, *, prefix="", allow_remote=True, validate=None, provider="auto"):
+def sample(make_prompt, prefs, *, prefix="", allow_remote=True, validate=None, provider="auto",
+           on_text=None, on_status=None):
     """Return (accepted text, source) or empty strings. Construct context per source.
 
     Auto uses PlaAgent when permitted, then the configured loopback backend and
@@ -422,23 +654,52 @@ def sample(make_prompt, prefs, *, prefix="", allow_remote=True, validate=None, p
                 routes.append((backend, label+" · "+model, model))
         if provider in ("auto", "local", "llama.cpp"):
             routes.append(("llama.cpp", BUILTIN, config.get("inferencedevice", "cpu")))
-    for backend, source, model in routes:
+    for index,(backend, source, model) in enumerate(routes):
         prompt = make_prompt(source)
+        visible = []
+        def emit(chunk):
+            text = plain(chunk)
+            if not visible:
+                text = text.lstrip()
+            if text:
+                visible.append(text)
+                on_text(text)
+
+        # Completion, evidence ranking and other validated results must stay
+        # buffered until after validation. These are not displayable answers.
+        options = {"on_text":emit} if on_text and not completion and not validate else {}
+        if on_status:
+            stage = "读取模型配置" if backend=="plaagent" else "准备本地模型"
+            if index:
+                stage = "正在切换到本地模型"
+            on_status(stage,source)
         try:
             if backend == "plaagent":
-                answer = online(prompt, prefs, completion)
+                if on_status:
+                    options.update(on_status=on_status,fast_fallback=len(routes)>1)
+                answer = online(prompt, prefs, completion, **options)
             elif backend == "llama.cpp":
-                answer = local(prompt, {**prefs, "inferencedevice": model}, completion, prefix)
+                if on_status:
+                    options["on_status"]=on_status
+                answer = local(prompt, {**prefs, "inferencedevice": model}, completion, prefix, **options)
             else:
-                answer = loopback(backend, model, prompt, prefs.get("ailocaleffort", "none"), completion)
+                answer = loopback(backend, model, prompt, prefs.get("ailocaleffort", "none"), completion, **options)
             if not isinstance(answer, str):
-                continue
+                raise Unavailable("回复格式无效")
             answer = validate(answer) if validate else plain(answer).strip()
+            if visible:
+                shown = "".join(visible)
+                if not answer or not answer.startswith(shown.rstrip()):
+                    raise Unavailable("流式回复与最终文本不符")
+                if len(answer)>len(shown):
+                    emit(answer[len(shown):])
             if answer:
                 return answer, source
         except DeviceUnavailable:
             raise
         except FAILURES as exc:
+            if visible:
+                raise Unavailable("回复中断，以上内容不完整，未保存到对话") from exc
             if backend == "llama.cpp" and model != "cpu":
                 raise DeviceUnavailable("GPU 推理未完成，请重试或在终端 AI 设置中选择 CPU") from exc
             continue

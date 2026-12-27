@@ -7,7 +7,10 @@ from pathlib import Path
 import re
 import signal
 import sys
+import tempfile
+import threading
 import time
+import unicodedata
 
 # Python isolated mode excludes cwd and PYTHONPATH. Load only the packaged
 # module or the matching sibling in a development checkout.
@@ -25,11 +28,15 @@ COMPLETE = ("Complete a Linux Bash command. Return the entire single command sta
             "literal prefix. No explanation, no Markdown, no extra operations. Prefix: ")
 
 
-def settings():
+def config_file():
     root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home()/".config")
+    return root/"planux/terminal.ini"
+
+
+def settings():
     ini = configparser.ConfigParser(interpolation=None, strict=False)
     try:
-        ini.read(root/"planux/terminal.ini", encoding="utf-8")
+        ini.read(config_file(), encoding="utf-8")
         return dict(ini["PlanuxTerminal"]) if ini.has_section("PlanuxTerminal") else {}
     except (OSError, ValueError, configparser.Error):
         return {}
@@ -154,7 +161,7 @@ def path_suffix(prefix):
         return ""
 
 
-def run(question, prefs, completion=False, history=None):
+def run(question, prefs, completion=False, history=None, *, on_text=None, on_status=None):
     evidence = "" if completion else observation(question)
     if completion and (not SAFE_COMMAND.fullmatch(question) or PRIVATE.search(question)
                        or not 3 <= len(question) <= 160 or question.startswith(" ")):
@@ -180,7 +187,7 @@ def run(question, prefs, completion=False, history=None):
     paths = []
     if evidence.startswith("找到的游戏"):
         paths = evidence.splitlines()[1:]
-    elif evidence and not evidence.startswith("CPU 使用率"):
+    elif evidence:
         return evidence, "本机采样"
 
     def make_prompt(source):
@@ -190,32 +197,248 @@ def run(question, prefs, completion=False, history=None):
             # Only candidate basenames are ranked. Never expose their absolute paths.
             candidates = [str(i+1)+" "+Path(path).name for i,path in enumerate(paths)]
             return question+"。从以下候选项目中选择最可能的游戏。只输出一个序号。\n"+"\n".join(candidates)
-        if evidence:
-            return question+"。已完成本机查询，结果为："+evidence+"。请用一句中文复述实际结果，不要给命令。"
         prior = history.get(source, []) if history else []
         return SYSTEM+"\n"+json.dumps({"最近对话":prior,"用户问题":question},ensure_ascii=False)
 
     answer, source = service.sample(make_prompt, prefs, prefix=question if completion else "",
                                     allow_remote=not completion or safe_remote,
+                                    on_text=None if completion or paths else on_text,
+                                    on_status=None if completion else on_status,
                                     validate=(lambda text: suffix(question, text)) if completion else None)
-    if answer and evidence:
-        # Measurements and paths must come from the host even if the model guesses.
-        if paths:
-            if answer.isdecimal() and len(answer)<=2 and 1<=int(answer)<=len(paths):
-                paths.insert(0,paths.pop(int(answer)-1))
-            answer = "找到以下游戏项目候选目录：\n"+"\n".join(paths)
-        elif re.findall(r"\d+(?:\.\d+)?%",answer) != re.findall(r"\d+(?:\.\d+)?%",evidence) or len(answer)>110:
-            answer = evidence
+    if answer and paths:
+        # Only expose validated host paths, never the model's raw ranking.
+        if answer.isdecimal() and len(answer)<=2 and 1<=int(answer)<=len(paths):
+            paths.insert(0,paths.pop(int(answer)-1))
+        answer = "找到以下游戏项目候选目录：\n"+"\n".join(paths)
     if answer:
         return answer, source
     return evidence, "本机采样" if evidence else ""
 
 
+def one_line(value):
+    return "".join(c for c in value if c.isprintable())[:160]
+
+
+def catalog(prefs,refresh=False):
+    if prefs.get("ailocalonly")=="true":
+        return {"data":[],"catalogSource":"localOnly"}
+    return service.online("",prefs,catalog=True,details=True,refresh=refresh)
+
+
+def save_model(model):
+    # Preserve Qt's escaping, other settings and comments. Cooperate with
+    # QSettings' lock and atomically publish just the two dependent fields.
+    if model and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_./:+-]{0,127}",model):
+        raise Unavailable("请在终端设置中选择这个模型")
+    path = config_file()
+    path.parent.mkdir(exist_ok=True,parents=True,mode=0o700)
+    lock = path.with_name(path.name+".lock")
+    try:
+        handle = lock.open("x")
+    except FileExistsError as exc:
+        raise Unavailable("终端正在保存设置，请稍后再试") from exc
+    try:
+        handle.close()
+        if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_size>1048576)):
+            raise Unavailable("无法安全地保存终端设置")
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        start = next((i for i,line in enumerate(lines) if line.strip()=="[PlanuxTerminal]"),None)
+        if start is None:
+            start = len(lines)
+            lines.append("[PlanuxTerminal]")
+        end = next((i for i in range(start+1,len(lines)) if lines[i].strip().startswith("[")),len(lines))
+        if settings().get("aimodel","")==model:
+            return
+        keep = [line for line in lines[start+1:end] if line.partition("=")[0].strip().lower() not in ("aimodel","aieffort")]
+        lines[start+1:end] = keep+["aiModel="+model,"aiEffort="]
+        with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=path.parent,delete=False) as temp:
+            name = Path(temp.name)
+            temp.write("\n".join(lines)+"\n")
+        try:
+            name.replace(path)
+        finally:
+            name.unlink(missing_ok=True)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def choose_model(args,prefs,*,list_only=False):
+    if len(args)>1:
+        raise Unavailable("用法：ai --model [模型名 | default | --refresh]")
+    if prefs.get("ailocalonly")=="true":
+        raise Unavailable("当前为仅本地模式，请先在 Ctrl+Shift+I 中更改调用顺序")
+    if args==["default"]:
+        save_model("")
+        print("已恢复 PlaAgent 账号默认模型。用 ai --model 查看具体名称。")
+        return 0
+    with Progress() as progress:
+        progress.status("刷新账号模型" if args==["--refresh"] else "读取账号模型","PlaAgent")
+        info = catalog(prefs,args==["--refresh"])
+    origin = info["catalogSource"]
+    if origin=="signedOut":
+        raise Unavailable("请先在 PlaAgent 登录账号，再运行 ai --model --refresh")
+    if origin=="fallback" or not info["data"]:
+        raise Unavailable("无法取得账号模型列表，已保留原选择。请检查网络后运行 ai --model --refresh")
+    choices = {}
+    default = ""
+    for row in info["data"]:
+        model = row.get("model") or row.get("id","")
+        if not model or model in choices or row.get("hidden"):
+            continue
+        choices[model] = one_line(service.model_label(row))
+        if row.get("isDefault"):
+            default = model
+    if not choices:
+        raise Unavailable("当前账号没有可选模型")
+    default = default or next(iter(choices))
+    selected = prefs.get("aimodel","")
+    active = service.resolve_model(selected,choices) if selected else default
+    if args and args!=["--refresh"]:
+        wanted = service.resolve_model(args[0],choices)
+        if not wanted:
+            raise Unavailable("此名称不在当前列表或有重名。请运行 ai --model 按序号选择")
+    else:
+        source = {"live":"账号","cache":"账号缓存","stale":"旧缓存，可用 --refresh 刷新",
+                  "offline":"刷新失败，显示缓存","configured":"当前配置的服务"}.get(origin,"模型列表")
+        print(f"PlaAgent · {source} · {len(choices)} 个模型")
+        for number,(key,label) in enumerate(choices.items(),1):
+            print(f"  {number}  {label}"+("（默认）" if key==default else "")+("  ✓" if key==active else ""))
+        if selected and not active:
+            print("已保存的模型不在当前列表中，原选择仍保留。")
+        if list_only or not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return 0
+        try:
+            value = input("输入序号切换模型，0 恢复默认，回车保持不变 › ").strip()
+        except EOFError:
+            return 0
+        if not value:
+            return 0
+        if (not value.isascii() or not value.isdecimal()
+                or len(value)>max(4,len(str(len(choices)))) or int(value)>len(choices)):
+            raise Unavailable("序号无效，已保留原选择")
+        wanted = ([""]+list(choices))[int(value)]
+    # Existing desktops display aiModel verbatim. A unique account label
+    # round-trips through both pickers and the core's account allowlist.
+    stored = wanted
+    if wanted and origin!="configured":
+        label = choices[wanted]
+        if (re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]{0,127}",label)
+                and service.resolve_model(label,choices)==wanted):
+            stored = label
+    save_model(stored)
+    print("已选择 "+("账号默认 · " if not wanted else "")+choices[wanted or default])
+    return 0
+
+
+class Progress:
+    """One transient line on interactive terminals. Pipes get a single validated answer."""
+    def __init__(self):
+        self.enabled = sys.stderr.isatty() and sys.stdout.isatty()
+        self.dumb = os.getenv("TERM")=="dumb"
+        self.started = time.monotonic()
+        self.stop = threading.Event()
+        self.lock = threading.Lock()
+        self.shown = False
+        self.stage = "准备请求"
+        self.source = ""
+        self.fallback = False
+        self.thread = None
+
+    def __enter__(self):
+        if self.enabled:
+            self.draw()
+            if not self.dumb:
+                self.thread = threading.Thread(target=self.tick,daemon=True)
+                self.thread.start()
+        return self
+
+    def tick(self):
+        while not self.stop.wait(1):
+            with self.lock:
+                if not self.stop.is_set():
+                    self.draw()
+
+    def draw(self):
+        if self.dumb:
+            print("ai · "+self.stage,file=sys.stderr,flush=True)
+            return
+        elapsed = int(time.monotonic()-self.started)
+        line = f"ai · {elapsed}s · "+self.stage+(" · "+self.source if self.source else "")
+        line += "  Ctrl+C 取消"
+        try:
+            room = (os.get_terminal_size(sys.stderr.fileno()).columns or 80)-1
+        except OSError:
+            room = 79
+        text = ""
+        for c in line:
+            room -= 2 if unicodedata.east_asian_width(c) in ("W","F") else 1
+            if room<0:
+                break
+            text += c
+        print("\r\033[2K"+text,file=sys.stderr,end="",flush=True)
+
+    def status(self,stage,source):
+        with self.lock:
+            if not self.enabled or self.stop.is_set() or (stage,source)==(self.stage,self.source):
+                return
+            if self.source.startswith("PlaAgent") and not source.startswith("PlaAgent"):
+                self.fallback = True
+            self.stage,self.source = one_line(stage),one_line(source)
+            if not self.dumb:
+                self.draw()
+
+    def clear(self):
+        with self.lock:
+            if self.enabled and not self.stop.is_set():
+                self.stop.set()
+                if not self.dumb:
+                    print("\r\033[2K",file=sys.stderr,end="",flush=True)
+
+    def text(self,chunk):
+        if not self.shown:
+            self.clear()
+            self.shown = True
+            print("  · "+("已转本地 · " if self.fallback else "")+self.source,
+                  file=sys.stderr,flush=True)
+        print(chunk,end="",flush=True)
+
+    def __exit__(self,*_):
+        self.clear()
+        if self.thread:
+            self.thread.join()
+        if self.shown:
+            print(flush=True)
+
+
 def main(args):
     prefs = settings()
-    if args == ["--models"]:
-        print(json.dumps([] if prefs.get("ailocalonly")=="true" else service.online("",prefs,catalog=True)))
+    if args in (["--models"],["--catalog"],["--catalog","--refresh"]):
+        if sys.stdout.isatty():
+            return choose_model(args[1:],prefs,list_only=True)
+        info = catalog(prefs,"--refresh" in args)
+        # Older Shell releases display the model field verbatim. Only the
+        # private --catalog protocol needs a separate, stable route key.
+        legacy = args==["--models"]
+        rows = {}
+        if info["catalogSource"]!="fallback":
+            for row in info["data"]:
+                key = row.get("model") or row.get("id")
+                if not key or key in rows or row.get("hidden"):
+                    continue
+                title = one_line(service.model_label(row))
+                item = ({"id":title,"model":title,"displayName":title} if legacy else
+                        {"model":key,"plaAgentLabel":title})
+                item["isDefault"] = bool(row.get("isDefault"))
+                item["supportedReasoningEfforts"] = [
+                    {"reasoningEffort":x["reasoningEffort"]} for x in row.get("supportedReasoningEfforts",[])
+                    if isinstance(x,dict) and x.get("reasoningEffort")]
+                rows[key] = item
+        data = list(rows.values())
+        print(json.dumps(data if legacy else {"catalogSource":info["catalogSource"],"data":data},
+                         ensure_ascii=False,separators=(",",":")))
         return 0
+    if args[:1]==["--model"]:
+        return choose_model(args[1:],prefs)
     if args == ["--complete"]:
         if prefs.get("aicompletion")=="false":
             return 0
@@ -224,6 +447,7 @@ def main(args):
         return 0
     if not args or args in (["--help"],["-h"]):
         print("ai <问题>   ·   ai --new 清除本终端对话   ·   终端设置 Ctrl+Shift+I")
+        print("ai --model 查看或选择 PlaAgent 模型   ·   ai --model --refresh 刷新列表")
         return 0
     question = " ".join(args).strip()
     if not question or len(question)>8000:
@@ -240,12 +464,16 @@ def main(args):
         if path:
             path.unlink(missing_ok=True)
         return 0
-    answer,source = run(question,prefs,history=history)
+    with Progress() as progress:
+        answer,source = run(question,prefs,history=history,
+                            on_text=progress.text if progress.enabled else None,
+                            on_status=progress.status if progress.enabled else None)
     if not answer:
         raise Unavailable("模型不可用，请检查 PlaAgent 登录状态及本地模型设置")
-    if sys.stderr.isatty():
-        print("  · "+source, file=sys.stderr)
-    print(answer)
+    if not progress.shown:
+        if progress.enabled:
+            print("  · "+one_line(progress.source or source),file=sys.stderr,flush=True)
+        print(answer)
     if path and not PRIVATE.search(question) and not PRIVATE.search(answer) and source!="本机采样":
         saved = answer
         if answer.startswith("找到以下游戏项目候选目录"):
@@ -264,6 +492,6 @@ if __name__=="__main__":
     except KeyboardInterrupt:
         sys.exit(130)
     except FAILURES as exc:
-        if sys.argv[1:] not in (["--complete"],["--models"]):
+        if sys.argv[1:2] not in (["--complete"],["--models"],["--catalog"]):
             print("ai:",str(exc) if isinstance(exc,Unavailable) else "服务暂不可用",file=sys.stderr)
         sys.exit(1)

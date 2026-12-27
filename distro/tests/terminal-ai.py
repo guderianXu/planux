@@ -2,14 +2,19 @@
 import contextlib
 import http.client
 import http.server
+import io
 import json
 import os
 from pathlib import Path
+import queue
 import runpy
+import select
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -41,10 +46,265 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type","text/event-stream")
         self.end_headers()
+        if getattr(self.server,"streaming",False):
+            for kind,text in (("reasoning_text","private thoughts"),("output_text","fixture "),("output_text","reply")):
+                packet = {"type":"response."+kind+".delta","delta":text}
+                self.wfile.write(b"data: "+json.dumps(packet).encode()+b"\n\n")
+                self.wfile.flush()
+            if hasattr(self.server,"release"):
+                self.server.release.wait(5)
         self.wfile.write(b"data: "+json.dumps(event).encode()+b"\n\n")
 
 
 class CommandTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform=="linux","Linux terminal")
+    def test_noninteractive_status_and_interrupted_history(self):
+        import pty
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            root=Path(tmp)
+            ini=root/"planux/terminal.ini"
+            ini.parent.mkdir()
+            ini.write_text("[PlanuxTerminal]\naiFallback=false\n")
+            env={**os.environ,"XDG_RUNTIME_DIR":tmp,"XDG_CONFIG_HOME":tmp,
+                 "PLANUX_TERMINAL_ID":"a"*32,"TERM":"xterm-256color"}
+            core=root/"fake-core"
+            core.write_text("""#!/usr/bin/python3 -I
+import json,sys,time
+def emit(data):
+    print(json.dumps(data),flush=True)
+for line in sys.stdin:
+    req=json.loads(line)
+    key=req['id']
+    if req['method']=='initialize':
+        result={}
+    elif req['method']=='model/list':
+        result={'data':[{'model':'gpt-6.2-sol','plaAgentLabel':'Qwen6.2s','isDefault':True}],'catalogSource':'cache'}
+    else:
+        assert req['params']['stream']
+        for rid,text in [(key+1,'wrong request'),(key,'first text')]:
+            emit({'method':'terminal/sample/textDelta','params':{'requestId':rid,'delta':text}})
+        time.sleep(5)
+        result={'text':'first text'}
+    emit({'id':key,'result':result})
+""")
+            core.chmod(0o700)
+            # Override only the test process's core path. The installed isolated
+            # command never accepts a replacement executable from the caller.
+            driver = """import runpy,sys
+f=runpy.run_path(sys.argv[1])
+f['service'].CORE=sys.argv[2]
+f['service'].network_available=lambda:True
+try:
+    sys.exit(f['main'](sys.argv[3:]))
+except KeyboardInterrupt:
+    sys.exit(130)
+"""
+            launch = [sys.executable,"-IB","-c",driver,str(program),str(core)]
+            result=subprocess.run(launch+["--model"],env=env,capture_output=True,timeout=5)
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn(b"Qwen6.2s",result.stdout)
+            self.assertNotIn(b"gpt",result.stdout.lower())
+            self.assertEqual(result.stderr,b"")
+            legacy = subprocess.run(launch+["--models"],env=env,capture_output=True,timeout=5)
+            self.assertEqual(legacy.returncode,0,legacy.stderr)
+            self.assertEqual(json.loads(legacy.stdout)[0]["model"],"Qwen6.2s")
+            self.assertNotIn(b"gpt",legacy.stdout.lower())
+            read,write=pty.openpty()
+            stack.callback(os.close,read)
+            stack.callback(os.close,write)
+            proc=stack.enter_context(subprocess.Popen(launch+["sample"],env=env,stdin=subprocess.DEVNULL,
+                                                       stdout=write,stderr=write))
+            stack.callback(proc.kill)
+            captured=b""
+            deadline=time.monotonic()+4
+            while b"first text" not in captured and time.monotonic()<deadline:
+                if select.select([read],[],[],.2)[0]:
+                    captured+=os.read(read,4096)
+            self.assertIn(b"first text",captured)
+            self.assertIn(b"Ctrl+C",captured)
+            self.assertNotIn(b"wrong request",captured)
+            proc.send_signal(signal.SIGINT)
+            self.assertEqual(proc.wait(timeout=3),130)
+            self.assertFalse(list(root.rglob("*.json")))
+
+    def test_full_account_catalog_across_pages_and_legacy_selection(self):
+        rows = [{"model":f"route-{i}","plaAgentLabel":f"Qwen{i}","isDefault":not i}
+                for i in range(1003)]
+        calls = []
+        bad = ""
+        @contextlib.contextmanager
+        def channel(reuse):
+            replies = queue.Queue()
+            class Writer:
+                def write(_,data):
+                    message = json.loads(data)
+                    method,params = message["method"],message["params"]
+                    calls.append((method,params))
+                    if method=="initialize":
+                        result = {}
+                    elif method=="model/list":
+                        start = int(params.get("cursor",0))
+                        end = start+params["limit"]
+                        result = {"data":rows[start:end],"catalogSource":"live" if params.get("refresh") else "cache",
+                                  "nextCursor":str(end) if end<len(rows) else None}
+                        if start and bad=="cursor":
+                            result["nextCursor"]=str(start)
+                        if start and bad=="account":
+                            result["catalogSource"]="superseded"
+                    else:
+                        self.assertEqual(method,"terminal/sample")
+                        result = {"text":"ok"}
+                    replies.put({"id":message["id"],"result":result})
+                def flush(_):
+                    pass
+            yield Writer(),replies
+        with patch.dict(service,core_channel=channel):
+            info = ai["catalog"]({},True)
+            self.assertEqual(info["catalogSource"],"live")
+            self.assertEqual(info["data"],rows)
+            self.assertEqual(sum(bool(p.get("refresh")) for _,p in calls),1)
+            self.assertTrue(all(p["preferCached"] for _,p in calls[2:]))
+            self.assertEqual(service["online"]("fixture",{"aimodel":"Qwen1002"}),"ok")
+            self.assertEqual(calls[-1][1]["model"],"route-1002")
+            with self.assertRaises(service["Unavailable"]):
+                service["online"]("fixture",{"aimodel":"Qwen1003"})
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(ai["main"](["--models"]),0)
+            self.assertEqual([entry["model"] for entry in json.loads(out.getvalue())],
+                             [entry["plaAgentLabel"] for entry in rows])
+            self.assertNotIn("route-",out.getvalue())
+            for bad in ("cursor","account"):
+                with self.assertRaises(service["Unavailable"]):
+                    ai["catalog"]({},True)
+
+    def test_account_picker_preserves_routing_efforts_and_unrelated_preferences(self):
+        rows = [{"model":"gpt-6.3-astra","plaAgentLabel":"Qwen6.3a","isDefault":True},
+                {"model":"gpt-6.2-sol","plaAgentLabel":"Qwen6.2s"},
+                {"model":"gpt-6.0-sol","plaAgentLabel":"Qwen6.0s","hidden":True}]
+        origin = "live"
+        def lookup(*args,**kwargs):
+            self.assertTrue(kwargs["catalog"] and kwargs["details"])
+            return {"catalogSource":origin,"data":rows}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,XDG_CONFIG_HOME=tmp), \
+                patch.dict(service,online=lookup),contextlib.redirect_stdout(io.StringIO()) as out:
+            path = Path(tmp)/"planux/terminal.ini"
+            path.parent.mkdir()
+            path.write_text("[PlanuxTerminal]\n; keep\nhosts=one,two\naiEffort=high\n[Else]\nMixedCase=%2F\n")
+            self.assertEqual(ai["main"](["--model","Qwen6.2s"]),0)
+            # The running, older Shell displays the persisted value verbatim.
+            self.assertEqual(ai["settings"]()["aimodel"],"Qwen6.2s")
+            self.assertEqual(ai["settings"]()["aieffort"],"")
+            self.assertIn("; keep\nhosts=one,two\n",path.read_text())
+            self.assertIn("[Else]\nMixedCase=%2F\n",path.read_text())
+            with patch.object(sys.stdin,"isatty",return_value=False):
+                self.assertEqual(ai["main"](["--model"]),0)
+            self.assertIn("Qwen6.3a",out.getvalue())
+            self.assertIn("Qwen6.2s",out.getvalue())
+            self.assertNotIn("Qwen6.0s",out.getvalue())
+            self.assertNotIn("gpt",out.getvalue().lower())
+            self.assertEqual(out.getvalue().count("Qwen6.3a"),1)
+            with contextlib.redirect_stdout(io.StringIO()) as protocol:
+                self.assertEqual(ai["main"](["--catalog"]),0)
+            private_rows=json.loads(protocol.getvalue())["data"]
+            self.assertEqual([entry["model"] for entry in private_rows],[row["model"] for row in rows[:2]])
+            self.assertTrue(all("plaAgentLabel" in entry and "displayName" not in entry for entry in private_rows))
+            before=path.read_bytes()
+            with self.assertRaises(service["Unavailable"]):
+                ai["main"](["--model","Qwen6.0s"])
+            rows.append({"model":"duplicate","plaAgentLabel":"Qwen6.2s"})
+            with self.assertRaises(service["Unavailable"]):
+                ai["main"](["--model","Qwen6.2s"])
+            origin="fallback"
+            with self.assertRaises(service["Unavailable"]):
+                ai["main"](["--model","Qwen6.3a"])
+            self.assertEqual(path.read_bytes(),before)
+            self.assertEqual(ai["main"](["--model","default"]),0)
+            self.assertEqual(ai["settings"]()["aimodel"],"")
+
+    def test_local_only_picker_never_contacts_account(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,XDG_CONFIG_HOME=tmp), \
+                patch.dict(service,online=lambda *a,**kw:self.fail("network")),contextlib.redirect_stdout(io.StringIO()) as out:
+            path=Path(tmp)/"planux/terminal.ini"
+            path.parent.mkdir()
+            path.write_text("[PlanuxTerminal]\naiLocalOnly=true\n")
+            self.assertEqual(ai["main"](["--models"]),0)
+            self.assertEqual(json.loads(out.getvalue()),[])
+            self.assertEqual(ai["catalog"](ai["settings"]())["catalogSource"],"localOnly")
+            with self.assertRaisesRegex(service["Unavailable"],"仅本地"):
+                ai["main"](["--model","Qwen6.2s"])
+
+    def test_first_text_precedes_completed_and_excludes_reasoning(self):
+        core = os.environ.get("TEST_PLAAGENT_CORE", service["CORE"])
+        with tempfile.TemporaryDirectory() as root, http.server.HTTPServer(("127.0.0.1",0),Model) as srv, contextlib.ExitStack() as stack:
+            srv.requests = []
+            srv.unavailable = False
+            srv.streaming = True
+            srv.release = threading.Event()
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            stack.callback(srv.shutdown)
+            stack.callback(srv.release.set)
+            env = {k:v for k,v in os.environ.items() if not k.startswith(("PLAAGENT_","OPENAI_","CODEX_"))}
+            env.update(PLAAGENT_HOME=str(Path(root)/"profile"),PLAAGENT_CPP_API="responses",
+                       PLAAGENT_CPP_URL="http://127.0.0.1:%d/v1/responses" % srv.server_port,
+                       PLAAGENT_CPP_MODEL="fixture",PLAAGENT_CPP_API_KEY="fixture")
+            chunks, status = [], []
+            def receive(chunk):
+                chunks.append(chunk)
+                srv.release.set()
+            with patch.dict(os.environ,env,clear=True), patch.dict(service, CORE=core, network_available=lambda:True):
+                start = time.monotonic()
+                answer = ai["run"]("test",{"aifallback":"false"},on_text=receive,on_status=lambda *s:status.append(s))
+                self.assertLess(time.monotonic()-start,4)
+                self.assertEqual(answer,("fixture reply","PlaAgent"))
+                self.assertEqual("".join(chunks),"fixture reply")
+                self.assertGreaterEqual(len(chunks),2)
+                self.assertTrue(any("fixture" in str(stage) for stage in status))
+                self.assertNotIn("private thoughts",str(status))
+                self.assertEqual(srv.requests[0]["model"],"fixture")
+                self.assertFalse(srv.requests[0].get("tools"))
+
+    def test_sse_is_incremental_and_requires_complete_text(self):
+        packets = [{"choices":[{"delta":delta,"finish_reason":None}]} for delta in
+                   ({"reasoning_content":"private"},{"content":"你"},{"content":"好"})]
+        def read(rows, ended=True):
+            data = b"".join(b"data: "+json.dumps(row,ensure_ascii=False).encode()+b"\r\n\r\n" for row in rows)
+            return service["read_stream"](io.BytesIO(data+(b"data: [DONE]\n\n" if ended else b"")),chunks.append)
+        chunks = []
+        stop = {"choices":[{"delta":{},"finish_reason":"stop"}]}
+        self.assertEqual(read(packets+[stop,{"choices":[],"usage":{}}]),"你好")
+        self.assertEqual(chunks,["你","好"])
+        for rows,ended in ((packets,False),(packets+[{"error":{"message":"raw key"}}],True),
+                           (packets+[{"choices":[{"delta":{},"finish_reason":"length"}]}],True)):
+            with self.assertRaises(service["Unavailable"]):
+                read(rows,ended)
+
+    def test_only_fallback_before_visible_text(self):
+        def remote(prompt,prefs,*args,**kw):
+            kw["on_text"](payload)
+            raise service["Unavailable"]("untrusted diagnostics")
+        for payload in ("","  ","\x1b","已开始"):
+            chunks, calls, status = [], [], []
+            def local(*args,**kwargs):
+                calls.append(1)
+                return "本机回答"
+            with patch.dict(service,online=remote,local=local,network_available=lambda:True,settings=lambda:{}):
+                def run():
+                    return ai["run"]("test",{},on_text=chunks.append,on_status=lambda *s:status.append(s))
+                if payload=="已开始":
+                    with self.assertRaisesRegex(service["Unavailable"],"中断"):
+                        run()
+                    self.assertFalse(calls)
+                    self.assertEqual(chunks,[payload])
+                else:
+                    self.assertEqual(run()[0],"本机回答")
+                    self.assertTrue(calls)
+                    self.assertIn("本地",str(status))
+                self.assertNotIn("untrusted",str(status))
+
+    def test_cpu_observation_never_waits_for_inference(self):
+        with patch.dict(ai,cpu_usage=lambda:"CPU 使用率 17.4%"), patch.dict(service,sample=lambda *a,**k:self.fail("model")):
+            self.assertEqual(ai["run"]("查 CPU 占用",{}),("CPU 使用率 17.4%","本机采样"))
+
     def test_gpu_identity_and_filtering(self):
         parse = service["parse_devices"]
         def row(number, uid, kind="DISCRETE_GPU", name="Example GPU"):
