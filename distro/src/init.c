@@ -190,6 +190,29 @@ static void unmount_ntfs_media(const char *table)
     }
 }
 
+// The launcher is a session leader. Its compositor can outlive the launcher
+// while releasing KMS, so wait for the original group, including children
+// reparented to init. Never signal a reused PID or block reboot indefinitely.
+static int wait_for_desktop_exit(pid_t group, int timeout_ms)
+{
+    if (group <= 1) return 1;
+    struct timespec start, now;
+    if (clock_gettime(CLOCK_MONOTONIC, &start) < 0) return 0;
+    for (;;) {
+        if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) return 0;
+        long long elapsed = (long long)(now.tv_sec - start.tv_sec) * 1000 +
+                            (now.tv_nsec - start.tv_nsec) / 1000000;
+        if (elapsed >= timeout_ms) return 0;
+        pid_t reaped = waitpid(-group, NULL, WNOHANG);
+        if (reaped > 0 || (reaped < 0 && errno == EINTR)) continue;
+        if (reaped < 0 && errno != ECHILD) return 0;
+        if (kill(-group, 0) < 0) return errno == ESRCH;
+        long remaining = (long)(timeout_ms - elapsed);
+        struct timespec pause = {.tv_nsec = (remaining < 20 ? remaining : 20) * 1000000L};
+        if (nanosleep(&pause, NULL) < 0 && errno != EINTR) return 0;
+    }
+}
+
 static void finish_shutdown(pid_t shell_pid, pid_t power_pid, pid_t proxy_pid,
                             pid_t desktop_pid)
 {
@@ -204,6 +227,8 @@ static void finish_shutdown(pid_t shell_pid, pid_t power_pid, pid_t proxy_pid,
         kill(-shell_pid, SIGTERM);
         kill(shell_pid, SIGTERM);
     }
+    if (!wait_for_desktop_exit(desktop_pid, 3000))
+        fputs("init: desktop shutdown grace period ended\n", stderr);
     unmount_ntfs_media("/proc/self/mounts");
     sync();
     int command = shutdown_mode == 2 ? RB_AUTOBOOT : RB_POWER_OFF;

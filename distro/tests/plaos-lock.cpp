@@ -104,6 +104,7 @@ public:
             lock.seatRestored();
             lock.seatRestored(); // A duplicate seat event cannot re-paint or unlock.
             assert(lock.m_confirmed && !failures && frames == (i + 1) * 2);
+            assert(lock.m_idle.isActive() && lock.m_idle.interval() == 30000);
         }
         // A successful frame on a retired display cannot acknowledge a new
         // sleep request, nor should a late blank hide the restored frame.
@@ -307,7 +308,7 @@ public:
         finish();
         assert(!lock.locked());
         assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, ends));
-        assert(lock.m_delays.idle == 0 && lock.m_delays.blank == 5);
+        assert(lock.m_delays.idle == 0 && lock.m_delays.blank == 30);
         // QSettings replaces the file on sync. Both updates must arrive
         // without restarting the seat, including the first file creation.
         auto setDelay = [&](const QString &name, int seconds) {
@@ -318,7 +319,9 @@ public:
         };
         setDelay("idleSeconds", 120);
         wait([&] { return lock.m_idle.isActive() && lock.m_idle.interval() == 120000; });
-        setDelay("blankSeconds", 30);
+        setDelay("blankSeconds", 0);
+        wait([&] { return lock.m_delays.blank == 0; });
+        setDelay("blankSeconds", -1);
         wait([&] { return lock.m_delays.blank == 30; });
         setDelay("idleSeconds", 0);
         setDelay("blankSeconds", 5);
