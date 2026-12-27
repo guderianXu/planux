@@ -2,6 +2,9 @@
 // real display or input device. /dev/null and /dev/zero supply distinct dev_t.
 #include "logind_bridge.h"
 #include <QCoreApplication>
+#ifdef PLANUX_TEST_DISPLAYS
+#include <QGuiApplication>
+#endif
 #include <QEventLoop>
 #include <QTimer>
 #include <cassert>
@@ -85,7 +88,13 @@ static void sendEvent(char event) {
 }
 
 int main(int argc, char **argv) {
+#ifdef PLANUX_TEST_DISPLAYS
+    // Real lock painting uses fonts. Never claim the test machine's seat.
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QGuiApplication app(argc, argv);
+#else
     QCoreApplication app(argc, argv);
+#endif
     struct stat st{};
     assert(stat("/dev/null", &st) == 0);
     drm = st.st_rdev;

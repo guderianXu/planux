@@ -25,18 +25,68 @@ static int64_t monotonic_ms(void)
     return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
+static int parse_wait(const char *pid_arg, const char *timeout_arg, pid_t *pid,
+                      int64_t *deadline)
+{
+    char *end;
+    errno = 0;
+    long value = strtol(pid_arg, &end, 10);
+    if (errno || *end || value <= 0 || value > INT_MAX)
+        return 1;
+    long timeout = strtol(timeout_arg, &end, 10);
+    if (errno || *end || timeout <= 0 || timeout > 10000)
+        return 1;
+    int64_t start = monotonic_ms();
+    if (start < 0)
+        return 1;
+    *pid = (pid_t)value;
+    *deadline = start + timeout;
+    return 0;
+}
+
+/* A passive exit notification for the supervisor. Only the parent may
+ * reap its child. Distinguish timeout (2) from an unavailable watch (1)
+ * so the shell keeps its bounded fallback on older kernels. */
+static int wait_exit(const char *pid_arg, const char *timeout_arg)
+{
+    pid_t pid;
+    int64_t deadline;
+    if (parse_wait(pid_arg, timeout_arg, &pid, &deadline))
+        return 1;
+#ifdef SYS_pidfd_open
+    struct pollfd child = { .fd = syscall(SYS_pidfd_open, pid, 0), .events = POLLIN };
+    if (child.fd < 0)
+        return errno == ESRCH ? 0 : 1;
+    int result = 1;
+    for (;;) {
+        int64_t now = monotonic_ms();
+        if (now < 0)
+            break;
+        int remaining = now >= deadline ? 0 : (int)(deadline - now);
+        int rc = poll(&child, 1, remaining);
+        if (rc < 0 && errno == EINTR)
+            continue;
+        if (rc > 0 && (child.revents & (POLLIN | POLLHUP)))
+            result = 0;
+        else if (rc == 0)
+            result = 2;
+        break;
+    }
+    close(child.fd);
+    return result;
+#else
+    return 1;
+#endif
+}
+
 /* Wait only for the supervisor's local socket. A probe connection would
  * consume a client slot. Watch before checking to cover a concurrent bind,
  * and always re-check the actual path, including after unrelated events. */
 static int wait_socket(const char *path, const char *pid_arg, const char *timeout_arg)
 {
-    char *end;
-    long pid = strtol(pid_arg, &end, 10);
-    if (*end || pid <= 0 || pid > INT_MAX)
-        return 1;
-    long timeout = strtol(timeout_arg, &end, 10);
-    int64_t start = monotonic_ms();
-    if (*end || timeout <= 0 || timeout > 10000 || start < 0)
+    pid_t pid;
+    int64_t deadline;
+    if (parse_wait(pid_arg, timeout_arg, &pid, &deadline))
         return 1;
     const char *slash = strrchr(path, '/');
     if (!slash || slash == path || !slash[1])
@@ -49,7 +99,7 @@ static int wait_socket(const char *path, const char *pid_arg, const char *timeou
         { .fd = -1, .events = POLLIN }
     };
 #ifdef SYS_pidfd_open
-    fds[1].fd = syscall(SYS_pidfd_open, (pid_t)pid, 0);
+    fds[1].fd = syscall(SYS_pidfd_open, pid, 0);
 #endif
     int result = 1, watch = -1;
     for (;;) {
@@ -57,16 +107,16 @@ static int wait_socket(const char *path, const char *pid_arg, const char *timeou
             watch = inotify_add_watch(fds[0].fd, directory,
                                      IN_CREATE | IN_MOVED_TO | IN_MOVE_SELF | IN_ONLYDIR | IN_DONT_FOLLOW);
         struct stat st;
-        if (kill((pid_t)pid, 0) < 0)
+        if (kill(pid, 0) < 0)
             break;
         if (lstat(path, &st) == 0 && S_ISSOCK(st.st_mode)) {
             result = 0;
             break;
         }
         int64_t now = monotonic_ms();
-        if (now < 0 || now - start >= timeout)
+        if (now < 0 || now >= deadline)
             break;
-        int remaining = (int)(start + timeout - now);
+        int remaining = (int)(deadline - now);
         /* desktopd may still be creating its directory. Also bound the
          * fallback when the kernel cannot supply one of the two watches. */
         if ((watch < 0 || fds[1].fd < 0) && remaining > 10)
@@ -109,6 +159,8 @@ static int prepare_runtime(uid_t uid, gid_t gid)
 
 int main(int argc, char **argv)
 {
+    if (argc == 4 && !strcmp(argv[1], "--wait-exit"))
+        return wait_exit(argv[2], argv[3]);
     if (argc == 5 && !strcmp(argv[1], "--wait-socket"))
         return wait_socket(argv[2], argv[3], argv[4]);
 

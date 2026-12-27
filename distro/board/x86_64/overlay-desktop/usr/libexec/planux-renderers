@@ -64,12 +64,21 @@ renderer_preference() {
 # process before giving the next backend access to the same resources.
 stop_renderer() {
     if kill "$1" 2>/dev/null; then
-        grace=0
-        while kill -0 "$1" 2>/dev/null && [ "$grace" -lt 10 ]; do
-            sleep 0.1
-            grace=$((grace + 1))
-        done
-        if [ "$grace" -eq 10 ]; then kill -KILL "$1" 2>/dev/null || :; fi
+        renderer_wait_result=0
+        /usr/libexec/planux-start-session --wait-exit "$1" 1000 2>/dev/null || renderer_wait_result=$?
+        case "$renderer_wait_result" in
+            0) ;;
+            2) kill -KILL "$1" 2>/dev/null || : ;;
+            *)
+                # Keep the same grace period without a working pidfd watch.
+                grace=0
+                while kill -0 "$1" 2>/dev/null && [ "$grace" -lt 10 ]; do
+                    sleep 0.1
+                    grace=$((grace + 1))
+                done
+                if [ "$grace" -eq 10 ]; then kill -KILL "$1" 2>/dev/null || :; fi
+                ;;
+        esac
     fi
     wait "$1" 2>/dev/null || :
 }

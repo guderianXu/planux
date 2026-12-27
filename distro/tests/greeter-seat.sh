@@ -10,7 +10,10 @@ sed -e "s@^export PATH=.*@export PATH=$tmp/bin:\$PATH@" \
     -e "s@/run/@$tmp/run/@g; s@/usr/libexec/@$tmp/bin/@g" \
     "$src/package/planux-greeter/planux-greeter" > launch
 # Retain the real bounded shutdown helper. No physical display discovery.
-sed -n '/^stop_renderer()/,$p' "$src/board/x86_64/overlay-desktop/usr/libexec/planux-renderers" > bin/planux-renderers
+gcc -O2 -std=c11 -Wall -Wextra -Werror -I"$src/src" \
+    "$src/package/planux-session/start-session.c" -o bin/planux-start-session
+sed -n "/^stop_renderer()/,\$ { s@/usr/libexec/@$tmp/bin/@g; p; }" \
+    "$src/board/x86_64/overlay-desktop/usr/libexec/planux-renderers" > bin/planux-renderers
 echo 'display_ready() { return 1; }' >> bin/planux-renderers
 cat > bin/install <<'EOF'
 #!/bin/dash
@@ -75,4 +78,30 @@ BROKER_RESULT=7 check 7 "$normal"
 FAIL_DISPLAY=yes check 1 seat,stop-seat
 check 0 "$normal"
 check 0 "$normal"
-echo 'Login seat acquisition, failure cleanup, broker status and relaunch passed'
+# Exercise the normal and stuck children independently of startup polling.
+# No shell sleep is required for either when the exit watch is available.
+cat > watch <<'EOF'
+#!/bin/dash
+set -eu
+. ./bin/planux-renderers
+sleep() { echo fallback >> waits; /bin/sleep "$1"; }
+python3 -c '
+import os, signal
+signal.signal(signal.SIGTERM, signal.SIG_IGN if os.environ.get("STUCK") else lambda *_: exit(0))
+open("child-ready", "w").close()
+signal.pause()' &
+child=$!
+while [ ! -e child-ready ]; do /bin/sleep .01; done
+stop_renderer "$child"
+if kill -0 "$child" 2>/dev/null; then exit 1; fi
+rm child-ready
+EOF
+timeout 4 dash watch
+STUCK=1 timeout 4 dash watch
+[[ ! -e waits ]]
+# A missing helper (old installation) retains bounded cleanup and reaping.
+mv bin/planux-start-session bin/unavailable
+STUCK=1 timeout 4 dash watch
+[[ $(wc -l < waits) == 10 ]]
+check 0 "$normal"
+echo 'Login seat acquisition, exit watch, bounded fallback, broker status and relaunch passed'

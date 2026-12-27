@@ -1046,6 +1046,21 @@ int main(void)
     duration = 600;
     assert(!power_suspend_later(still_closed, lid));
     contains(LAST_LID, "battery drop 20000 uWh (~119 mW over lid interval)");
+    // The simulated gauge always wakes at 64980000 uWh. Full-scale
+    // plateaus and counter corrections must never look like zero watts.
+    const char *gauge[][2] = {
+        {"64980000", "battery gauge unchanged at 64980000 uWh, no estimate"},
+        {"64970000", "inconsistent battery readings, no estimate"},
+        {"64980001", "battery drop 1 uWh"}
+    };
+    for (size_t i = 0; i < sizeof(gauge) / sizeof(gauge[0]); ++i) {
+        reset(0, "100");
+        duration = 900;
+        fixture("/sys/class/power_supply/BAT0/energy_now", gauge[i][0]);
+        assert(!power_suspend_later(still_closed, lid));
+        contains(LAST_LID, gauge[i][1]);
+        assert(!power_read(LAST_LID, line, sizeof(line)) && !strstr(line, " mW"));
+    }
     reset(0, "90");
     duration = 600;
     open_after = 2;

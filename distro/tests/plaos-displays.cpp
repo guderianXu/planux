@@ -1,6 +1,9 @@
 #include "drm_output.h"
 #include "idle_refresh.h"
 #include "lock_crtc.h"
+#include "lock_power.h"
+#include "drm_scanout_blackout.h"
+#include "public_login_frame.h"
 #include <QCoreApplication>
 #include <QTemporaryDir>
 #include <cassert>
@@ -230,12 +233,22 @@ bool testingRate, rejectRate, needModeset, rejectReal;
 int liveBlobs, rateChanges, testedRate;
 int lockFd = -1;
 bool lockVerified;
+bool lockIsolated = true;
+bool rejectLockMode = false;
+int lockModes = 0, isolationAttempts = 0;
 drmModeCrtc lockCrtc{};
 drmModeEncoder lockEncoder{};
 }
 
 // Card-wide isolation is tested against the real verifier in plaos-lock-drm.
 // Here its result is controlled separately from the live CRTC and encoder.
+bool DrmScanout::disableAll(int fd, QString *, const std::atomic_bool *)
+{
+    assert(fd == lockFd);
+    ++isolationAttempts;
+    return lockIsolated;
+}
+
 bool LockCrtc::verify(int fd, const std::vector<LockPlane> &expected)
 {
     assert(fd == lockFd && expected.size() == 1);
@@ -414,10 +427,15 @@ extern "C" int __wrap_drmModeAddFB2WithModifiers(int, uint32_t width, uint32_t h
 }
 extern "C" int __wrap_drmModeRmFB(int, uint32_t fb) { assert(fb == 222); ++removed; return 0; }
 extern "C" int __wrap_drmCloseBufferHandle(int, uint32_t h) { assert(h == 81); ++closedHandles; return 0; }
-extern "C" int __wrap_drmModeSetCrtc(int, uint32_t crtc, uint32_t fb, uint32_t x, uint32_t y,
+extern "C" int __wrap_drmModeSetCrtc(int fd, uint32_t crtc, uint32_t fb, uint32_t x, uint32_t y,
                                      uint32_t *, int count, drmModeModeInfoPtr)
 {
     if (!count && !fb) { ++blanked; return 0; }
+    if (fd == lockFd) {
+        assert(lockIsolated && count == 1 && !x && !y && crtc == 21 && fb == 51);
+        ++lockModes;
+        return rejectLockMode ? -1 : 0;
+    }
     assert(count == 1 && y == 0 && fb == 222);
     assert((crtc == 21 && x == 1920) || (crtc == 22 && x == 3840));
     return 0;
@@ -432,6 +450,128 @@ extern "C" int __wrap_drmModePageFlip(int fd, uint32_t, uint32_t fb, uint32_t fl
 
 class DrmOutputTestAccess {
 public:
+    static void checkLoginFrame()
+    {
+        constexpr uint32_t pitch = 24;
+        QByteArray storage(64, char(0x6d));
+        const auto untouched = storage;
+        using PlanuxLoginFrame::paint;
+        assert(!paint(nullptr, 64, pitch, {4, 2}, {}));
+        assert(!paint(storage.data(), 47, pitch, {4, 2}, {}));
+        assert(!paint(storage.data(), 64, 12, {4, 2}, {}));
+        assert(!paint(storage.data(), 64, pitch, {-1, 2}, {}));
+        assert(!paint(storage.data(), UINT64_MAX, UINT32_MAX, {4, 2}, {}));
+        assert(storage == untouched);
+        PlanuxLoginFrame::Decode late;
+        late.image = QImage(8, 2, QImage::Format_RGB32);
+        late.image.fill(Qt::red);
+        for (int x = 2; x < 6; ++x)
+            for (int y = 0; y < 2; ++y) late.image.setPixel(x, y, 0xff258aff);
+        assert(paint(storage.data(), 64, pitch, {4, 2}, late.snapshot()));
+        const auto check = [&](QRgb expected) {
+            for (int row : {0, 1}) {
+                const auto pixels = reinterpret_cast<const QRgb *>(storage.constData() + pitch * row);
+                for (int x = 0; x < 4; ++x) assert(pixels[x] == expected);
+                assert(storage.mid(pitch * row + 16, 8) == QByteArray(8, 0));
+            }
+            assert(storage.mid(48) == QByteArray(16, 0));
+        };
+        check(0xff0b1c38);
+        late.done.store(true);
+        assert(paint(storage.data(), 64, pitch, {4, 2}, late.snapshot()));
+        check(0xff258aff); // Centre crop, no pixels or padding from the old allocation.
+    }
+
+    static void checkDirectLock(DrmOutput &panel, Plan &plan)
+    {
+        constexpr int pitch = 1920 * 4 + 16;
+        QByteArray front(pitch * 1080, char(0x6d)), back(pitch * 1080, char(0x6d));
+        panel.m_map[0] = front.data();
+        panel.m_map[1] = back.data();
+        for (int i : {0, 1}) {
+            panel.m_pitch[i] = pitch;
+            panel.m_size[i] = front.size();
+        }
+        PlanuxLoginFrame::Decode login;
+        assert(!panel.deferLockMode(plan) && !panel.prepareLoginScanout(plan, login));
+        panel.m_modeSet = false;
+        assert(!panel.prepareLoginScanout(plan, login)); // A locked route never paints the public backdrop.
+        assert(panel.initialPanelBackground() == QStringLiteral("none"));
+        panel.setPlanuxLocked(false);
+        assert(panel.prepareLoginScanout(plan, login));
+        assert(panel.initialPanelBackground() == QStringLiteral("base"));
+        assert(*reinterpret_cast<const QRgb *>(front.constData()) == 0xff0b1c38);
+        login.image = QImage(16, 9, QImage::Format_RGB32);
+        login.image.fill(0xff173ea4);
+        login.done.store(true);
+        assert(panel.prepareLoginScanout(plan, login));
+        assert(panel.initialPanelBackground() == QStringLiteral("wallpaper"));
+        assert(*reinterpret_cast<const QRgb *>(front.constData()) == 0xff173ea4);
+        assert(back == QByteArray(back.size(), char(0x6d)));
+        panel.m_changing = true;
+        assert(!panel.prepareLoginScanout(plan, login) && !panel.deferLockMode(plan));
+        panel.setPlanuxLocked(true);
+        assert(panel.deferLockMode(plan));
+        const auto reject = [&](auto &field, auto invalid) {
+            const auto saved = field;
+            field = invalid;
+            assert(!panel.deferLockMode(plan));
+            field = saved;
+        };
+        reject(panel.m_planuxLocked, false);
+        reject(panel.m_changing, false);
+        reject(panel.m_paused, true);
+        reject(panel.m_modeSet, true);
+        reject(panel.m_scanoutSealed, true);
+        reject(panel.m_externalPending, true);
+        reject(panel.m_fb[0], 0u);
+        reject(panel.m_pendingBuffer, 1);
+        reject(plan.invalidProfile, true);
+        reject(plan.heads[0].internal, false);
+        reject(plan.heads[0].pipe.crtc, 22u);
+        reject(plan.heads[0].identity, QString("port-card1-eDP-1"));
+        plan.heads.append(panel.m_route);
+        assert(!panel.deferLockMode(plan));
+        plan.heads.removeLast();
+        assert(panel.activateGroup(plan, nullptr, nullptr, true));
+        assert(lockModes == 0 && !panel.m_modeSet);
+        panel.m_changing = false;
+        assert(panel.awaitingLockMode() && !panel.canQueueFrame());
+        assert(!panel.paintLock(1, {}, false) && !panel.paintLock(LockPower::On, {}, false));
+        lockIsolated = false;
+        assert(!panel.paintLock(0, {}, true) && !panel.m_modeSet && lockModes == 0);
+        lockIsolated = true;
+        rejectLockMode = true;
+        assert(!panel.paintLock(0, {}, true) && !panel.m_modeSet && lockModes == 1);
+        assert(panel.paintLock(LockPower::Quiesce, {}, true));
+        assert(panel.awaitingLockMode() && !panel.canQueueFrame());
+        rejectLockMode = false;
+        lockVerified = false;
+        assert(!panel.paintLock(0, {}, true) && panel.awaitingLockMode());
+        assert(!panel.outputStatus().first().toObject()["active"].toBool());
+        assert(!panel.paintLock(LockPower::On, {}, true));
+        assert(!panel.paintLock(LockPower::Off, {}, true));
+        assert(!panel.paintLock(1, {}, false));
+        assert(panel.paintLock(LockPower::Quiesce, {}, true));
+        lockVerified = true;
+        const auto before = lockModes;
+        assert(panel.paintLock(0, {}, true) && !panel.awaitingLockMode());
+        assert(panel.outputStatus().first().toObject()["active"].toBool());
+        assert(panel.m_modeSet && !panel.canQueueFrame());
+        assert(lockModes == before + 1 && isolationAttempts == 6);
+        assert(back == QByteArray(back.size(), 0));
+        assert(front != back);
+        panel.m_modeSet = false;
+        panel.m_changing = true;
+        assert(panel.activateGroup(plan, nullptr, nullptr, false));
+        assert(panel.m_modeSet && !panel.awaitingLockMode() && lockModes == before + 2);
+        panel.m_modeSet = false;
+        assert(panel.activateGroup(plan, nullptr, nullptr, true));
+        assert(panel.awaitingLockMode());
+        qInfo("Single-panel wake, isolated lock retry and public first-frame tests passed");
+        panel.m_map[0] = panel.m_map[1] = nullptr;
+    }
+
     static void checkLockedPanel(LogindBridge &bridge, const LogindDevice &device)
     {
         DrmOutput panel;
@@ -516,9 +656,11 @@ public:
         assert(!reusable());
         plan.heads.removeLast();
         assert(reusable() && !panel.canQueueFrame() && blanked == 0);
+        checkDirectLock(panel, plan);
         panel.m_map[0] = panel.m_map[1] = nullptr;
         panel.m_fb[0] = panel.m_fb[1] = 0;
         panel.forcePause();
+        assert(!panel.awaitingLockMode());
         assert(!reusable());
         lockFd = -1;
     }
@@ -865,6 +1007,7 @@ public:
 
 void exerciseDisplays(LogindBridge &bridge, const LogindDevice &device)
 {
+    DrmOutputTestAccess::checkLoginFrame();
     testRouting();
     testLiveLayout();
     testSetups();

@@ -630,16 +630,25 @@ static void lid_resumed(int restored, const struct lid_report *lid)
     if (initial->source[0]) {
         struct energy_sample final = {0};
         read_battery(&final);
-        if (!strcmp(final.source, initial->source) && final.uwh < initial->uwh) {
+        const int same_pack = !strcmp(final.source, initial->source);
+        if (same_pack && final.uwh > 0 && final.uwh < initial->uwh) {
             long drop = initial->uwh - final.uwh;
             // Two readings cover entry and resume too. Avoid extrapolating
-            // short samples, disk restores or multiple wake cycles.
+            // short samples, disk restores, multiple wake cycles or a delta
+            // too small to report even one milliwatt.
             if (!restored && lid->wakes == 1 && duration >= 600000 && elapsed >= 600 &&
-                final.uwh > 0)
+                drop * 3.6 >= elapsed)
                 snprintf(drain, sizeof(drain), ", battery drop %ld uWh (~%.0f mW over lid interval)",
                          drop, drop * 3.6 / elapsed);
             else
                 snprintf(drain, sizeof(drain), ", battery drop %ld uWh", drop);
+        } else if (same_pack && initial->uwh > 0 && final.uwh == initial->uwh) {
+            // Some firmware holds energy_now at full even after unplugging.
+            // An unchanged gauge does not measure zero power.
+            snprintf(drain, sizeof(drain), ", battery gauge unchanged at %ld uWh, no estimate",
+                     initial->uwh);
+        } else if (same_pack) {
+            snprintf(drain, sizeof(drain), ", inconsistent battery readings, no estimate");
         }
     }
     snprintf(message, sizeof(message), "%s, wakes %u, elapsed %lld s, suspended %lld ms%s",

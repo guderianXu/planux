@@ -56,6 +56,31 @@ assert p.wait(1) == 1
 start = time.monotonic()
 assert wait("run/missing.sock", 60).wait(1) == 1
 assert time.monotonic() - start >= .05
+
+# A pidfd becomes readable even if the parent has not yet reaped the
+# process. The waiter must never signal it or consume its exit status.
+def wait_exit(pid, ms=1000):
+    return subprocess.Popen(["bin/start-session", "--wait-exit", str(pid), str(ms)])
+for pid, ms in [(0, 100), (-1, 100), ("1x", 100), (2**31, 100),
+                (os.getpid(), 0), (os.getpid(), 10001), (os.getpid(), "1ms")]:
+    assert wait_exit(pid, ms).wait(1) == 1
+child = subprocess.Popen(["/bin/sleep", "10"])
+try:
+    start = time.monotonic()
+    assert wait_exit(child.pid, 60).wait(1) == 2
+    assert time.monotonic() - start >= .05 and child.poll() is None
+    p = wait_exit(child.pid, 3000)
+    time.sleep(.02)
+    assert p.poll() is None
+    child.terminate()
+    assert p.wait(1) == 0
+    assert wait_exit(child.pid).wait(1) == 0
+finally:
+    if child.poll() is None:
+        child.kill()
+    child.wait()
+assert child.returncode == -15
+assert wait_exit(child.pid).wait(1) == 0
 PY
 cat > bin/planux-sshd <<'EOF'
 #!/bin/dash

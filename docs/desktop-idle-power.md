@@ -44,6 +44,17 @@ UEFI 内核启用 Intel 处理器热管理设备驱动。PCI 电源状态动态�
 微瓦时差乘 0.0036 再除以秒数得到瓦数。短时样本会受电量计分辨率、进出睡眠和更新延迟影响。
 检查唤醒中断、内核错误、开盖亮屏、解锁和原有应用均正常后再评价省电效果。
 
+`/run/planux-last-lid` 只在同一块系统电池前后均放电、没有接电、单次唤醒且
+挂起至少 10 分钟时估算区间平均功率。时间包含进入和恢复。磁盘恢复、零读数、
+读数反向及不足以换算为 1 mW 的差值不报平均功率。电量计停在满电值时会标记
+`battery gauge unchanged` 和 `no estimate`。此时应等拔电后的能量读数实际下降再开始对照。
+
+在 FX507VV 上对照过显存保存阈值和空闲 GNA 的 PCI 电源状态。恢复驱动默认阈值
+后，接电测试中从唤醒中断到内核挂起调用返回由约 2.46 秒缩至 1.27 秒，充电器仍显示
+约 3 W。GNA 单独进入 D3hot 的那一轮也没有得到封装 C10 或系统低功耗驻留增量。
+这些结果只适用于该机当时的配置。核对[内屏恢复计时](../3rdparty/plaos/linux-desktop/docs/locked-panel-resume.md)
+时应区分用户进程解冻、锁屏硬件读回和实际亮屏，避免相加重叠区间。
+
 ## 复测
 
 - 运行 `bash distro/tests/idle-epp.sh` 和 `bash distro/tests/idle-placement.sh` 验证恢复、输入读取及外部设置保护。运行 `PLANUX_TEST_API=software bash distro/tests/desktop-idle.sh` 验证图表滚动、停止渲染和画布重绘次数。
