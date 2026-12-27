@@ -63,7 +63,7 @@ renderer_preference() {
 # A stuck graphics initialization may ignore SIGTERM. Reap each failed
 # process before giving the next backend access to the same resources.
 stop_renderer() {
-    if kill "$1" 2>/dev/null; then
+    if kill -s "${2:-TERM}" "$1" 2>/dev/null; then
         renderer_wait_result=0
         /usr/libexec/planux-start-session --wait-exit "$1" 1000 2>/dev/null || renderer_wait_result=$?
         case "$renderer_wait_result" in

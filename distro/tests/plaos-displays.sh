@@ -28,6 +28,7 @@ g++ -std=c++17 -fPIC -DPLANUX_SEATD -DPLANUX_TEST_DISPLAYS -I. -Wall -Wextra \
     -Wl,--wrap=drmModeGetPropertyBlob \
     -Wl,--wrap=drmModeCreatePropertyBlob,--wrap=drmModeDestroyPropertyBlob \
     -Wl,--wrap=drmModePageFlip,--wrap=drmModeSetCrtc,--wrap=drmPrimeFDToHandle \
+    -Wl,--wrap=drmIoctl,--wrap=drmModeAtomicAddProperty \
     -Wl,--wrap=drmModeAddFB2WithModifiers,--wrap=drmModeRmFB,--wrap=drmCloseBufferHandle \
     -Wl,--wrap=drmSetClientCap,--wrap=drmModeObjectGetProperties,--wrap=drmModeGetProperty,--wrap=drmModeAtomicCommit \
     $(pkg-config --cflags --libs Qt6Core Qt6DBus Qt6Gui libdrm) -o displays

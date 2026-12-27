@@ -22,8 +22,9 @@ if display_ready && [ -n "$display" ]; then
 fi
 seat=
 compositor=
+display_stop=TERM
 cleanup() {
-    if [ -n "$compositor" ]; then stop_renderer "$compositor"; fi
+    if [ -n "$compositor" ]; then stop_renderer "$compositor" "$display_stop"; fi
     if [ -n "$seat" ]; then stop_renderer "$seat"; fi
 }
 trap cleanup EXIT
@@ -35,7 +36,7 @@ while [ "$attempt" -lt 100 ]; do
     attempt=$((attempt + 1))
     kill -0 "$seat" 2>/dev/null || break
     if [ -z "$compositor" ] && [ -S "$SEATD_SOCK" ]; then
-        HOME="$XDG_RUNTIME_DIR" QT_QPA_PLATFORM=plaos-drm QT_QUICK_BACKEND=software \
+        HOME="$XDG_RUNTIME_DIR" PLANUX_GREETER_DISPLAY=1 QT_QPA_PLATFORM=plaos-drm QT_QUICK_BACKEND=software \
             PLAOS_DESKTOP_SESSION_MODE=standalone PLAOS_DESKTOP_RENDER_MODE=software-raster \
             /usr/libexec/plaos-greeter-compositor >/run/plaos-greeter.log 2>&1 &
         compositor=$!
@@ -45,6 +46,9 @@ while [ "$attempt" -lt 100 ]; do
         if [ -S "$XDG_RUNTIME_DIR/wayland-0" ]; then
             # A renderer probe would consume the UI's single connected fd.
             QT_QUICK_BACKEND=software /usr/libexec/planux-greeter-broker
+            # Only successful installed logins use the public display handoff.
+            # Failed authentication, installation media and signals use TERM.
+            if [ ! -f /usr/share/planux/install-kernel.efi ]; then display_stop=USR1; fi
             exit 0
         fi
     fi

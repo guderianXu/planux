@@ -238,6 +238,9 @@ bool rejectLockMode = false;
 int lockModes = 0, isolationAttempts = 0;
 drmModeCrtc lockCrtc{};
 drmModeEncoder lockEncoder{};
+bool loginSwap, cropped, rejectReadback, rejectClose;
+uint32_t loginTarget;
+int loginChecks, loginCommits, loginCloses, loginModes;
 }
 
 // Card-wide isolation is tested against the real verifier in plaos-lock-drm.
@@ -253,7 +256,7 @@ bool LockCrtc::verify(int fd, const std::vector<LockPlane> &expected)
 {
     assert(fd == lockFd && expected.size() == 1);
     const auto &p = expected.front();
-    assert(p.connector == 11 && p.crtc == 21 && p.fb == 51);
+    assert(p.connector == 11 && p.crtc == 21 && p.fb == (loginSwap ? videoPrimary : 51u));
     return lockVerified;
 }
 
@@ -320,6 +323,12 @@ extern "C" drmModeObjectPropertiesPtr __wrap_drmModeObjectGetProperties(int fd, 
         p->prop_values[Rotation]=DRM_MODE_ROTATE_0;
         if (crtc==101 && offerModifiers) p->prop_values[Count+2]=71;
         if (crtc==100) { p->prop_values[FB]=videoPrimary; p->prop_values[Crtc]=21; }
+        if (loginSwap && crtc == 100) {
+            p->prop_values[W] = 1920;
+            p->prop_values[H] = 1080;
+            p->prop_values[SrcW] = (cropped ? 1919u : 1920u) << 16;
+            p->prop_values[SrcH] = 1080u << 16;
+        }
         return p;
     }
     assert(type==DRM_MODE_OBJECT_CRTC);
@@ -384,8 +393,43 @@ extern "C" int __wrap_drmModeDestroyPropertyBlob(int fd, uint32_t id)
     --liveBlobs;
     return 0;
 }
+extern "C" int __real_drmModeAtomicAddProperty(drmModeAtomicReqPtr, uint32_t, uint32_t, uint64_t);
+extern "C" int __wrap_drmModeAtomicAddProperty(drmModeAtomicReqPtr request, uint32_t object,
+                                                uint32_t property, uint64_t value)
+{
+    if (loginSwap) {
+        assert(object == 100 && property == 200 + VideoPlane::FB && (value == 51 || value == 52));
+        loginTarget = uint32_t(value);
+    }
+    return __real_drmModeAtomicAddProperty(request, object, property, value);
+}
+extern "C" int __real_drmIoctl(int, unsigned long, void *);
+extern "C" int __wrap_drmIoctl(int fd, unsigned long op, void *arg)
+{
+#ifdef DRM_IOCTL_MODE_CLOSEFB
+    if (op == DRM_IOCTL_MODE_CLOSEFB) {
+        assert(loginSwap && fd == lockFd && videoPrimary == 52);
+        assert(static_cast<drm_mode_closefb *>(arg)->fb_id == 52);
+        ++loginCloses;
+        return rejectClose ? -1 : 0;
+    }
+#endif
+    return __real_drmIoctl(fd, op, arg);
+}
 extern "C" int __wrap_drmModeAtomicCommit(int fd, drmModeAtomicReqPtr, uint32_t flags, void *cookie)
 {
+    if (loginSwap) {
+        assert(fd == lockFd && !cookie && loginTarget && videoPrimary != loginTarget);
+        if (flags == DRM_MODE_ATOMIC_TEST_ONLY) {
+            ++loginChecks;
+            return rejectPlaneTest ? -1 : 0;
+        }
+        assert(flags == 0 && loginChecks > loginCommits);
+        if (rejectPlaneFlip) return -1;
+        ++loginCommits;
+        if (!rejectReadback) lockCrtc.buffer_id = videoPrimary = loginTarget;
+        return 0;
+    }
     if (testingRate) {
         assert(fd == vrrDevice && liveBlobs == 1 && !cookie);
         assert(flags == DRM_MODE_ATOMIC_TEST_ONLY || flags == 0);
@@ -431,6 +475,12 @@ extern "C" int __wrap_drmModeSetCrtc(int fd, uint32_t crtc, uint32_t fb, uint32_
                                      uint32_t *, int count, drmModeModeInfoPtr)
 {
     if (!count && !fb) { ++blanked; return 0; }
+    if (loginSwap) {
+        assert(fd == lockFd && count == 1 && fb == 51 && !x && !y && crtc == 21);
+        ++loginModes;
+        lockCrtc.buffer_id = videoPrimary = fb;
+        return 0;
+    }
     if (fd == lockFd) {
         assert(lockIsolated && count == 1 && !x && !y && crtc == 21 && fb == 51);
         ++lockModes;
@@ -482,6 +532,99 @@ public:
         check(0xff258aff); // Centre crop, no pixels or padding from the old allocation.
     }
 
+    static void checkLoginPlane(DrmOutput &panel, QByteArray &front, QByteArray &back)
+    {
+        const bool atomicBefore = atomicAvailable;
+        const auto original = videoPrimary;
+        loginSwap = atomicAvailable = true;
+        videoDevice = lockFd;
+        drmModeCrtc saved = lockCrtc;
+        saved.buffer_id = 71;
+        panel.m_savedCrtc = &saved;
+        panel.m_savedConnectors = {11};
+        const auto acquire = [&](bool fast) {
+            const int before = loginModes;
+            lockCrtc.buffer_id = videoPrimary = saved.buffer_id;
+            panel.m_modeSet = false;
+            assert(panel.setMode(nullptr, true));
+            assert(panel.initialPanelReused() == fast);
+            assert(panel.initialCommitMs() >= 0 && !panel.m_restoreSavedRoute);
+            assert(loginModes == before + (fast ? 0 : 1));
+            assert(videoPrimary == 51 && lockCrtc.buffer_id == 51);
+        };
+        acquire(true);
+        assert(loginChecks == 1 && loginCommits == 1 && !loginModes);
+        for (auto *failure : {&rejectPlaneTest, &rejectPlaneFlip, &rejectReadback, &cropped}) {
+            *failure = true;
+            acquire(false);
+            *failure = false;
+        }
+        panel.m_savedConnectors.append(12);
+        acquire(false);
+        panel.m_savedConnectors.removeLast();
+        ++lockCrtc.mode.hsync_start;
+        acquire(false);
+        --lockCrtc.mode.hsync_start;
+        lockVerified = false;
+        acquire(false);
+        lockVerified = true;
+        atomicAvailable = false;
+        acquire(false);
+        atomicAvailable = true;
+        panel.m_savedCrtc = nullptr;
+        panel.m_restoreSavedRoute = true;
+        panel.m_savedConnectors.clear();
+        panel.requestGreeterHandoff();
+        assert(!panel.m_handoffRequested); // desktop cannot arm it
+#ifdef DRM_IOCTL_MODE_CLOSEFB
+        const auto route = panel.m_route;
+        panel.m_route = {};
+        panel.m_greeterPipe = 0;
+        panel.m_greeterFrame = std::make_shared<PlanuxLoginFrame::Decode>();
+        const auto leave = [&](bool armed) {
+            lockCrtc.buffer_id = videoPrimary = 51;
+            panel.m_quiescing = panel.m_paused = false;
+            if (armed) panel.requestGreeterHandoff();
+            panel.m_quiescing = panel.m_paused = true;
+            return panel.handoffGreeterFrame();
+        };
+        assert(!leave(false) && !leave(true) && !loginCloses);
+        panel.m_greeterFrame->image = QImage(16, 9, QImage::Format_RGB32);
+        panel.m_greeterFrame->image.fill(0xff163478);
+        panel.m_greeterFrame->done.store(true);
+        const QByteArray previous(front.constData(), front.size());
+        rejectReadback = true;
+        assert(!leave(true) && !loginCloses && panel.m_fb[1] == 52);
+        rejectReadback = false;
+        rejectClose = true;
+        assert(!leave(true) && loginCloses == 1 && panel.m_fb[1] == 52);
+        rejectClose = false;
+        assert(leave(true) && loginCloses == 2 && panel.m_fb[1] == 0);
+        assert(!panel.handoffGreeterFrame() && front == previous && panel.m_fb[0] == 51);
+        for (int y = 0; y < 1080; ++y) {
+            const char *row = back.constData() + y * panel.m_pitch[1];
+            const auto *pixels = reinterpret_cast<const QRgb *>(row);
+            for (int x = 0; x < 1920; ++x) assert(pixels[x] == 0xff163478);
+            for (unsigned i = 1920 * 4; i < panel.m_pitch[1]; ++i) assert(row[i] == 0);
+        }
+        panel.m_greeterFrame.reset();
+        panel.m_greeterPipe = -1;
+        panel.m_fb[1] = 52;
+        panel.m_route = route;
+        panel.m_paused = panel.m_quiescing = false;
+#else
+        Q_UNUSED(front);
+        Q_UNUSED(back);
+#endif
+        panel.m_modeSet = false;
+        lockCrtc.buffer_id = 51;
+        videoPrimary = original;
+        atomicAvailable = atomicBefore;
+        videoDevice = -1;
+        loginSwap = false;
+        qInfo("Verified initial login swap, full mode fallback and isolated public greeter frame");
+    }
+
     static void checkDirectLock(DrmOutput &panel, Plan &plan)
     {
         constexpr int pitch = 1920 * 4 + 16;
@@ -508,6 +651,7 @@ public:
         assert(panel.initialPanelBackground() == QStringLiteral("wallpaper"));
         assert(*reinterpret_cast<const QRgb *>(front.constData()) == 0xff173ea4);
         assert(back == QByteArray(back.size(), char(0x6d)));
+        checkLoginPlane(panel, front, back);
         panel.m_changing = true;
         assert(!panel.prepareLoginScanout(plan, login) && !panel.deferLockMode(plan));
         panel.setPlanuxLocked(true);

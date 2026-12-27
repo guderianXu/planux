@@ -7,6 +7,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 mkdir bin run
 sed -e "s@^export PATH=.*@export PATH=$tmp/bin:\$PATH@" \
+    -e "s@/usr/share/planux/install-kernel.efi@$tmp/install-kernel.efi@g" \
     -e "s@/run/@$tmp/run/@g; s@/usr/libexec/@$tmp/bin/@g" \
     "$src/package/planux-greeter/planux-greeter" > launch
 # Retain the real bounded shutdown helper. No physical display discovery.
@@ -35,11 +36,17 @@ else:
     assert seat.is_socket()
     assert os.environ["QT_QPA_PLATFORM"] == "plaos-drm"
     assert os.environ["QT_QUICK_BACKEND"] == "software"
+    assert os.environ["PLANUX_GREETER_DISPLAY"] == "1"
     assert "WAYLAND_DISPLAY" not in os.environ and "WAYLAND_SOCKET" not in os.environ
     if os.environ.get("FAIL_DISPLAY"):
         sys.exit(23)
 path = seat if is_seat else display
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+def handoff(*_):
+    assert not is_seat
+    print("handoff", file=open("events", "a"))
+    sys.exit(0)
+signal.signal(signal.SIGUSR1, handoff)
 with socket.socket(socket.AF_UNIX) as sock:
     sock.bind(str(path))
     print(name, file=open("events", "a"))
@@ -74,10 +81,14 @@ if dash launch 2>errors; then exit 1; fi
 [[ -S run/seatd.sock && -f run/planux-greeter-compositor/wayland-0 && ! -e events ]]
 rm run/seatd.sock
 normal=seat,display,broker,stop-display,stop-seat
+success=seat,display,broker,handoff,stop-display,stop-seat
 BROKER_RESULT=7 check 7 "$normal"
 FAIL_DISPLAY=yes check 1 seat,stop-seat
+touch install-kernel.efi
 check 0 "$normal"
-check 0 "$normal"
+rm install-kernel.efi
+check 0 "$success"
+check 0 "$success"
 # Exercise the normal and stuck children independently of startup polling.
 # No shell sleep is required for either when the exit watch is available.
 cat > watch <<'EOF'
@@ -103,5 +114,5 @@ STUCK=1 timeout 4 dash watch
 mv bin/planux-start-session bin/unavailable
 STUCK=1 timeout 4 dash watch
 [[ $(wc -l < waits) == 10 ]]
-check 0 "$normal"
+check 0 "$success"
 echo 'Login seat acquisition, exit watch, bounded fallback, broker status and relaunch passed'

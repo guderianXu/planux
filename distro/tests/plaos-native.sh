@@ -34,7 +34,7 @@ if [[ $(id -u) != 0 ]]; then
     )
 fi
 native=linux-desktop/native-session
-for header in libseat.h libudev.h; do
+for header in libseat.h libudev.h libinput.h; do
     if [[ ! -f /usr/include/$header ]]; then cp "$stage/usr/include/$header" .; fi
 done
 plaos_host_moc -DPLANUX_SEATD "$native/logind_bridge.h" -o moc.cpp
@@ -43,6 +43,12 @@ g++ -std=c++17 -fPIC -DPLANUX_SEATD -I. -I"$native" -Wall -Wextra -Werror \
     $(pkg-config --cflags --libs Qt6Core Qt6DBus) -o seat
 ./seat
 echo 'Plaos device handoff, stale descriptors and seat disconnect passed'
+
+g++ -std=c++17 -fPIC -UNDEBUG -I. -I"$native" \
+    "$root/distro/tests/plaos-input.cpp" "$native/native_input_transport.cpp" \
+    $(pkg-config --cflags --libs Qt6Core) -o input
+timeout 15 ./input
+echo 'Plaos first tap, device choice, preference readback and 40 seat resumes passed'
 
 if ! command -v jq >/dev/null; then
     loader=$stage/lib/ld-linux-x86-64.so.2
