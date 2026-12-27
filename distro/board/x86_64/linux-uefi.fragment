@@ -61,6 +61,9 @@ CONFIG_SCHED_CLUSTER=y
 CONFIG_SCHED_MC=y
 CONFIG_SCHED_MC_PRIO=y
 CONFIG_INTEL_HFI_THERMAL=y
+# Bind the Raptor Lake processor thermal PCI function (8086:a71d).
+# Its native suspend/resume callbacks let PCI PM manage the device at s2idle.
+CONFIG_INT340X_THERMAL=y
 CONFIG_POWERCAP=y
 CONFIG_INTEL_RAPL=y
 # Intel PMC applies platform sleep quirks and reports SLP_S0 residency.
@@ -70,5 +73,8 @@ CONFIG_INTEL_PMT_TELEMETRY=y
 CONFIG_INTEL_PMC_CORE=y
 # Expose pm_wakeup_irq to doctor without boot-time suspend tests or RTC tracing.
 CONFIG_PM_DEBUG=y
+# Allow a scoped, temporary pci_pm_suspend_noirq trace via procfs. Leave
+# the call sites off at boot and keep debugfs and direct MSR access off.
+CONFIG_DYNAMIC_DEBUG=y
 # CONFIG_PM_TEST_SUSPEND is not set
 # CONFIG_PM_TRACE_RTC is not set

@@ -182,6 +182,13 @@ static void report_sleep(void)
     if (!power_read("/sys/module/nvidia/parameters/NVreg_EnableS0ixPowerManagement",
                     value, sizeof(value)))
         printf("NVIDIA S0ix module option: %s\n", value);
+    if (!power_read("/sys/module/nvidia/parameters/NVreg_S0ixPowerManagementVideoMemoryThreshold",
+                    value, sizeof(value)))
+        printf("NVIDIA S0ix video memory threshold: %s MiB\n", value);
+    if (!power_read(POWER_LPIT_CPU, value, sizeof(value)))
+        printf("ACPI LPIT CPU residency (cumulative): %s us\n", value);
+    if (!power_read(POWER_LPIT_SYSTEM, value, sizeof(value)))
+        printf("ACPI LPIT system residency (cumulative): %s us\n", value);
     const char *stats = "/sys/power/suspend_stats";
     char failures[32] = "";
     printf("Kernel suspend attempts: %s successful, %s failed\n",

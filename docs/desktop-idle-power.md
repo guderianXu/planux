@@ -20,6 +20,29 @@ UEFI 内核保留 SMT、集群调度和 Intel 核心优先级，启用 HFI 硬�
 
 在固件处于 balanced、Intel P-state 为 active 且存在输入设备时，planux-powerd 每 10 秒检查一次负载。最近一个周期消耗不足一颗逻辑 CPU，且接电静置至少 60 秒或电池放电静置至少 20 秒，才将 balance_performance 改为 balance_power。出现输入、负载超过阈值或退出平衡模式时，仅恢复仍由该服务管理的值。不会修改睿频开关、最高频率或功耗限制。
 
+## 合盖与平台低功耗
+
+短时合盖仍走内核选中的内存挂起。使用 `s2idle` 时，`planux-powerd` 读取
+[ACPI LPIT 的两项累计驻留时间](https://docs.kernel.org/firmware-guide/acpi/lpit.html)，
+在通知锁屏端后把本次 CPU 和系统的差值写入 `/run/planux-last-wake`。
+计数缺失、回退或重置时省略相应字段，读数相同则明确记录 0。
+`doctor` 中的累计值和本次差值口径不同。内核成功挂起、CPU 封装驻留和整个平台低功耗要分别核实。
+具体封装状态取决于固件对 LPIT 寄存器的描述。
+
+UEFI 内核启用 Intel 处理器热管理设备驱动。PCI 电源状态动态调试默认关闭，
+仅在诊断时临时启用并在采样后恢复原设置。无需改写封装上限或强制 PCIe 链路策略。
+
+华硕 FX507VV 配合 0x28e0 显卡且已选择 `s2idle` 时，在没有用户覆盖的情况下使用
+[NVIDIA S0ix 显存策略](https://download.nvidia.com/XFree86/Linux-x86_64/620.70.06/README/powermanagement.html)，
+将显存阈值设为 768 MiB。较小的负载可由驱动保存到内存并关闭显存供电，较大的负载可保留自刷新。
+驱动内部实际保存量与应用显示的显存用量可能不同。加载可选阈值失败时先重试原有 S0ix 参数，
+最后回到驱动默认设置。模块参数生效不能证明平台已进入 S0ix。
+
+对照测试应固定外设、负载和电源条件。接电且电池充满时，记录合盖前和稳定后最后 30 秒的输入功率。
+要估算电池侧平均功耗，应保持放电，记录同一电池的起止能量和挂起时长。
+微瓦时差乘 0.0036 再除以秒数得到瓦数。短时样本会受电量计分辨率、进出睡眠和更新延迟影响。
+检查唤醒中断、内核错误、开盖亮屏、解锁和原有应用均正常后再评价省电效果。
+
 ## 复测
 
 - 运行 `bash distro/tests/idle-epp.sh` 和 `bash distro/tests/idle-placement.sh` 验证恢复、输入读取及外部设置保护。运行 `PLANUX_TEST_API=software bash distro/tests/desktop-idle.sh` 验证图表滚动、停止渲染和画布重绘次数。

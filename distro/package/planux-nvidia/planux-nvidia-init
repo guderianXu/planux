@@ -25,13 +25,27 @@ use_s0ix() {
     grep -Fq '[s2idle]' /sys/power/mem_sleep || return 1
     # Never assume the setting is absent if kmod could not read its config.
     module_config=$(modprobe -c) || return 1
-    ! printf '%s\n' "$module_config" |
-        grep -Eq '^options[[:space:]]+nvidia[[:space:]].*NVreg_EnableS0ixPowerManagement='
+    ! has_option EnableS0ixPowerManagement
+}
+has_option() {
+    printf '%s\n' "$module_config" |
+        grep -Eq "^[[:space:]]*options[[:space:]]+nvidia[[:space:]].*NVreg[_-]$1="
 }
 if use_s0ix; then
-    if ! modprobe nvidia NVreg_EnableS0ixPowerManagement=1; then
-        echo 'Planux: NVIDIA S0ix setup failed, retrying driver defaults' >&2
-        modprobe nvidia
+    # A light FX507VV desktop uses about 515 MiB. Let the driver save a
+    # small framebuffer to RAM and turn VRAM off. Larger sessions retain
+    # self-refresh, bounding the additional traffic on the wake path.
+    set -- NVreg_EnableS0ixPowerManagement=1
+    if ! has_option S0ixPowerManagementVideoMemoryThreshold; then
+        set -- "$@" NVreg_S0ixPowerManagementVideoMemoryThreshold=768
+    fi
+    if ! modprobe nvidia "$@"; then
+        # If only the optional threshold is unsupported, retain the
+        # previously validated S0ix path before falling back to defaults.
+        if [ "$#" -eq 1 ] || ! modprobe nvidia "$1"; then
+            echo 'Planux: NVIDIA S0ix setup failed, retrying driver defaults' >&2
+            modprobe nvidia
+        fi
     fi
 else
     modprobe nvidia

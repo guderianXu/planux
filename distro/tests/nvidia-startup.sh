@@ -16,6 +16,7 @@ if [ "$1" = -c ]; then
 fi
 echo "${0##*/} $*" >> "$LOG"
 if [ "${FAIL_S0IX:-}" = yes ] && [ "$#" -gt 1 ] && [ "$2" = NVreg_EnableS0ixPowerManagement=1 ]; then exit 1; fi
+if [ "${FAIL_THRESHOLD:-}" = yes ] && [ "$1" = nvidia ] && [ "$#" -gt 2 ]; then exit 1; fi
 if [ "$1" = "${FAIL_MODULE:-}" ]; then exit 1; fi
 if [ "$1" = nvidia ] && [ "$BIND" = yes ]; then
     ln -s "$PCI/drivers/nvidia" "$PCI/devices/card/driver"
@@ -57,7 +58,16 @@ echo 'ASUSTeK COMPUTER INC.' > "$tmp/sys/class/dmi/id/sys_vendor"
 echo 0x28e0 > "$PCI/devices/card/device"
 echo '[s2idle] deep' > "$tmp/sys/power/mem_sleep"
 run yes
+grep -qx 'modprobe nvidia NVreg_EnableS0ixPowerManagement=1 NVreg_S0ixPowerManagementVideoMemoryThreshold=768' "$LOG"
+MODULE_CONFIG='options nvidia NVreg_S0ixPowerManagementVideoMemoryThreshold=1024' run yes
 grep -qx 'modprobe nvidia NVreg_EnableS0ixPowerManagement=1' "$LOG"
+MODULE_CONFIG='options nvidia NVreg-EnableS0ixPowerManagement=0' run yes
+grep -qx 'modprobe nvidia' "$LOG"
+MODULE_CONFIG='options nvidia NVreg_EnableS0ixPowerManagement=1 NVreg_S0ixPowerManagementVideoMemoryThreshold=0' run yes
+grep -qx 'modprobe nvidia' "$LOG"
+FAIL_THRESHOLD=yes run yes
+grep -qx 'modprobe nvidia NVreg_EnableS0ixPowerManagement=1' "$LOG"
+! grep -qx 'modprobe nvidia' "$LOG"
 FAIL_S0IX=yes run yes 2>"$tmp/error"
 grep -q 'retrying driver defaults' "$tmp/error"
 grep -qx 'modprobe nvidia' "$LOG"

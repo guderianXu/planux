@@ -4,6 +4,10 @@
 #include <stddef.h>
 #include <time.h>
 
+/* Cumulative ACPI LPIT values. The firmware chooses the underlying counters. */
+#define POWER_LPIT_CPU "/sys/devices/system/cpu/cpuidle/low_power_idle_cpu_residency_us"
+#define POWER_LPIT_SYSTEM "/sys/devices/system/cpu/cpuidle/low_power_idle_system_residency_us"
+
 struct battery {
     int present;
     int discharging;

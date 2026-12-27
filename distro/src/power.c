@@ -379,6 +379,8 @@ struct wake_report {
     int64_t duration;
     int64_t returned_us, active_us;
     uint64_t hw_before, hw_max;
+    uint64_t cpu_before, system_before;
+    int cpu_valid, system_valid;
 };
 
 // Read the cumulative counter around a single memory suspend. A previous
@@ -400,10 +402,24 @@ static int64_t awake_us(void)
     return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
 }
 
+/* LPIT can wrap or reset. Do not manufacture a delta in those cases, and
+ * never equate the scheduler's suspended duration with silicon residency.
+ * Read after releasing the lock peer so diagnostics cannot gate wakeup. */
+static void idle_delta(char *dst, size_t size, const char *kind, const char *path,
+                       int valid, uint64_t before)
+{
+    uint64_t after;
+    if (valid && hardware_counter(path, &after) && after >= before)
+        snprintf(dst, size, ", LPIT %s %llu us", kind, (unsigned long long)(after - before));
+}
+
 static void record_wake(const struct wake_report *wake, int64_t notified_us)
 {
     if (!wake->kind) return;
-    char irq[32] = "", line[384], dispatch[64] = "", hardware[80] = "";
+    char irq[32] = "", line[512], dispatch[64] = "", hardware[80] = "";
+    char cpu[56] = "", system[56] = "";
+    idle_delta(cpu, sizeof(cpu), "CPU", POWER_LPIT_CPU, wake->cpu_valid, wake->cpu_before);
+    idle_delta(system, sizeof(system), "system", POWER_LPIT_SYSTEM, wake->system_valid, wake->system_before);
     uint64_t after;
     if (wake->hw_max && hardware_counter("/sys/power/suspend_stats/total_hw_sleep", &after) &&
         after >= wake->hw_before && after - wake->hw_before <= wake->hw_max)
@@ -414,10 +430,10 @@ static void record_wake(const struct wake_report *wake, int64_t notified_us)
     if (notified_us >= wake->returned_us)
         snprintf(dispatch, sizeof(dispatch), ", lock notified +%lld us",
                  (long long)(notified_us - wake->returned_us));
-    snprintf(line, sizeof(line), "uptime %llds: %s%s%s, suspended %lld ms, IRQ %s, entry+resume %lld ms%s%s\n",
+    snprintf(line, sizeof(line), "uptime %llds: %s%s%s, suspended %lld ms, IRQ %s, entry+resume %lld ms%s%s%s%s\n",
              (long long)wake->uptime, wake->kind, wake->modes[0] ? " " : "", wake->modes,
              (long long)(wake->duration > 0 ? wake->duration : 0), irq[0] ? irq : "unavailable",
-             (long long)(wake->active_us / 1000), dispatch, hardware);
+             (long long)(wake->active_us / 1000), dispatch, hardware, cpu, system);
     record_status(LAST_WAKE, LAST_WAKE ".new", line);
 }
 
@@ -445,9 +461,12 @@ static int enter_sleep(enum sleep_target target, struct wake_report *report,
     }
     struct wake_report wake = {0};
     if (target != DISK) power_read("/sys/power/mem_sleep", wake.modes, sizeof(wake.modes));
-    if (target == MEMORY && strstr(wake.modes, "[s2idle]") &&
-        hardware_counter("/sys/power/suspend_stats/total_hw_sleep", &wake.hw_before))
-        hardware_counter("/sys/power/suspend_stats/max_hw_sleep", &wake.hw_max);
+    if (target == MEMORY && strstr(wake.modes, "[s2idle]")) {
+        if (hardware_counter("/sys/power/suspend_stats/total_hw_sleep", &wake.hw_before))
+            hardware_counter("/sys/power/suspend_stats/max_hw_sleep", &wake.hw_max);
+        wake.cpu_valid = hardware_counter(POWER_LPIT_CPU, &wake.cpu_before);
+        wake.system_valid = hardware_counter(POWER_LPIT_SYSTEM, &wake.system_before);
+    }
     // Checking swap and selecting the disk mode may have taken time. Some
     // firmwares update SW_LID without incrementing the global wakeup count.
     if (lid_closed && !lid_closed(lid, 0)) {

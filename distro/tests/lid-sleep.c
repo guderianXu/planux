@@ -10,7 +10,7 @@ static int closed, cancel_on_arm, fail_count, interrupt_count, fail_state;
 static int cancel_on_mode, interrupt_switch, interrupt_lease, first_alarm_only;
 static int no_alarm, restore, open_after, arms, attempts, alarms;
 static int skip_restore, ram_alarm;
-static const char *next_charge, *hw_after;
+static const char *next_charge, *hw_after, *cpu_after, *system_after;
 #define HW_TOTAL "/sys/power/suspend_stats/total_hw_sleep"
 #define HW_MAX "/sys/power/suspend_stats/max_hw_sleep"
 static time_t awake, asleep, duration, alarm_at;
@@ -210,6 +210,8 @@ ssize_t __wrap_write(int fd, const void *data, size_t n)
         mode = 0;
         if (attempts == fail_state) { errno = EIO; return -1; }
         if (hw_after) fixture(HW_TOTAL, hw_after);
+        if (cpu_after) fixture(POWER_LPIT_CPU, cpu_after);
+        if (system_after) fixture(POWER_LPIT_SYSTEM, system_after);
         if (attempts == 1 && next_charge)
             fixture("/sys/class/power_supply/BAT0/capacity", next_charge);
         if (first_irq) fixture("/sys/power/pm_wakeup_irq", attempts == 1 ? first_irq : "9");
@@ -967,6 +969,34 @@ static void test_hardware_sleep(struct lid_watch *lid)
         if (cases[i].expected) assert(strstr(line, cases[i].expected));
         else assert(!strstr(line, "hardware sleep"));
     }
+    // Report each firmware counter independently. A zero delta is valid,
+    // whereas a reset, missing value or malformed number is not.
+    hw_after = NULL;
+    reset(0, "90");
+    duration = 20;
+    fixture(POWER_LPIT_CPU, "5000000000");
+    fixture(POWER_LPIT_SYSTEM, "20");
+    cpu_after = "5018000000";
+    system_after = "20";
+    assert(!power_suspend_later(still_closed, lid));
+    assert(!power_read(LAST_WAKE, line, sizeof(line)));
+    assert(strstr(line, "LPIT CPU 18000000 us") && strstr(line, "LPIT system 0 us"));
+    reset(0, "90");
+    duration = 20;
+    cpu_after = "0";
+    system_after = "19000020";
+    assert(!power_suspend_later(still_closed, lid));
+    assert(!power_read(LAST_WAKE, line, sizeof(line)));
+    assert(!strstr(line, "LPIT CPU") && strstr(line, "LPIT system 19000000 us"));
+    reset(0, "90");
+    duration = 20;
+    fixture(POWER_LPIT_CPU, "bad");
+    cpu_after = "1";
+    system_after = "-1";
+    assert(!power_suspend_later(still_closed, lid));
+    assert(!power_read(LAST_WAKE, line, sizeof(line)) && !strstr(line, "LPIT"));
+    fixture(POWER_LPIT_SYSTEM, "0");
+    cpu_after = system_after = "42";
     // No stale s2idle reading on firmware sleep or a hybrid transition.
     fixture(HW_MAX, "90000000");
     for (int hybrid = 0; hybrid <= 1; ++hybrid) {
@@ -977,7 +1007,10 @@ static void test_hardware_sleep(struct lid_watch *lid)
         duration = 20;
         assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, hybrid ? "H" : "M"));
         assert(!power_read(LAST_WAKE, line, sizeof(line)) && !strstr(line, "hardware sleep"));
+        assert(!strstr(line, "LPIT"));
     }
+    cpu_after = system_after = NULL;
+    assert(!unlink(POWER_LPIT_CPU) && !unlink(POWER_LPIT_SYSTEM));
     hw_after = NULL;
     assert(!unlink(HW_TOTAL) && !unlink(HW_MAX));
     puts("Per-suspend hardware counter, reset, unsupported and stale readings passed");
