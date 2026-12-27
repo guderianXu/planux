@@ -4,6 +4,12 @@
 #include <QCoreApplication>
 #ifdef PLANUX_TEST_DISPLAYS
 #include <QGuiApplication>
+#include <QElapsedTimer>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <poll.h>
+#include <pthread.h>
 #endif
 #include <QEventLoop>
 #include <QTimer>
@@ -33,6 +39,49 @@ struct libseat {
 static libseat fake{};
 static dev_t drm, input;
 static bool disconnected;
+
+#ifdef PLANUX_TEST_DISPLAYS
+namespace {
+int inputFd = -1, pollState;
+bool rejectClose, failWorkers, measure;
+std::array<int, 12> retired;
+std::atomic<int> closing, peak, countClosed;
+}
+extern "C" int __real_poll(pollfd *, nfds_t, int);
+extern "C" int __wrap_poll(pollfd *p, nfds_t n, int ms)
+{
+    if (measure && n == 1 && ms == 0 && p->events == 0 &&
+        std::find(retired.begin(), retired.end(), p->fd) != retired.end()) {
+        p->revents = POLLHUP | POLLERR;
+        return 1;
+    }
+    if (n == 1 && ms == 0 && p->fd == inputFd && inputFd >= 0 && p->events == 0) {
+        assert(fcntl(inputFd, F_GETFD) == FD_CLOEXEC);
+        p->revents = short(pollState);
+        return pollState ? 1 : 0;
+    }
+    return __real_poll(p, n, ms);
+}
+extern "C" int __real_pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+extern "C" int __wrap_pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*run)(void *), void *data)
+{
+    if (measure && failWorkers) return EAGAIN;
+    return __real_pthread_create(t, a, run, data);
+}
+extern "C" int __real_close(int);
+extern "C" int __wrap_close(int fd)
+{
+    if (measure && std::find(retired.begin(), retired.end(), fd) != retired.end()) {
+        const int total = ++closing;
+        int old = peak.load();
+        while (old < total && !peak.compare_exchange_weak(old, total)) {}
+        usleep(20000); // deterministic slow close, no physical input nodes
+        --closing;
+        ++countClosed;
+    }
+    return __real_close(fd);
+}
+#endif
 
 extern "C" {
 udev *udev_new() { return new udev; }
@@ -71,9 +120,18 @@ int libseat_open_device(libseat *s, const char *path, int *fd) {
     }
     *fd = open(!s->wrongDevice && !strcmp(path, "/dev/dri/card0") ? "/dev/null" : "/dev/zero", O_RDWR);
     assert(*fd >= 0);
+#ifdef PLANUX_TEST_DISPLAYS
+    if (!strcmp(path, "/dev/input/event1")) inputFd = *fd;
+#endif
     return ++s->opened;
 }
-int libseat_close_device(libseat *s, int) { ++s->closed; return 0; }
+int libseat_close_device(libseat *s, int) {
+    ++s->closed;
+#ifdef PLANUX_TEST_DISPLAYS
+    if (rejectClose) return -1;
+#endif
+    return 0;
+}
 int libseat_disable_seat(libseat *s) {
     assert(s->closed == s->opened);
     ++s->acknowledged;
@@ -86,6 +144,95 @@ static void sendEvent(char event) {
     assert(write(fake.events[1], &event, 1) == 1);
     QCoreApplication::processEvents();
 }
+
+#ifdef PLANUX_TEST_DISPLAYS
+static void checkGreeterInputRelease(bool serial)
+{
+    LogindBridge seat;
+    QString error;
+    assert(seat.acquire("plaos-linux-wayland", &error));
+    const auto retire = [&](int state, bool failed, bool collected) {
+        LogindDevice device;
+        assert(seat.acquireDevice(major(input), minor(input), true, &device, &error));
+        const int base = inputFd;
+        pollState = state;
+        rejectClose = failed;
+        assert(!seat.discardDevice(device)); // still borrowed
+        assert(seat.releaseDevice(&device));
+        assert(seat.discardDevice(device));
+        assert(!seat.discardDevice(device)); // never submit the same close twice
+        rejectClose = false;
+        if (collected) assert(fcntl(base, F_GETFD) == FD_CLOEXEC);
+        else assert(fcntl(base, F_GETFD) == -1 && errno == EBADF);
+        return base;
+    };
+    const int revoked = POLLHUP | POLLERR;
+    retire(revoked, false, false); // ordinary session
+    seat.beginGreeterShutdown();
+    retire(revoked, true, false);
+    for (int state : {0, POLLHUP, POLLERR, POLLNVAL}) retire(state, false, false);
+    for (int &fd : retired) fd = retire(revoked, false, true);
+    failWorkers = serial;
+    closing = peak = countClosed = 0;
+    measure = true;
+    QElapsedTimer timer;
+    timer.start();
+    assert(seat.release());
+    const auto elapsed = timer.elapsed();
+    measure = false;
+    failWorkers = false;
+    assert(!closing && countClosed == int(retired.size()));
+    assert(serial ? peak == 1 : (peak > 1 && peak <= 6));
+    for (int fd : retired) assert(fcntl(fd, F_GETFD) == -1 && errno == EBADF);
+    assert(seat.release() && fake.opened == fake.closed);
+    qInfo("Simulated 12 retired inputs: peak=%d elapsed=%lld ms", peak.load(), (long long)elapsed);
+}
+
+static void checkResumeInputRelease()
+{
+    LogindBridge seat;
+    QString error;
+    assert(seat.acquire("plaos-linux-wayland", &error));
+    LogindDevice display;
+    assert(seat.acquireDevice(major(drm), minor(drm), false, &display, &error));
+    std::array<LogindDevice, 12> devices;
+    QVector<LogindDevice *> inputs;
+    for (size_t i = 0; i < devices.size(); ++i) {
+        auto &d = devices[i];
+        assert(seat.acquireDevice(major(input), minor(input), true, &d, &error));
+        retired[i] = d.fd;
+        inputs.append(&d);
+    }
+    const auto before = devices;
+    sendEvent('d');
+    assert(!seat.refreshInputDevices(inputs, &error));
+    sendEvent('e');
+    assert(seat.allDevicesAvailable());
+    assert(!seat.refreshInputDevices({&display}, &error));
+    assert(seat.refreshDevice(&display, &error));
+    auto forged = before[6];
+    ++forged.openFileGeneration;
+    auto partial = inputs;
+    partial[6] = &forged;
+    closing = peak = countClosed = 0;
+    measure = true;
+    assert(!seat.refreshInputDevices(partial, &error));
+    assert(!closing && countClosed == 6);
+    for (int i = 0; i < 12; ++i) {
+        assert(seat.isCurrentDevice(devices[i]) == (i < 6));
+        assert((fcntl(retired[i], F_GETFD) < 0) == (i < 6));
+    }
+    assert(seat.refreshInputDevices(inputs, &error));
+    assert(!closing && countClosed == 12 && peak > 1 && peak <= 6);
+    assert(seat.refreshInputDevices(inputs, &error) && countClosed == 12);
+    measure = false;
+    for (auto stale : before) assert(!seat.releaseDevice(&stale));
+    for (auto &d : devices) assert(seat.isCurrentDevice(d) && seat.releaseDevice(&d));
+    assert(seat.isCurrentDevice(display) && seat.releaseDevice(&display));
+    assert(seat.release() && fake.opened == fake.closed);
+    qInfo("Resume retired only revoked inputs, drained partial failure, preserved DRM and fresh tickets");
+}
+#endif
 
 int main(int argc, char **argv) {
 #ifdef PLANUX_TEST_DISPLAYS
@@ -167,4 +314,9 @@ int main(int argc, char **argv) {
     assert(disconnected && !bridge.valid());
     assert(bridge.releaseDevice(&keyboard));
     assert(bridge.release() && fake.opened == fake.closed);
+#ifdef PLANUX_TEST_DISPLAYS
+    checkGreeterInputRelease(true);
+    checkGreeterInputRelease(false);
+    checkResumeInputRelease();
+#endif
 }

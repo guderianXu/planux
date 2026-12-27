@@ -23,6 +23,7 @@ g++ -std=c++17 -fPIC -DPLANUX_SEATD -DPLANUX_TEST_DISPLAYS -I. -Wall -Wextra \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     "$root"/distro/tests/plaos-{seat,displays}.cpp logind_bridge.cpp seat_session.cpp moc_*.cpp \
     drm_output.cpp drm_mode_selection.cpp damage_copy.cpp display_group.cpp lock_output.cpp \
+    -Wl,--wrap=close,--wrap=poll,--wrap=pthread_create \
     -Wl,--wrap=drmModeGetCrtc,--wrap=drmModeGetEncoder \
     -Wl,--wrap=drmModeGetPlaneResources,--wrap=drmModeGetPlane \
     -Wl,--wrap=drmModeGetPropertyBlob \

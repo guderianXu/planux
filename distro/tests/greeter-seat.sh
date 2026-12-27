@@ -36,6 +36,9 @@ else:
     assert seat.is_socket()
     assert os.environ["QT_QPA_PLATFORM"] == "plaos-drm"
     assert os.environ["QT_QUICK_BACKEND"] == "software"
+    # The installed desktop-preview exports its selected desktop before
+    # invoking the greeter. The greeter must tolerate both flags together.
+    assert os.environ["PLANUX_DESKTOP"] == "plaos"
     assert os.environ["PLANUX_GREETER_DISPLAY"] == "1"
     assert "WAYLAND_DISPLAY" not in os.environ and "WAYLAND_SOCKET" not in os.environ
     if os.environ.get("FAIL_DISPLAY"):
@@ -69,7 +72,7 @@ chmod +x bin/*
 check() {
     local result=0
     : > events
-    WAYLAND_DISPLAY=old WAYLAND_SOCKET=8 timeout 6 dash launch 2>errors || result=$?
+    PLANUX_DESKTOP=plaos WAYLAND_DISPLAY=old WAYLAND_SOCKET=8 timeout 6 dash launch 2>errors || result=$?
     [[ $result == "$1" && $(paste -sd, events) == "$2" ]]
     [[ ! -e run/seatd.sock && ! -e run/planux-greeter-compositor/wayland-0 ]]
 }

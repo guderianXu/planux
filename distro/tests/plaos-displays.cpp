@@ -8,6 +8,7 @@
 #include <QTemporaryDir>
 #include <cassert>
 #include <drm_fourcc.h>
+#include <sys/mman.h>
 #include <xf86drm.h>
 
 using namespace PlanuxDisplay;
@@ -241,6 +242,7 @@ drmModeEncoder lockEncoder{};
 bool loginSwap, cropped, rejectReadback, rejectClose;
 uint32_t loginTarget;
 int loginChecks, loginCommits, loginCloses, loginModes;
+unsigned loginRemoved;
 }
 
 // Card-wide isolation is tested against the real verifier in plaos-lock-drm.
@@ -469,7 +471,19 @@ extern "C" int __wrap_drmModeAddFB2WithModifiers(int, uint32_t width, uint32_t h
     *fb = 222;
     return 0;
 }
-extern "C" int __wrap_drmModeRmFB(int, uint32_t fb) { assert(fb == 222); ++removed; return 0; }
+extern "C" int __wrap_drmModeRmFB(int fd, uint32_t fb)
+{
+    if (loginSwap) {
+        assert(fd == lockFd && (fb == 51 || fb == 52));
+        const unsigned bit = 1u << (fb - 51);
+        assert(!(loginRemoved & bit));
+        loginRemoved |= bit;
+    } else {
+        assert(fb == 222);
+        ++removed;
+    }
+    return 0;
+}
 extern "C" int __wrap_drmCloseBufferHandle(int, uint32_t h) { assert(h == 81); ++closedHandles; return 0; }
 extern "C" int __wrap_drmModeSetCrtc(int fd, uint32_t crtc, uint32_t fb, uint32_t x, uint32_t y,
                                      uint32_t *, int count, drmModeModeInfoPtr)
@@ -502,6 +516,33 @@ class DrmOutputTestAccess {
 public:
     static void checkLoginFrame()
     {
+        // Reproduce the installed launcher's inherited environment, then
+        // verify that leaking either flag alone cannot replace a user lock.
+        const auto desktop = qgetenv("PLANUX_DESKTOP");
+        const auto greeter = qgetenv("PLANUX_GREETER_DISPLAY");
+        const auto runtime = qgetenv("XDG_RUNTIME_DIR");
+        qputenv("PLANUX_DESKTOP", "plaos");
+        qputenv("PLANUX_GREETER_DISPLAY", "1");
+        qputenv("XDG_RUNTIME_DIR", "/run/planux-greeter-compositor");
+        const auto login = PlanuxLoginFrame::session();
+        assert(login.grouped && login.greeter && !login.needsDesktopLock());
+        qputenv("XDG_RUNTIME_DIR", "/run/planux-session");
+        const auto user = PlanuxLoginFrame::session();
+        assert(user.grouped && !user.greeter && user.needsDesktopLock());
+        qunsetenv("PLANUX_GREETER_DISPLAY");
+        qputenv("XDG_RUNTIME_DIR", "/run/planux-greeter-compositor");
+        assert(!PlanuxLoginFrame::session().greeter && PlanuxLoginFrame::session().needsDesktopLock());
+        qunsetenv("PLANUX_DESKTOP");
+        qputenv("PLANUX_GREETER_DISPLAY", "1");
+        const auto separate = PlanuxLoginFrame::session();
+        assert(!separate.grouped && separate.greeter && !separate.needsDesktopLock());
+        const auto restore = [](const char *key, const QByteArray &value) {
+            if (value.isNull()) qunsetenv(key);
+            else qputenv(key, value);
+        };
+        restore("PLANUX_DESKTOP", desktop);
+        restore("PLANUX_GREETER_DISPLAY", greeter);
+        restore("XDG_RUNTIME_DIR", runtime);
         constexpr uint32_t pitch = 24;
         QByteArray storage(64, char(0x6d));
         const auto untouched = storage;
@@ -532,6 +573,61 @@ public:
         check(0xff258aff); // Centre crop, no pixels or padding from the old allocation.
     }
 
+#ifdef DRM_IOCTL_MODE_CLOSEFB
+    static void checkGreeterTeardown(DrmOutput &panel, bool armed, bool accepted)
+    {
+        // Exercise the actual pause -> destroyBuffers path. A direct call to
+        // handoffGreeterFrame cannot catch a misplaced saved-route condition.
+        DrmOutput output;
+        output.m_bridge = panel.m_bridge;
+        assert(output.m_bridge->duplicateDevice(panel.m_device, &output.m_device, nullptr));
+        const int previousFd = lockFd;
+        lockFd = videoDevice = output.deviceFd();
+        output.m_devicePath = panel.m_devicePath;
+        output.m_route = panel.m_route;
+        output.m_connector = panel.m_connector;
+        output.m_crtc = panel.m_crtc;
+        output.m_mode = panel.m_mode;
+        output.m_modeSet = true;
+        output.m_restoreSavedRoute = false;
+        output.m_greeterFrame = panel.m_greeterFrame;
+        output.m_greeterPipe = 0;
+        output.m_savedCrtc = drmModeGetCrtc(lockFd, output.m_crtc);
+        assert(output.m_savedCrtc);
+        output.m_savedCrtc->buffer_id = 71;
+        output.m_savedConnectors = {11};
+        for (int i : {0, 1}) {
+            output.m_fb[i] = 51 + i;
+            output.m_size[i] = panel.m_size[i];
+            output.m_pitch[i] = panel.m_pitch[i];
+            output.m_map[i] = mmap(nullptr, output.m_size[i], PROT_READ | PROT_WRITE,
+                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            assert(output.m_map[i] != MAP_FAILED);
+        }
+        const int modes = loginModes, closes = loginCloses;
+        lockCrtc.buffer_id = videoPrimary = 51;
+        loginRemoved = 0;
+        rejectClose = !accepted;
+        if (armed) {
+            output.finishGreeterHandoff();
+            // An input closer may still be blocked when the launcher's
+            // grace period ends. The operation must already be complete
+            // before input teardown or destruction of the integration.
+            assert(output.paused() && !output.m_modeSet && output.deviceFd() < 0);
+            assert(loginCloses == closes + 1);
+            assert(output.m_bridge->deviceLeaseAvailable(panel.m_device.major, panel.m_device.minor));
+            output.finishGreeterHandoff();
+        }
+        assert(output.pause(nullptr));
+        rejectClose = false;
+        assert(loginModes == modes && loginCloses == closes + int(armed));
+        assert(loginRemoved == (armed && accepted ? 1u : 3u));
+        assert(!output.m_handoffRequested && output.m_greeterPipe < 0);
+        assert(!output.m_savedCrtc && !output.m_modeSet && output.deviceFd() < 0);
+        lockFd = videoDevice = previousFd;
+    }
+#endif
+
     static void checkLoginPlane(DrmOutput &panel, QByteArray &front, QByteArray &back)
     {
         const bool atomicBefore = atomicAvailable;
@@ -553,29 +649,44 @@ public:
             assert(videoPrimary == 51 && lockCrtc.buffer_id == 51);
         };
         acquire(true);
+        assert(panel.initialPanelResult() == "reused");
+        assert(panel.initialActiveHz() == modeHz(saved.mode));
         assert(loginChecks == 1 && loginCommits == 1 && !loginModes);
-        for (auto *failure : {&rejectPlaneTest, &rejectPlaneFlip, &rejectReadback, &cropped}) {
+        const std::pair<bool *, const char *> failures[] = {
+            {&rejectPlaneTest, "test"}, {&rejectPlaneFlip, "commit"},
+            {&rejectReadback, "readback"}, {&cropped, "geometry"}
+        };
+        for (const auto &[failure, stage] : failures) {
             *failure = true;
             acquire(false);
+            assert(panel.initialPanelResult() == QLatin1String(stage));
             *failure = false;
         }
+        saved.mode_valid = 0;
+        acquire(false);
+        assert(panel.initialPanelResult() == "inactive" && panel.initialActiveHz() == 0);
+        saved.mode_valid = 1;
         panel.m_savedConnectors.append(12);
         acquire(false);
+        assert(panel.initialPanelResult() == "routing");
         panel.m_savedConnectors.removeLast();
         ++lockCrtc.mode.hsync_start;
         acquire(false);
+        assert(panel.initialPanelResult() == "timing");
         --lockCrtc.mode.hsync_start;
         lockVerified = false;
         acquire(false);
+        assert(panel.initialPanelResult() == "current-scanout");
         lockVerified = true;
         atomicAvailable = false;
         acquire(false);
+        assert(panel.initialPanelResult() == "plane-query");
         atomicAvailable = true;
         panel.m_savedCrtc = nullptr;
         panel.m_restoreSavedRoute = true;
         panel.m_savedConnectors.clear();
-        panel.requestGreeterHandoff();
-        assert(!panel.m_handoffRequested); // desktop cannot arm it
+        panel.finishGreeterHandoff();
+        assert(!panel.m_handoffRequested && panel.m_modeSet && !panel.paused());
 #ifdef DRM_IOCTL_MODE_CLOSEFB
         const auto route = panel.m_route;
         panel.m_route = {};
@@ -601,6 +712,33 @@ public:
         rejectClose = false;
         assert(leave(true) && loginCloses == 2 && panel.m_fb[1] == 0);
         assert(!panel.handoffGreeterFrame() && front == previous && panel.m_fb[0] == 51);
+        // The installed launcher exports PLANUX_DESKTOP=plaos before running
+        // the greeter. Its single eDP is therefore a real group route, even
+        // though there is no logged-in desktop. Never rebind its saved FB.
+        panel.m_route = route;
+        panel.m_restoreSavedRoute = false;
+        panel.m_fb[1] = 52;
+        panel.m_route.internal = false;
+        assert(!leave(true) && loginCloses == 2);
+        panel.m_route = route;
+        panel.m_route.rotation = 90;
+        assert(!leave(true) && loginCloses == 2);
+        panel.m_route = route;
+        panel.m_route.pipe.crtc = 22;
+        assert(!leave(true) && loginCloses == 2);
+        panel.m_route = route;
+        panel.m_route.scan.translate(1, 0);
+        assert(!leave(true) && loginCloses == 2);
+        panel.m_route = route;
+        panel.m_planuxLocked = true;
+        assert(!leave(true) && loginCloses == 2);
+        panel.m_planuxLocked = false;
+        assert(leave(true) && loginCloses == 3 && panel.m_fb[1] == 0);
+        assert(!panel.handoffGreeterFrame() && front == previous && !panel.m_restoreSavedRoute);
+        checkGreeterTeardown(panel, false, true);
+        checkGreeterTeardown(panel, true, false);
+        checkGreeterTeardown(panel, true, true);
+        panel.m_restoreSavedRoute = true;
         for (int y = 0; y < 1080; ++y) {
             const char *row = back.constData() + y * panel.m_pitch[1];
             const auto *pixels = reinterpret_cast<const QRgb *>(row);
