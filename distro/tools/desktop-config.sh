@@ -10,7 +10,7 @@ sed \
   -e 's/^BR2_SYSTEM_BIN_SH_NONE=y$/BR2_SYSTEM_BIN_SH_DASH=y/' \
   -e '/^# BR2_PACKAGE_OPENSSH_SERVER is not set$/d' \
   -e 's@^BR2_STRIP_EXCLUDE_DIRS=.*@BR2_STRIP_EXCLUDE_DIRS="usr/libexec/placode-qt usr/local/cuda-13.5"@' \
-  -e 's@^BR2_TARGET_ROOTFS_EXT2_SIZE=.*@BR2_TARGET_ROOTFS_EXT2_SIZE="7424M"@' \
+  -e 's@^BR2_TARGET_ROOTFS_EXT2_SIZE=.*@BR2_TARGET_ROOTFS_EXT2_SIZE="7808M"@' \
   -e 's@^BR2_TARGET_ROOTFS_EXT2_LABEL=.*@BR2_TARGET_ROOTFS_EXT2_LABEL="planux-desktop"@' \
   "${source_dir}/configs/planux_c_x86_64_defconfig"
 cat "${source_dir}/configs/planux_desktop.fragment"

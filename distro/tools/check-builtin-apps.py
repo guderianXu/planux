@@ -2,10 +2,21 @@
 """Reject images missing the preinstalled applications (no root needed)."""
 
 import argparse
+import hashlib
 import re
 import subprocess
 import tempfile
 from pathlib import Path
+
+
+def verify_weights(image, path, expected):
+    """Read back the installed weights without loading the model into memory."""
+    digest = hashlib.sha256()
+    with subprocess.Popen(["debugfs", "-R", f'cat "{path}"', image],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as reader:
+        for block in iter(lambda: reader.stdout.read(1024 * 1024), b""):
+            digest.update(block)
+        return reader.wait() == 0 and digest.hexdigest() == expected
 
 
 def main():
@@ -29,6 +40,9 @@ def main():
     excluded = ["/usr/bin/codex", "/usr/bin/codex-computer", "/usr/lib/planux-codex/bin/codex", "/usr/lib/planux-codex/bin/codex-exec-server",
                 "/usr/lib/planux-codex/bin/codex-code-mode-host"]
     if not args.cli_only:
+        manifest = Path(__file__).resolve().parents[1] / "package/planux-desktop-preview/ai-service/model.sha256"
+        model_sha, model_name = manifest.read_text(encoding="ascii").split()
+        model_path = f"/usr/share/planux/ai/{model_name}"
         for resource in ("compose.dir", "locale.alias", "en_US.UTF-8/Compose",
                          "zh_CN.UTF-8/Compose", "iso8859-1/Compose"):
             required["/usr/share/X11/locale/" + resource] = False
@@ -125,6 +139,11 @@ def main():
             "/etc/pam.d/passwd": False,
             "/usr/bin/dbus-run-session": True,
             "/usr/bin/plaos-desktop-compositor": True,
+            "/usr/bin/ai": True,
+            "/usr/libexec/planux-ai/planux_ai.py": True,
+            "/usr/libexec/planux-llama-server": True,
+            model_path: False,
+            "/usr/share/licenses/planux-llama/LICENSE": False,
             "/usr/bin/plaagent-computer": True,
             "/usr/libexec/plaos-computer": True,
             "/usr/libexec/plaos-computer-view": True,
@@ -230,6 +249,7 @@ def main():
             "/usr/local/cuda/host/bin/clang++.cfg": False,
             "/usr/local/cuda/include/cuda_runtime.h": False,
         })
+        expected_links["/usr/bin/planux-ai"] = "../libexec/planux-ai/planux_ai.py"
         expected_links["/usr/bin/cc"] = "gcc"
         expected_links["/usr/bin/plaverge"] = "../libexec/planux-clash-verge"
         expected_links["/usr/bin/clash-verge"] = "../libexec/planux-clash-verge"
@@ -285,6 +305,8 @@ def main():
             failures.append(f"missing or empty file: {path}")
         elif executable and not int(mode[1], 8) & 0o111:
             failures.append(f"not executable: {path}")
+    if not args.cli_only and not verify_weights(args.image, model_path, model_sha):
+        failures.append(f"incorrect local model SHA-256: {model_path}")
     for path, destination in expected_links.items():
         link = subprocess.run(
             ["debugfs", "-R", f'stat "{path}"', args.image],
@@ -296,7 +318,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="planux-elf-") as directory:
         elf_paths = ["/sbin/init", "/bin/planux-sh", "/bin/dash", "/usr/libexec/plaagent-core", "/usr/bin/bwrap", "/usr/bin/btop"]
         if not args.cli_only:
-            elf_paths.extend(["/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/libexec/plaagent",
+            elf_paths.extend(["/usr/libexec/planux-llama-server", "/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/libexec/plaagent",
                               "/usr/libexec/pladesk"])
             elf_paths.extend(["/opt/planux-gcc/bin/gcc", "/opt/planux-gcc/bin/g++"])
             elf_paths.extend(["/usr/libexec/placode-qt/placode-qt", "/usr/libexec/placode-qt/node", "/usr/lib/plafox/plafox", "/usr/libexec/plaverge", "/usr/bin/jq"])

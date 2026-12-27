@@ -122,14 +122,58 @@ If Vulkan fails before the first confirmed frame, Plaos retries once with
 native software rendering.
 An established session always returns to the login supervisor on exit.
 
-In the desktop terminal, type a request in Chinese at an empty local Bash
-prompt, or use `/ask` followed by a request in any language. Review the proposed
-command before pressing Enter to run it. Tab puts it back on the command line
-for editing and Esc dismisses it. In a project directory, use `/agent` for
-multi-step tasks, follow-ups and tool approvals. Ctrl+Shift+I and Ctrl+Shift+A
-open the two panels directly. Both use PlaAgent Core and its configured model.
-See the [terminal integration notes](../3rdparty/plaos/linux-desktop/docs/terminal-assistant.md)
-for supported shells, history and permission boundaries.
+The desktop terminal runs `ai` as a normal foreground command. Try
+`ai 帮我查一下当前系统的CPU占用` or `ai 帮我找一下我做的游戏在哪个目录`.
+Use `ai --new` to clear this pane's short conversation. For project tools and
+approvals use `/agent` in the project directory or Ctrl+Shift+A. Plain commands
+stay in Bash. Tab accepts the pale suffix, Right accepts a character, Ctrl+Right
+accepts a word and Esc dismisses it. Enter submits only the typed line.
+Ctrl+Shift+I opens AI settings for provider order, model, effort and completion.
+See the [terminal integration notes](../3rdparty/plaos/linux-desktop/docs/terminal-assistant.md).
+
+The desktop package builds a CPU-only llama.cpp server and includes the tested
+Qwen3.8 2B Q4_K_M weights. The local build input is
+`.private/terminal-ai/Qwen3.8-2B-Q4_K_M.gguf` in the Planux checkout, or the
+absolute path supplied as `PLANUX_TERMINAL_GGUF`. The installer verifies the
+SHA-256 digest before copying it. The private weights are excluded from Git.
+A fresh checkout needs this build input. Installed machines need no model
+download. The local server runs on demand on a per-user Unix socket.
+The build verifies the input and reads the weights back from the desktop image.
+On Planux, run `bash distro/tests/terminal-ai-offline.sh` to check the installed
+commands. An optional directory selects an extracted system root. The test
+uses a disposable home and network namespace, loads the bundled weights,
+and checks cold and concurrent requests, completion and history clearing.
+
+### Shared AI inference
+
+The terminal command and inline predictions use the same provider router as
+`/usr/bin/planux-ai`. This is a one-shot JSON interface over standard I/O.
+Clients share the per-user llama.cpp worker, not conversation history. The
+router holds no project tools and starts no extra network listener. The
+terminal owns its per-pane history, prefix checks and local observations.
+PlaAgent project tasks and interactive approvals still use PlaAgent Core directly.
+
+```sh
+printf '%s\n' '{"prompt":"Explain chmod +x","provider":"local","effort":"none"}' | planux-ai
+```
+
+Send one UTF-8 object (up to 128 KiB, 1–16000 prompt characters) and close
+stdin. Success returns `text` and `source`. Errors return `error` and exit 1.
+The default `local` route uses the selected local backend followed by the
+bundled model. To permit online inference, explicitly choose `auto` (PlaAgent
+first) or `plaagent` (no fallback). Pinning `llama.cpp`, `ollama` or `strata`
+also disables fallback. Effort accepts `none`, `low`, `medium` or `high`.
+Ollama uses its own model settings.
+
+Use the terminal AI settings to select the shared local backend. This writes
+`[PlanuxAI]` in `$XDG_CONFIG_HOME/planux/ai.ini` (default `~/.config/planux/ai.ini`).
+The default `backend=llama.cpp` needs no external service. Optional
+`backend=ollama` requires `ollamaModel` with an installed model name and
+a running local server on port 11434. Optional `backend=strata` uses its
+running model on port 8080. Both use `127.0.0.1/v1/chat/completions` on the
+specified port without credentials, redirects or proxies. Only select a
+trusted local service. Planux does not install or start these two providers.
+Terminal-only settings remain in `terminal.ini`.
 
 The [native Plaos session](../docs/plaos-native-session.md) runs its own
 Wayland compositor on DRM through seatd. The compositor and Shell default

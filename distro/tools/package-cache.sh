@@ -89,6 +89,7 @@ refresh_plafox() {
 refresh_desktop() {
   local style qt packages package recipe features development symbol
   refresh_base
+  refresh_package planux-llama "$(input_digest "$source_dir/package/planux-llama")"
   if grep -qx 'BR2_PACKAGE_LINUX_FIRMWARE=y' "$output_dir/.config"; then
     refresh_package linux-firmware "$(grep '^BR2_PACKAGE_LINUX_FIRMWARE_' "$output_dir/.config")" \
       "$(grep '^LINUX_FIRMWARE_FILES' "$source_dir/external.mk")"

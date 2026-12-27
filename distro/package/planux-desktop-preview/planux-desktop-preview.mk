@@ -39,6 +39,20 @@ PLANUX_DESKTOP_PREVIEW_CONF_OPTS = \
 	-DPLANUX_WAYLAND_PROTOCOLS_DIR=$(STAGING_DIR)/usr/share/wayland-protocols \
 	-DVTERM_ROOT=$(STAGING_DIR)/usr
 
+# The user-supplied GGUF is kept out of Git. Verify the exact tested weights
+# before copying them into the desktop installation, never on first boot.
+PLANUX_TERMINAL_MODEL := $(file <$(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/ai-service/model.sha256)
+PLANUX_TERMINAL_GGUF ?= $(BR2_EXTERNAL_PLANUX_PATH)/../.private/terminal-ai/$(word 2,$(PLANUX_TERMINAL_MODEL))
+PLANUX_DESKTOP_PREVIEW_DEPENDENCIES += planux-llama planux-plaagent-core
+define PLANUX_DESKTOP_PREVIEW_INSTALL_TERMINAL_AI
+	printf '%s  %s\n' "$(word 1,$(PLANUX_TERMINAL_MODEL))" "$(PLANUX_TERMINAL_GGUF)" | sha256sum -c -
+	$(INSTALL) -D -m 0644 "$(PLANUX_TERMINAL_GGUF)" "$(TARGET_DIR)/usr/share/planux/ai/$(word 2,$(PLANUX_TERMINAL_MODEL))"
+	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/ai-service/planux_ai.py $(TARGET_DIR)/usr/libexec/planux-ai/planux_ai.py
+	ln -snf ../libexec/planux-ai/planux_ai.py $(TARGET_DIR)/usr/bin/planux-ai
+	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/terminal/ai $(TARGET_DIR)/usr/bin/ai
+endef
+PLANUX_DESKTOP_PREVIEW_POST_INSTALL_TARGET_HOOKS += PLANUX_DESKTOP_PREVIEW_INSTALL_TERMINAL_AI
+
 # Share the skill between PlaAgent sessions without changing users' MCP settings.
 define PLANUX_DESKTOP_PREVIEW_INSTALL_COMPUTER_SKILL
 	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/computer/skills/plaos-computer-use/SKILL.md \

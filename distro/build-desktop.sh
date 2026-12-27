@@ -3,6 +3,14 @@ set -euo pipefail
 
 source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo_dir=$(cd -- "${source_dir}/.." && pwd)
+# Validate the private build input even when Buildroot could reuse an installed package.
+read -r model_sha model_name < "${source_dir}/package/planux-desktop-preview/ai-service/model.sha256"
+export PLANUX_TERMINAL_GGUF=${PLANUX_TERMINAL_GGUF:-"${repo_dir}/.private/terminal-ai/${model_name}"}
+if [[ ${PLANUX_TERMINAL_GGUF} != /* || ! -f ${PLANUX_TERMINAL_GGUF} ]]; then
+  printf 'Desktop build requires %s. Set PLANUX_TERMINAL_GGUF to its absolute path.\n' "${model_name}" >&2
+  exit 1
+fi
+printf '%s  %s\n' "${model_sha}" "${PLANUX_TERMINAL_GGUF}" | sha256sum -c -
 export PLANUX_WINDOWS_GIT="$(command -v git.exe || true)"
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 cache_dir=${PLANUX_CACHE_DIR:-"${HOME}/.cache/planux-dist"}
@@ -123,7 +131,7 @@ fi
 br=(make -C "${buildroot_dir}" O="${output_dir}" BR2_EXTERNAL="${source_dir}"
     QT6_VERSION_MAJOR="${qt_version%.*}" QT6_VERSION="${qt_version}")
 "${br[@]}" BR2_DEFCONFIG="${desktop_defconfig}" defconfig
-required=(BR2_TOOLCHAIN_USES_GLIBC BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAGE_PLANUX_PLACV BR2_PACKAGE_QT6BASE_WIDGETS BR2_PACKAGE_QT6WAYLAND
+required=(BR2_TOOLCHAIN_USES_GLIBC BR2_PACKAGE_PLANUX_DESKTOP_PREVIEW BR2_PACKAGE_PLANUX_LLAMA BR2_PACKAGE_PLANUX_PLACV BR2_PACKAGE_QT6BASE_WIDGETS BR2_PACKAGE_QT6WAYLAND
     BR2_GCC_VERSION_15_X BR2_TOOLCHAIN_BUILDROOT_CXX BR2_PACKAGE_MPC
     BR2_PACKAGE_CMAKE_CTEST BR2_PACKAGE_PLANUX_NINJA BR2_PACKAGE_MAKE BR2_PACKAGE_PATCH BR2_PACKAGE_PKGCONF
     BR2_PACKAGE_QT6BASE_TEST

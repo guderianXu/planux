@@ -1,0 +1,169 @@
+"""Exercise Planux's ai command with a real PlaAgent process and a loopback model."""
+import contextlib
+import http.client
+import http.server
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+program = Path(__file__).resolve().parents[1]/"package/planux-desktop-preview/terminal/ai"
+ai = runpy.run_path(str(program))["run"].__globals__
+service = vars(ai["service"])
+
+
+class Model(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.requests.append(req)
+        if self.server.unavailable:
+            self.send_error(401)
+            return
+        reply = "git status" if "git sta" in str(req) else "fixture reply"
+        if self.path == "/v1/chat/completions":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"choices": [{"message":{"content":reply},
+                                                       "finish_reason":"stop"}]}).encode())
+            return
+        event = {"type":"response.completed", "response":{"status":"completed","output":[
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":reply}]}]}}
+        self.send_response(200)
+        self.send_header("Content-Type","text/event-stream")
+        self.end_headers()
+        self.wfile.write(b"data: "+json.dumps(event).encode()+b"\n\n")
+
+
+class CommandTest(unittest.TestCase):
+    def test_routing(self):
+        core = os.environ.get("TEST_PLAAGENT_CORE", service["CORE"])
+        self.assertTrue(Path(core).is_file(), core)
+        with tempfile.TemporaryDirectory() as root, http.server.HTTPServer(("127.0.0.1",0),Model) as srv, contextlib.ExitStack() as stack:
+            srv.requests = []
+            srv.unavailable = False
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            stack.callback(srv.shutdown)
+            env = {k:v for k,v in os.environ.items() if not k.startswith(("PLAAGENT_","OPENAI_","CODEX_"))}
+            env.update(PLAAGENT_HOME=str(Path(root)/"profile"),PLAAGENT_CPP_API="responses",
+                       PLAAGENT_CPP_URL="http://127.0.0.1:%d/v1/responses" % srv.server_port,
+                       PLAAGENT_CPP_MODEL="fixture",PLAAGENT_CPP_API_KEY="fixture")
+            with patch.dict(os.environ,env,clear=True), patch.dict(service,CORE=core,settings=lambda:{},local=lambda *_:"offline"):
+                self.assertEqual(service["online"]("",{},catalog=True)[0]["id"],"fixture")
+                opts = {"aimodel":"fixture","aieffort":"medium"}
+                self.assertEqual(service["online"]("who",opts),"fixture reply")
+                self.assertEqual(ai["run"]("git sta",opts,True),("tus","PlaAgent"))
+                self.assertEqual(len(srv.requests),2)
+                for req in srv.requests:
+                    self.assertEqual(req["model"],"fixture")
+                    self.assertEqual(req["reasoning"]["effort"],"medium")
+                    self.assertFalse(req.get("tools"))
+                srv.unavailable=True
+                self.assertEqual(ai["run"]("test",opts)[0],"offline")
+                before=len(srv.requests)
+                self.assertEqual(ai["run"]("test",{"ailocalonly":"true"})[0],"offline")
+                for prefix in ["git --token SECRET","ssh host","ls /private/file","git sta\npwd","echo pass","git --password"]:
+                    ai["run"](prefix,opts,True)
+                self.assertEqual(len(srv.requests),before)
+
+    def test_offline_and_observations(self):
+        with patch.dict(service,network_available=lambda:False, settings=lambda:{},
+                        online=lambda *_:self.fail("offline request sent"),
+                        local=lambda *_:"CPU 使用率是 99%"), patch.dict(ai,cpu_usage=lambda:"CPU 使用率 17.4%"):
+            self.assertEqual(ai["run"]("查 CPU 占用",{})[0],"CPU 使用率 17.4%")
+            self.assertEqual(ai["run"]("test",{"aifallback":"false"}),("",""))
+        paths=["/home/u/notes","/home/u/mc_java_cpp"]
+        with patch.dict(ai,game_projects=lambda:paths), patch.dict(service,network_available=lambda:True,online=lambda *_:"2"):
+            answer,_=ai["run"]("请找一下我的游戏在哪个目录",{})
+            self.assertEqual(answer.splitlines()[1:],list(reversed(paths)))
+        with tempfile.TemporaryDirectory() as folder, patch.object(Path,"cwd",return_value=Path(folder)):
+            git=Path(folder)/".git"
+            git.mkdir()
+            (git/"HEAD").write_text("ref: refs/heads/main\n")
+            self.assertEqual(ai["project_suffix"]("git push")," origin main")
+            build=Path(folder)/"build"
+            build.mkdir()
+            (build/"CMakeCache.txt").touch()
+            self.assertEqual(ai["project_suffix"]("cmake --bu"),"ild build --parallel")
+
+    def test_shared_backends(self):
+        with tempfile.TemporaryDirectory() as root, http.server.HTTPServer(("127.0.0.1",0), Model) as srv, contextlib.ExitStack() as stack:
+            srv.requests = []
+            srv.unavailable = False
+            threading.Thread(target=srv.serve_forever,daemon=True).start()
+            stack.callback(srv.shutdown)
+            stack.enter_context(patch.dict(os.environ, XDG_CONFIG_HOME=root))
+            config = Path(root)/"planux/ai.ini"
+            config.parent.mkdir()
+            config.write_text("[PlanuxAI]\nbackend=ollama\nollamaModel=custom:2b\n")
+            connection = http.client.HTTPConnection
+            ports = []
+
+            def connect(host, port, timeout):
+                self.assertEqual(host,"127.0.0.1")
+                ports.append(port)
+                return connection(host,srv.server_port,timeout=timeout)
+
+            stack.enter_context(patch.object(http.client,"HTTPConnection",connect))
+            stack.enter_context(patch.dict(service, online=lambda *_:self.fail("unexpected PlaAgent call"),
+                                          local=lambda *_:"fallback"))
+            request = service["request"]
+            self.assertEqual(request({"prompt":"test"}),{"source":"Ollama · custom:2b","text":"fixture reply"})
+            self.assertEqual(srv.requests[0]["model"],"custom:2b")
+            self.assertEqual(request({"prompt":"test","provider":"strata","effort":"medium"})["source"],"Strata · default")
+            self.assertEqual(srv.requests[-1]["reasoning_effort"],"medium")
+            config.write_text("[PlanuxAI]\nbackend=strata\n")
+            self.assertEqual(ai["run"]("git sta",{"ailocalonly":"true"},True),("tus","Strata · default"))
+            self.assertEqual(srv.requests[-1]["reasoning_effort"],"off")
+            self.assertEqual(ports,[11434,8080,8080])
+            srv.unavailable=True
+            self.assertEqual(request({"prompt":"test"})["text"],"fallback")
+            with self.assertRaises(service["Unavailable"]):
+                request({"prompt":"test","provider":"strata"})
+            self.assertEqual(request({"prompt":"test","provider":"llama.cpp"})["text"],"fallback")
+            self.assertEqual(len(ports),5)
+
+    def test_context_isolation_and_cli(self):
+        def local(prompt,*_):
+            self.assertNotIn("remote_context",prompt)
+            self.assertIn("local_context",prompt)
+            return "answer"
+        with patch.dict(service,settings=lambda:{},online=lambda *_:"",network_available=lambda:True,local=local):
+            history={"PlaAgent":[["remote_context",""]],service["BUILTIN"]:[["local_context",""]]}
+            self.assertEqual(ai["run"]("test",{},history=history)[0],"answer")
+        for invalid in (b"{}",b'{"provider":"bogus","prompt":"test"}',b"x"*131073):
+            result = subprocess.run([sys.executable,"-I",service["__file__"]],input=invalid,capture_output=True,timeout=5)
+            self.assertEqual(result.returncode,1)
+            self.assertIn("error", json.loads(result.stdout))
+
+    def test_constraints(self):
+        self.assertEqual(ai["suffix"]("git sta","git status"),"tus")
+        for invalid in ["ls", "git status\ntouch bad","git status; whoami","git sta\x1b[31m","git status | bash"]:
+            self.assertEqual(ai["suffix"]("git sta",invalid),"")
+        self.assertEqual(service["local_body"]("test","high")["reasoning_budget_tokens"],768)
+        self.assertEqual(service["local_body"]("test","high",True,"git sta")["reasoning_budget_tokens"],0)
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)/"Documents"
+            folder.mkdir()
+            self.assertEqual(ai["path_suffix"]("cd "+str(folder)[:-3]),"nts/")
+            (Path(d)/"DocumentsBackup").mkdir()
+            self.assertEqual(ai["path_suffix"]("cd "+str(folder)[:-3]),"")
+            with patch.dict(os.environ,XDG_CONFIG_HOME=d):
+                cfg=Path(d)/"planux/terminal.ini"
+                cfg.parent.mkdir()
+                cfg.write_text("[PlanuxTerminal]\naiModel=xyz\naiEffort=low\naiCompletion=false\n")
+                self.assertEqual(ai["settings"]()["aimodel"],"xyz")
+                self.assertEqual(ai["settings"]()["aicompletion"],"false")
+
+
+if __name__ == "__main__":
+    unittest.main()
