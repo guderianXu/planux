@@ -25,6 +25,7 @@
 #define LID_RESERVE_PERCENT 12
 #define LID_RESERVE_SECONDS 600
 #define DISK_RETRY_SECONDS 120
+#define AC_RECHECK_SECONDS (2 * 60 * 60)
 #define LID_SETTLE_MS 250
 #define LID_LONG_WAKE_MS 1200
 #define LAST_WAKE "/run/planux-last-wake"
@@ -571,6 +572,7 @@ struct lid_report {
     int64_t initial_sleep;
     struct energy_sample initial;
     unsigned wakes;
+    unsigned ac_rechecks;
     unsigned early_wakes;
     char first_early[224];
     const char *disk_reason;
@@ -623,7 +625,7 @@ static void finish_lid(const struct lid_report *lid, const char *stage, int erro
 
 static void lid_resumed(int restored, const struct lid_report *lid)
 {
-    char message[224], drain[96] = "";
+    char message[224], drain[96] = "", checks[40] = "";
     time_t elapsed = power_uptime() - lid->start;
     int64_t duration = suspended_ms() - lid->initial_sleep;
     const struct energy_sample *initial = &lid->initial;
@@ -651,18 +653,28 @@ static void lid_resumed(int restored, const struct lid_report *lid)
             snprintf(drain, sizeof(drain), ", inconsistent battery readings, no estimate");
         }
     }
-    snprintf(message, sizeof(message), "%s, wakes %u, elapsed %lld s, suspended %lld ms%s",
+    if (lid->ac_rechecks)
+        snprintf(checks, sizeof(checks), ", AC rechecks %u", lid->ac_rechecks);
+    snprintf(message, sizeof(message), "%s, wakes %u, elapsed %lld s, suspended %lld ms%s%s",
              restored ? "restored from disk" : "resumed", lid->wakes, (long long)elapsed,
-             (long long)(duration > 0 ? duration : 0), drain);
+             (long long)(duration > 0 ? duration : 0), checks, drain);
     finish_lid(lid, message, 0);
 }
 
 int power_suspend_later(power_lid_check lid_closed, void *lid)
 {
-    return power_suspend_by(lid_closed, lid, 0);
+    return power_suspend_by(lid_closed, lid, 0, 0);
 }
 
-int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline)
+// On this machine the final power-off has stalled after a timed save.
+// Firmware S4 also rolled back and wedged the NVIDIA desktop. Only defer
+// automatic lid saves while a system pack is actually supported by AC.
+static int powered_lid(int eligible, struct battery battery)
+{
+    return eligible && battery.present && battery.external_power && !battery.discharging;
+}
+
+int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline, time_t ac_check)
 {
     int fd = lock_transition();
     if (fd < 0) {
@@ -673,24 +685,40 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline)
     int result = 0;
     struct lid_report cycle = {.start = power_uptime(), .initial_sleep = suspended_ms()};
     if (!deadline) deadline = cycle.start + power_delay();
+    if (!ac_check || ac_check > deadline) ac_check = deadline;
     int can_save = power_can_hibernate(), rapid_wakes = 0;
-    enum sleep_target initial = can_save && !power_defer_snapshot() ? HYBRID : MEMORY;
+    int deferred = can_save && power_defer_snapshot();
+    int ac_eligible = lid_closed && deferred;
+    enum sleep_target initial = can_save && !deferred ? HYBRID : MEMORY;
     struct battery battery = read_battery(lid_closed ? &cycle.initial : NULL);
     struct wake_report report = {0};
     while (!lid_closed || lid_closed(lid, 0)) {
         time_t now = power_uptime();
         int reserve = lid_closed ? battery.lid_reserve : battery.critical;
-        int disk = can_save && (now >= deadline || reserve);
+        int keep_memory = powered_lid(ac_eligible, battery);
+        if (keep_memory && now >= ac_check) {
+            // Do not move the battery deadline. An unplug after that deadline
+            // must save on the very next wake, including an early one.
+            ac_check = now + AC_RECHECK_SECONDS;
+            cycle.ac_rechecks++;
+        }
+        int disk = can_save && !keep_memory && (now >= deadline || reserve);
         if (disk && !cycle.disk_reason) cycle.disk_reason = reserve ? "battery reserve" : "deadline";
         // Suppress the first accidental wake too. Re-evaluate before each
         // retry because power, displays and attached devices may have changed.
         if (disk) release_lid_wake(&cycle.guard);
         else if (lid_closed && lease_valid()) prepare_lid_wake(&cycle.guard, battery);
-        time_t wake = battery_alarm(battery, now, deadline);
+        time_t wake = battery_alarm(battery, now, keep_memory ? ac_check : deadline);
         int slept = disk ? suspend_once(DISK, lid_closed, lid, &report) :
                     can_save ? suspend_until(initial, wake, lid_closed, lid, &report) :
                                suspend_once(MEMORY, lid_closed, lid, &report);
         if (slept == ALARM_UNAVAILABLE) {
+            // Without a timer we cannot notice a later loss of AC reliably.
+            // Retry under powerd's bounded backoff, re-reading both supplies.
+            if (keep_memory) {
+                result = -1;
+                break;
+            }
             // A deferred snapshot without a timer would have no protection
             // if the charger were disconnected. Never retry via hybrid here.
             if (initial == MEMORY ||
@@ -730,7 +758,8 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline)
         if (slept == WOKE_AT_DEADLINE || slept == WOKE_EARLY) cycle.wakes++;
         // Include timed wakes and the last rapid wake before disk sleep.
         // The callback returns immediately for an already open lid.
-        int fallback = slept == SUSPEND_FAILED && !disk && !ram_fallback && can_save && lid_closed &&
+        int fallback = slept == SUSPEND_FAILED && !disk && !ram_fallback && !keep_memory &&
+                       can_save && lid_closed &&
                        error != ECANCELED;
         int settle = slept == SUSPEND_FAILED && !fallback ? 0 : LID_SETTLE_MS;
         // A long suspend may resume the input device after the alarm or
@@ -753,7 +782,7 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline)
                 rapid_wakes = 0;
             else ++rapid_wakes;
             if (rapid_wakes >= 3) {
-                if (!can_save || ram_fallback) {
+                if (!can_save || ram_fallback || powered_lid(ac_eligible, battery)) {
                     // Release the lease and let powerd wait on the actual lid
                     // instead of holding the lock through a long blind sleep.
                     errno = EAGAIN;
@@ -791,7 +820,7 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline)
     record_wake(&report, notified_us);
     if (lid_closed) {
         if (result < 0) {
-            const char *reason = rapid_wakes >= 3 && !can_save ? "repeated rapid wakes or interruptions" :
+            const char *reason = rapid_wakes >= 3 ? "repeated rapid wakes or interruptions" :
                                  error == ECANCELED ? "lock confirmation lost" : "sleep failed";
             finish_lid(&cycle, reason, error);
         } else if (cycle.wakes) {

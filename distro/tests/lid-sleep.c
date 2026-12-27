@@ -13,15 +13,16 @@ static int skip_restore, ram_alarm;
 static const char *next_charge, *hw_after, *cpu_after, *system_after;
 #define HW_TOTAL "/sys/power/suspend_stats/total_hw_sleep"
 #define HW_MAX "/sys/power/suspend_stats/max_hw_sleep"
-static time_t awake, asleep, duration, alarm_at;
+static time_t awake, asleep, duration, alarm_at, first_alarm;
 static long awake_nsec;
 static int state_fd = -1, mode_fd = -1, count_fd = -1, armed;
 static char mode, transitions[16];
 static int input[2], input_polls;
 static struct lid_watch switch_watch;
 static int delayed_open, event_writer, settle_polls, notify_peer = -1, notified;
+static int revoke_on_wake = -1;
 static int delay_ms, reopen_and_close;
-static int check_filter, stop_after, ac_after, reenable_after;
+static int check_filter, stop_after, ac_after, unplug_after, reenable_after;
 static const char *first_irq;
 static int wake_writes, fail_wake_at, fail_wake_until, fail_readback_at;
 static unsigned expected_wake[16];
@@ -175,6 +176,7 @@ int __wrap_timerfd_settime(int fd, int flags, const struct itimerspec *time,
     assert(time->it_value.tv_nsec == 999999999);
     alarm_at = time->it_value.tv_sec;
     assert(alarm_at > power_uptime());
+    if (!alarms) first_alarm = alarm_at;
     alarms++;
     return 0;
 }
@@ -206,6 +208,10 @@ ssize_t __wrap_write(int fd, const void *data, size_t n)
         transitions[attempts++] = mode ? mode : 'M';
         if (check_filter) assert_sources(expected_wake[attempts - 1]);
         if (attempts == ac_after) fixture(AC_ONLINE, "1");
+        if (attempts == unplug_after) {
+            fixture(AC_ONLINE, "0");
+            fixture(BAT_STATUS, "Discharging");
+        }
         if (attempts == reenable_after) fixture(WIFI_WAKE, "enabled");
         mode = 0;
         if (attempts == fail_state) { errno = EIO; return -1; }
@@ -225,6 +231,10 @@ ssize_t __wrap_write(int fd, const void *data, size_t n)
         if (restore || (!skip_restore && transitions[attempts - 1] == 'D'))
             fixture(POWER_RESTORES, "1");
         if (attempts == open_after) closed = 0;
+        if (revoke_on_wake >= 0) {
+            assert(!shutdown(revoke_on_wake, SHUT_RDWR));
+            revoke_on_wake = -1;
+        }
         if (attempts == reopen_and_close) {
             emit_lid(event_writer, 0);
             emit_lid(event_writer, 1);
@@ -342,17 +352,17 @@ static void reset(int swap, const char *charge)
     fail_count = interrupt_count = fail_state = no_alarm = restore = cancel_on_arm = 0;
     arms = alarms = attempts = armed = mode = 0;
     delayed_open = settle_polls = notified = 0;
-    check_filter = stop_after = stopping = ac_after = reenable_after = 0;
+    check_filter = stop_after = stopping = ac_after = unplug_after = reenable_after = 0;
     wake_writes = fail_wake_at = fail_wake_until = fail_readback_at = 0;
     first_irq = NULL;
     next_charge = NULL;
     skip_restore = ram_alarm = 0;
     memset(expected_wake, 0, sizeof(expected_wake));
-    notify_peer = -1;
+    notify_peer = revoke_on_wake = -1;
     awake = 100;
     awake_nsec = cancel_on_mode = interrupt_switch = 0;
     interrupt_lease = first_alarm_only = 0;
-    asleep = duration = alarm_at = 0;
+    asleep = duration = alarm_at = first_alarm = 0;
     memset(transitions, 0, sizeof(transitions));
 }
 
@@ -830,12 +840,12 @@ static void test_storage_protection(struct lid_watch *lid)
     fixture(AC_ONLINE, "0");
 
     reset(1, "80");
-    assert(power_suspend_by(still_closed, lid, awake - 1) == 1 && !strcmp(transitions, "D"));
+    assert(power_suspend_by(still_closed, lid, awake - 1, 0) == 1 && !strcmp(transitions, "D"));
     contains(LAST_LID, "disk trigger: deadline");
     reset(1, "80");
     duration = 25;
     open_after = 0;
-    assert(power_suspend_by(still_closed, lid, awake + 50) == 1 && !strcmp(transitions, "HHD"));
+    assert(power_suspend_by(still_closed, lid, awake + 50, 0) == 1 && !strcmp(transitions, "HHD"));
     assert(alarm_at == 150);
 
     // A failed disk write must not be reported as a saved session. Retry
@@ -863,6 +873,162 @@ static void test_storage_protection(struct lid_watch *lid)
     assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "D") && !closed);
 }
 
+static void test_ac_relock(struct lid_watch *lid, int probe)
+{
+    // On the FX507VV the original lock receipt expired at the RTC wake.
+    // The daemon must obtain a new one for the same close.
+    fixture(AC_ONLINE, "1");
+    fixture(BAT_STATUS, "Full");
+    reset(1, "100");
+    struct input_device device = {.lid = 1, .closed = 1, .save_deadline = awake + 7200};
+    int lease[2];
+    assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, lease));
+    power_set_sleep_lease(lease[0]);
+    revoke_on_wake = lease[1];
+    first_alarm_only = 1;
+    open_after = 0;
+    assert(power_suspend_by(still_closed, lid, device.save_deadline, probe ? awake + 90 : 0) < 0);
+    assert(errno == ECANCELED && !strcmp(transitions, "M") && closed && !mode);
+    contains(LAST_LID, "lock confirmation lost");
+    power_set_sleep_lease(-1);
+    close(lease[0]);
+    close(lease[1]);
+    retry_lid(&device, awake_ms());
+    assert(device.save_deadline == 7300 && device.due_ms == awake_ms() + 2000);
+    advance_ms(2000);
+
+    assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, lease));
+    power_set_sleep_lease(lease[0]);
+    if (probe) {
+        // 90-second supervised check followed by an ordinary lid open.
+        open_after = 2;
+        duration = 397;
+        assert(!power_suspend_by(still_closed, lid, device.save_deadline, 0));
+        assert(!strcmp(transitions, "MM") && first_alarm == 190 && alarm_at == 7300);
+    } else {
+        // The real deadline has elapsed while on AC. Stay asleep until
+        // the next wake reveals a disconnected charger.
+        unplug_after = 2;
+        duration = 20;
+        assert(power_suspend_by(still_closed, lid, device.save_deadline, 0) == 1);
+        assert(!strcmp(transitions, "MMD") && first_alarm == 7300 && alarm_at >= 14500);
+        contains(LAST_LID, "AC rechecks 1");
+        contains(LAST_LID, "disk trigger: deadline");
+    }
+    power_set_sleep_lease(-1);
+    close(lease[0]);
+    close(lease[1]);
+}
+
+static void test_powered_lid(struct lid_watch *lid)
+{
+    test_ac_relock(lid, 1);
+    test_ac_relock(lid, 0);
+    fixture(AC_ONLINE, "1");
+    fixture(BAT_STATUS, "Full");
+    struct ac_probe probe = {0};
+    reset(1, "100");
+    assert(!parse_ac_probe(&probe, "--next-ac-check=-1"));
+    assert(!parse_ac_probe(&probe, "--next-ac-check=0"));
+    assert(!parse_ac_probe(&probe, "--next-ac-check=7201"));
+    assert(!parse_ac_probe(&probe, "--next-ac-check=90garbage"));
+    assert(!parse_ac_probe(&probe, "--next-lid-after=90"));
+    assert(parse_ac_probe(&probe, "--next-ac-check=90"));
+    awake += 600;
+    assert(!consume_ac_probe(&probe));
+
+    // The probe only brings one AC check forward. Unplugging during that
+    // check must keep the ordinary two-hour battery deadline intact.
+    reset(1, "100");
+    assert(parse_ac_probe(&probe, "--next-ac-check=90"));
+    ram_alarm = 1;
+    open_after = 2;
+    unplug_after = 1;
+    assert(!power_suspend_by(still_closed, lid, awake + 7200, consume_ac_probe(&probe)));
+    assert(!consume_ac_probe(&probe));
+    assert(!strcmp(transitions, "MM") && first_alarm == 190 && alarm_at == 7300);
+    reset(1, "90");
+    assert(!power_suspend_by(still_closed, lid, awake + 7200, awake + 90));
+    assert(first_alarm == 7300);
+
+    fixture(AC_ONLINE, "1");
+    fixture(BAT_STATUS, "Full");
+    reset(1, "100");
+    first_alarm_only = 1;
+    duration = 30;
+    open_after = 2;
+    assert(!power_suspend_by(still_closed, lid, awake + 7200, awake + 90));
+    assert(!strcmp(transitions, "MM") && first_alarm == 190 && alarm_at >= 7390);
+    contains(LAST_LID, "AC rechecks 1");
+
+    // A night on the charger. The original two-hour deadline must not
+    // start a disk write, spin on an expired timer or release the lock.
+    reset(1, "100");
+    ram_alarm = 1;
+    open_after = 5;
+    assert(!power_suspend_later(still_closed, lid));
+    assert(!strcmp(transitions, "MMMMM") && alarms == 5 && asleep >= 36000);
+    assert(!mode && !wake_writes);
+    contains(LAST_WAKE, "memory [s2idle] deep");
+    contains(LAST_LID, "AC rechecks 4");
+
+    // A delayed open on an RTC wake cancels the next entry.
+    reset(1, "100");
+    ram_alarm = 1;
+    open_after = 0;
+    delayed_open = 1;
+    delay_ms = 900;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M"));
+    assert(!closed && alarms == 1);
+
+    // Keep emergency disk saves for battery operation. A mouse wake storm
+    // or a transient device failure on AC must not force the broken path.
+    reset(1, "100");
+    open_after = 0;
+    assert(power_suspend_later(still_closed, lid) < 0 && errno == EAGAIN);
+    assert(!strcmp(transitions, "MMM"));
+    reset(1, "100");
+    fail_state = 1;
+    assert(power_suspend_later(still_closed, lid) < 0 && !strcmp(transitions, "M"));
+    reset(1, "100");
+    no_alarm = 1;
+    assert(power_suspend_later(still_closed, lid) < 0 && !attempts && !mode);
+    reset(1, "100");
+    cancel_on_arm = 2;
+    ram_alarm = 1;
+    open_after = 0;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M") && !closed);
+
+    // A non-lid suspend-then-hibernate retains its deadline on mains.
+    reset(1, "100");
+    assert(power_suspend_by(NULL, NULL, awake - 1, 0) == 1 && !strcmp(transitions, "D"));
+
+    // Keep the original deadline even when the next power check is later.
+    // Loss of AC on an early wake after that deadline must trigger a save.
+    reset(1, "100");
+    first_alarm_only = 1;
+    open_after = 0;
+    duration = 20;
+    unplug_after = 2;
+    assert(power_suspend_later(still_closed, lid) == 1);
+    // Both the second memory sleep and the disk restore take 20 fake seconds.
+    assert(!strcmp(transitions, "MMD") && alarms == 2 && asleep == 7240);
+    contains(LAST_LID, "disk trigger: deadline");
+
+    // Recheck a nearly empty pack even when it was charging at the close.
+    fixture(AC_ONLINE, "1");
+    fixture(BAT_STATUS, "Charging");
+    reset(1, "13");
+    ram_alarm = 1;
+    open_after = 0;
+    unplug_after = 1;
+    next_charge = "12";
+    assert(power_suspend_later(still_closed, lid) == 1);
+    assert(!strcmp(transitions, "MD") && alarm_at == 400);
+    contains(LAST_LID, "disk trigger: battery reserve");
+    puts("FX507VV overnight AC rechecks, lock renewal, late open, unplug and reserve passed");
+}
+
 static void test_deferred_snapshot(struct lid_watch *lid)
 {
     const char *board = "/sys/class/dmi/id/board_name";
@@ -883,6 +1049,7 @@ static void test_deferred_snapshot(struct lid_watch *lid)
     assert(!power_defer_snapshot());
     fixture(board, "FX507VV");
     assert(power_defer_snapshot());
+    test_powered_lid(lid);
 
     // The failing sequence was a hybrid sleep with a live desktop on AC.
     // Avoid even selecting disk/suspend. Preserve the final open-lid veto.
@@ -1192,6 +1359,14 @@ int main(void)
     char *argv[] = {"planux-powerd", NULL};
     assert(!powerd_main(1, argv) && input_polls == 10 && !strcmp(transitions, "MMM"));
     contains(LAST_LID, "suspended 12000 ms");
+    assert(stopping);
+    char *once[] = {"planux-powerd", "--lock-desktop", "--next-ac-check=90", NULL};
+    assert(!powerd_main(3, once));
+    once[1] = "--placement-only";
+    assert(powerd_main(3, once) == 2);
+    once[1] = "--lock-desktop";
+    once[2] = "--next-ac-check=0";
+    assert(powerd_main(3, once) == 2);
     close(lid->fd);
     close(event_writer);
     puts("256 lid cycles, 32 wake switch combinations, retry EPP, long sleeps, late opens, lock, wake accounting and disk fallback passed");

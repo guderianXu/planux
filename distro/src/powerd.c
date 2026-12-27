@@ -17,6 +17,7 @@
 #include <signal.h>
 #include <sys/file.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -52,6 +53,7 @@ struct lid_watch {
     int fd;
     const char *state;
     time_t save_deadline;
+    time_t ac_check;
     int canceled;
     int firmware_open;
 };
@@ -243,7 +245,9 @@ static int sleep_with_lock(int required, enum sleep_request request, struct lid_
     power_set_sleep_lease(lease);
     int result;
     switch (request) {
-        case SUSPEND_LID: result = power_suspend_by(still_closed, lid, lid->save_deadline); break;
+        case SUSPEND_LID:
+            result = power_suspend_by(still_closed, lid, lid->save_deadline, lid->ac_check);
+            break;
         case HIBERNATE_SESSION: result = power_hibernate(); break;
         default: result = power_suspend(); break;
     }
@@ -313,6 +317,34 @@ static void lid_opened(struct input_device *input)
     input->due_ms = 0;
     input->save_deadline = 0;
     input->failures = 0;
+}
+
+// Supervised diagnostics may advance one AC check, never a disk save.
+// An unused request expires and cannot affect an unattended later close.
+struct ac_probe {
+    unsigned seconds;
+    time_t expires;
+};
+
+static int parse_ac_probe(struct ac_probe *probe, const char *arg)
+{
+    const char key[] = "--next-ac-check=";
+    if (strncmp(arg, key, sizeof(key) - 1)) return 0;
+    const char *value = arg + sizeof(key) - 1;
+    if (!*value || strlen(value) > 4 || value[strspn(value, "0123456789")]) return 0;
+    unsigned long seconds = strtoul(value, NULL, 10);
+    if (seconds < 5 || seconds > 7200) return 0;
+    *probe = (struct ac_probe){.seconds = (unsigned)seconds, .expires = power_uptime() + 600};
+    return 1;
+}
+
+static time_t consume_ac_probe(struct ac_probe *probe)
+{
+    if (!probe->seconds) return 0;
+    time_t now = power_uptime();
+    time_t check = now < probe->expires ? now + probe->seconds : 0;
+    *probe = (struct ac_probe){0};
+    return check;
 }
 
 static long long observe_close(struct input_device *input, long long now_ms,
@@ -385,7 +417,9 @@ int main(int argc, char **argv)
         }
         return 0;
     }
-    int desktop_lock = argc == 2 && strcmp(argv[1], "--lock-desktop") == 0;
+    struct ac_probe probe = {0};
+    int desktop_lock = (argc == 2 || argc == 3) && !strcmp(argv[1], "--lock-desktop");
+    if (argc == 3 && (!desktop_lock || !parse_ac_probe(&probe, argv[2]))) return 2;
     /* A live upgrade can run placement alone until init starts the new
        power daemon. Never run a second lid, EPP or sleep controller. */
     int placement_only = argc == 2 && !strcmp(argv[1], "--placement-only");
@@ -499,7 +533,8 @@ int main(int argc, char **argv)
             if (!inputs[lid].save_deadline)
                 inputs[lid].save_deadline = power_uptime() + delay;
             struct lid_watch watch = {.fd = polls[lid].fd, .state = inputs[lid].lid_state,
-                                      .save_deadline = inputs[lid].save_deadline};
+                                      .save_deadline = inputs[lid].save_deadline,
+                                      .ac_check = consume_ac_probe(&probe)};
             int result = sleep_with_lock(desktop_lock, SUSPEND_LID, &watch);
             if (result < 0)
                 perror("Planux: lid suspend");

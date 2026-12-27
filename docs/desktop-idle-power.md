@@ -55,6 +55,33 @@ UEFI 内核启用 Intel 处理器热管理设备驱动。PCI 电源状态动态�
 这些结果只适用于该机当时的配置。核对[内屏恢复计时](../3rdparty/plaos/linux-desktop/docs/locked-panel-resume.md)
 时应区分用户进程解冻、锁屏硬件读回和实际亮屏，避免相加重叠区间。
 
+## FX507VV 接电过夜与磁盘副本
+
+华硕 FX507VV 的 RTX 4060（设备号 0x28e0）由 NVIDIA 驱动接管时，接电合盖的
+定时检查保持锁屏。只要系统电池在位、适配器在线且电池没有放电，检查后就再次
+挂起到内存。充满时默认约每两小时复查一次，电量较低时按电池策略提前。
+检查期间若已开盖，立即结束本次合盖请求。拔电可能不会唤醒机器，系统在下一次
+醒来时重新判断。原先的磁盘保存期限从合盖开始计算，接电复查不会延长它。
+这项策略没有给内存做磁盘备份，电池和外部电源同时失效仍会丢失未保存的内容。
+
+一次限时实测中，内核报告镜像写入完成后收到唤醒事件，撤销了 ACPI S4 转换。
+随后 `nv_restore_user_channels` 报错，桌面失去响应。写入完成、最终断电、从磁盘
+恢复要分别验证。回滚后系统可能继续写磁盘，不能重用已失效的旧快照。
+
+调查[混合睡眠](https://docs.kernel.org/admin-guide/pm/sleep-states.html)时，
+在 [621.73.03 的电源回调](../3rdparty/open-gpu-kernel-modules/kernel-open/nvidia/nv.c)
+中核对 `nvidia_suspend`、`nvidia_resume` 和 `nv_pmops_thaw`。启用内核通知且
+GPU 已初始化时，通知回调与 PCI 冻结回调可能嵌套挂起，解冻回调却直接返回。
+正常从磁盘恢复会经过 `restore`，混合睡眠从内存唤醒和提前撤销可能走不同路径。
+需要实测各路径的 `suspend_count`、挂起标志及恢复通道前的 GPU 状态，才能确认
+是否少了一次恢复。不要通过强留镜像或忽略开盖唤醒事件来规避回滚。
+
+运行 `bash distro/tests/lid-sleep.sh` 模拟接电过夜、锁屏确认失效后重新申请、
+拔电、迟到的开盖事件和电量保护。实机短测见[电源服务说明](../distro/README.md)。
+服务的 `AC rechecks` 只统计最后一次请求。重新申请锁屏后，应从内核日志核对
+完整过程。一次接电短测的两段内存挂起分别为 90.05 秒和 396.76 秒，间隔 4.60 秒，
+没有写入休眠镜像。充电器显示约 3 W，开盖可解锁。短测不能证明整夜稳定。
+
 ## 复测
 
 - 运行 `bash distro/tests/idle-epp.sh` 和 `bash distro/tests/idle-placement.sh` 验证恢复、输入读取及外部设置保护。运行 `PLANUX_TEST_API=software bash distro/tests/desktop-idle.sh` 验证图表滚动、停止渲染和画布重绘次数。

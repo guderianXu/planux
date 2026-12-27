@@ -220,11 +220,14 @@ static void report_sleep(void)
                strcmp(offset, "0") ? "swap file" : "swap partition", resume, offset);
     }
     const char *blocker = power_hibernate_blocker();
+    int deferred = !blocker && power_defer_snapshot();
     printf("Disk hibernation: %s\n", blocker ? blocker : "ready");
     printf("Initial sleep: %s\n", blocker ? "memory only" :
-           power_defer_snapshot() ? "memory, then timed hibernation (FX507VV NVIDIA)" :
-                                    "hybrid (disk snapshot and memory)");
+           deferred ? "memory, timed hibernation on battery (FX507VV NVIDIA)" :
+                      "hybrid (disk snapshot and memory)");
     printf("Lid hibernation deadline: %u seconds\n", power_delay());
+    if (deferred)
+        puts("Lid on AC: recheck power and return to memory sleep while the battery is not discharging");
     printf("Disk restores recorded: %s\n",
            attribute("/sys/power", "hibernate_restore_count", value, sizeof(value)));
     if (power_read("/run/planux-last-lid", value, sizeof(value)) == 0)

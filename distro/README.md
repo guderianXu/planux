@@ -907,11 +907,37 @@ Check `Initial sleep` in `doctor`. On the ASUS FX507VV with the RTX 4060
 internal panel on wake from [Linux hybrid sleep](https://docs.kernel.org/admin-guide/pm/sleep-states.html).
 The driver reported a channel restore failure before the first display
 probe. On this hardware, closing the lid, choosing Sleep or running
-`suspend` uses memory first and keeps the timed hibernation and battery
-checks. The first suspend skips the disk snapshot. Sudden loss of power
-before the later save can lose work. If the alarm cannot be armed with a
-valid resume target, the system goes directly to disk. Use `hibernate`
-for an immediate save and power-off.
+`suspend` uses memory first. Sudden loss of power before a disk save can
+lose work. Use `hibernate` to request an immediate save and power-off.
+
+On that ASUS configuration, a timed disk save left the machine powered
+and unresponsive with the lid closed. A test of ACPI S4 rolled back
+after a wake event and the NVIDIA driver failed to restore GPU channels.
+While the lid is closed, the adapter is online and the system battery
+is present and not discharging, Planux keeps the session locked in
+memory. At the deadline it checks power and sleeps again, with further
+checks at most two hours apart and more often at lower charge. An open
+lid cancels the next sleep. With the lid still closed, a failed alarm,
+a failed suspend or repeated rapid wakes cause a bounded retry delay.
+If the timer remains unavailable the machine may stay awake.
+
+The original battery deadline stays in effect throughout that cycle.
+If AC is lost, the next wake checks the battery and saves immediately
+when the deadline or reserve has been reached. Unplugging does not
+guarantee an immediate wake. Open-lid inactivity, explicit sleep commands
+and other hardware retain their usual policies.
+
+For a supervised test, an administrator can start the single
+`planux-powerd --lock-desktop` instance with `--next-ac-check=90`.
+The option brings forward only the first AC check on the next stable
+lid close. It accepts 5 to 7200 seconds, expires unused after ten minutes,
+and never shortens the battery deadline. Do not start a second daemon.
+Check the power light and meter through the wake and return to sleep.
+After opening, `doctor` reports AC rechecks in the last lid request.
+If the lock confirmation expired, the daemon requests a fresh lock
+before sleeping again. Only the latest request appears in that report.
+Check both suspend intervals in the kernel log and verify that the disk
+restore counter stayed unchanged.
 
 Use `suspend --then-hibernate` to power off after two hours of sleep.
 Early wake cancels the deadline. The kernel parameter
@@ -921,8 +947,9 @@ Use `hibernate` to save the session and power off immediately.
 On a laptop, the Planux C power process listens for the Linux lid switch.
 A closed lid starts the hardware-specific sleep policy above. Opening the
 lid wakes the machine if the firmware exposes it as a wake source. A
-timer checks the battery during sleep. Planux saves the session to disk
-and powers down after two hours with the lid still closed. On battery it
+timer checks the battery during sleep. Except for the powered ASUS lid
+case above, Planux saves the session to disk and powers down after two
+hours with the lid still closed. On battery it
 does so earlier when the system packs reach 12%, report a critical level
 or have at most ten minutes of estimated runtime left. An unreadable
 percentage falls back to energy or charge gauges. With a working resume
