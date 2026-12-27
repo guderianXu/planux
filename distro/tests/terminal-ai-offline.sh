@@ -35,8 +35,8 @@ def workers():
     result = []
     for exe in Path("/proc").glob("[0-9]*/exe"):
         try:
-            if exe.samefile("/usr/libexec/planux-llama-server"):
-                result.append(exe.parent.name)
+            if exe.resolve().name in ("planux-llama-server", "planux-llama-server-avx2"):
+                result.append((exe.parent.name, exe.resolve().name))
         except (FileNotFoundError, ProcessLookupError):
             pass
     return result
@@ -55,6 +55,7 @@ assert not workers()
 ask(17, "local")
 worker = workers()
 assert len(worker) == 1
+print("Active CPU worker", worker[0][1])
 sock = Path("/run/test") / f"planux-ai-{os.getuid()}" / "llm.sock"
 assert sock.is_socket() and all(p.stat().st_mode & 0o077 == 0 for p in (sock, sock.parent))
 ask(9)

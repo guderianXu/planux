@@ -142,6 +142,7 @@ def main():
             "/usr/bin/ai": True,
             "/usr/libexec/planux-ai/planux_ai.py": True,
             "/usr/libexec/planux-llama-server": True,
+            "/usr/libexec/planux-llama-server-avx2": True,
             model_path: False,
             "/usr/share/licenses/planux-llama/LICENSE": False,
             "/usr/bin/plaagent-computer": True,
@@ -318,7 +319,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="planux-elf-") as directory:
         elf_paths = ["/sbin/init", "/bin/planux-sh", "/bin/dash", "/usr/libexec/plaagent-core", "/usr/bin/bwrap", "/usr/bin/btop"]
         if not args.cli_only:
-            elf_paths.extend(["/usr/libexec/planux-llama-server", "/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/libexec/plaagent",
+            elf_paths.extend(["/usr/libexec/planux-llama-server", "/usr/libexec/planux-llama-server-avx2",
+                              "/usr/bin/nvidia-smi", "/usr/bin/nvidia-modprobe", "/usr/libexec/plaagent",
                               "/usr/libexec/pladesk"])
             elf_paths.extend(["/opt/planux-gcc/bin/gcc", "/opt/planux-gcc/bin/g++"])
             elf_paths.extend(["/usr/libexec/placode-qt/placode-qt", "/usr/libexec/placode-qt/node", "/usr/lib/plafox/plafox", "/usr/libexec/plaverge", "/usr/bin/jq"])

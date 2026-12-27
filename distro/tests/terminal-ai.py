@@ -45,6 +45,26 @@ class Model(http.server.BaseHTTPRequestHandler):
 
 
 class CommandTest(unittest.TestCase):
+    def test_local_cpu_dispatch(self):
+        select = service["local_server"]
+        generic, fast = service["SERVER"], service["AVX2_SERVER"]
+        flags = service["AVX2_FLAGS"]
+        full = "flags\t: " + " ".join(sorted(flags)) + "\n"
+        with patch.object(os, "access", return_value=False), \
+             patch.object(Path, "read_text", side_effect=AssertionError("no accelerated binary")):
+            self.assertEqual(select(), generic)
+        with patch.object(os, "access", return_value=True):
+            with patch.object(Path, "read_text", return_value=full + full):
+                self.assertEqual(select(), fast)
+            for flag in flags:
+                mixed = full + "flags : " + " ".join(sorted(flags - {flag}))
+                with self.subTest(missing=flag), patch.object(Path, "read_text", return_value=mixed):
+                    self.assertEqual(select(), generic)
+            with patch.object(Path, "read_text", return_value=""):
+                self.assertEqual(select(), generic)
+            with patch.object(Path, "read_text", side_effect=PermissionError):
+                self.assertEqual(select(), generic)
+
     def test_routing(self):
         core = os.environ.get("TEST_PLAAGENT_CORE", service["CORE"])
         self.assertTrue(Path(core).is_file(), core)

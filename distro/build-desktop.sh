@@ -3,14 +3,6 @@ set -euo pipefail
 
 source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo_dir=$(cd -- "${source_dir}/.." && pwd)
-# Validate the private build input even when Buildroot could reuse an installed package.
-read -r model_sha model_name < "${source_dir}/package/planux-desktop-preview/ai-service/model.sha256"
-export PLANUX_TERMINAL_GGUF=${PLANUX_TERMINAL_GGUF:-"${repo_dir}/.private/terminal-ai/${model_name}"}
-if [[ ${PLANUX_TERMINAL_GGUF} != /* || ! -f ${PLANUX_TERMINAL_GGUF} ]]; then
-  printf 'Desktop build requires %s. Set PLANUX_TERMINAL_GGUF to its absolute path.\n' "${model_name}" >&2
-  exit 1
-fi
-printf '%s  %s\n' "${model_sha}" "${PLANUX_TERMINAL_GGUF}" | sha256sum -c -
 export PLANUX_WINDOWS_GIT="$(command -v git.exe || true)"
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 cache_dir=${PLANUX_CACHE_DIR:-"${HOME}/.cache/planux-dist"}
@@ -27,6 +19,15 @@ fi
 output_dir="${cache_dir}/${desktop_output}"
 release_dir="${source_dir}/release/${desktop_release}"
 desktop_submodule=3rdparty/plaos
+# Validate the private input on every build, including cached package installs.
+read -r model_sha model_name < "${source_dir}/package/planux-desktop-preview/ai-service/model.sha256"
+export PLANUX_TERMINAL_GGUF=${PLANUX_TERMINAL_GGUF:-"${repo_dir}/.private/terminal-ai/${model_name}"}
+if [[ ${PLANUX_TERMINAL_GGUF} != /* || ! -f ${PLANUX_TERMINAL_GGUF} ]]; then
+  printf 'Desktop build requires %s. Set PLANUX_TERMINAL_GGUF to its absolute path.\n' "${model_name}" >&2
+  exit 1
+fi
+printf '%s  %s\n' "${model_sha}" "${PLANUX_TERMINAL_GGUF}" | sha256sum -c -
+
 desktop_checkout="${repo_dir}/${desktop_submodule}"
 if ! desktop_ref=$(git -C "${repo_dir}" rev-parse --verify ":${desktop_submodule}" 2>/dev/null) ||
     [[ ! -e ${desktop_checkout}/.git ]] ||

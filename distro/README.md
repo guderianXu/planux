@@ -137,7 +137,9 @@ Qwen3.8 2B Q4_K_M weights. The local build input is
 absolute path supplied as `PLANUX_TERMINAL_GGUF`. The installer verifies the
 SHA-256 digest before copying it. The private weights are excluded from Git.
 A fresh checkout needs this build input. Installed machines need no model
-download. The local server runs on demand on a per-user Unix socket.
+download. The local server runs on demand on a per-user Unix socket. It uses
+the AVX2 build when all online CPUs support the required instructions. Older
+machines and systems with unavailable CPU flags use the baseline build.
 The build verifies the input and reads the weights back from the desktop image.
 On Planux, run `bash distro/tests/terminal-ai-offline.sh` to check the installed
 commands. An optional directory selects an extracted system root. The test

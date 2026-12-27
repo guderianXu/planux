@@ -16,6 +16,8 @@ import time
 
 CORE = "/usr/libexec/plaagent-core"
 SERVER = "/usr/libexec/planux-llama-server"
+AVX2_SERVER = SERVER + "-avx2"
+AVX2_FLAGS = frozenset(("sse4_2", "avx", "avx2", "f16c", "fma", "bmi2"))
 WEIGHTS = "/usr/share/planux/ai/Qwen3.8-2B-Q4_K_M.gguf"
 LOCAL_BUDGET = {"none": 0, "low": 128, "medium": 384, "high": 768}
 
@@ -145,6 +147,20 @@ def query(sock, route, timeout, data=None):
         return json.loads(response.read(1048576))
 
 
+def local_server():
+    """Pick the accelerated build only when every online CPU exposes its full ISA."""
+    if os.access(AVX2_SERVER, os.X_OK):
+        try:
+            flags = [set(line.partition(":")[2].split())
+                     for line in Path("/proc/cpuinfo").read_text(encoding="ascii").splitlines()
+                     if line.partition(":")[0].strip() == "flags"]
+            if flags and all(AVX2_FLAGS <= cpu for cpu in flags):
+                return AVX2_SERVER
+        except (OSError, UnicodeError):
+            pass
+    return SERVER
+
+
 def local(prompt, prefs, completion=False, prefix=""):
     if not Path(WEIGHTS).is_file() or not os.access(SERVER, os.X_OK):
         raise Unavailable("本机缺少内置模型或推理程序")
@@ -158,7 +174,7 @@ def local(prompt, prefs, completion=False, prefix=""):
             query(sock, "/health", 2)
         except (FileNotFoundError, ConnectionRefusedError):
             sock.unlink(missing_ok=True)
-            args = [SERVER, "-m", WEIGHTS, "--host", str(sock), "--offline", "--no-ui",
+            args = [local_server(), "-m", WEIGHTS, "--host", str(sock), "--offline", "--no-ui",
                     "-ngl", "0", "-t", str(min(8, os.cpu_count() or 2)), "-c", "4096",
                     "--parallel", "1", "--cache-ram", "0", "--sleep-idle-seconds", "180"]
             child = subprocess.Popen(args, cwd=root, start_new_session=True, umask=0o077,
