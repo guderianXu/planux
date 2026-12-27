@@ -5,6 +5,13 @@ src=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 
+# The two desktop profiles share an image layout and its ext4 reserve.
+for iris in 0 1; do
+    bash "$src/tools/desktop-config.sh" "$iris" > "$tmp/desktop-$iris.config"
+    grep -qx BR2_TARGET_ROOTFS_EXT2_RESBLKS=2 "$tmp/desktop-$iris.config"
+    test "$(grep -c '^BR2_TARGET_ROOTFS_EXT2_RESBLKS=' "$tmp/desktop-$iris.config")" = 1
+done
+
 # The desktop package consumes a normal PlaOS checkout. A second source
 # mutation pass would invalidate both the source revision and our regressions.
 desktop_pkg=$src/package/planux-desktop-preview

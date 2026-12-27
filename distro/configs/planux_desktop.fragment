@@ -1,3 +1,6 @@
+# Keep the 7936 MiB UEFI root writable after the GPU worker and drivers land.
+# Reserve about 159 MiB for root on new media. Installed volumes are untouched.
+BR2_TARGET_ROOTFS_EXT2_RESBLKS=2
 BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_EUDEV=y
 BR2_PACKAGE_DASH=y
 BR2_PACKAGE_TAR=y

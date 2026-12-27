@@ -287,6 +287,10 @@ desktop uses Asia/Shanghai (UTC+08:00) and the existing language and keyboard
 defaults. **试用 Planux** opens a temporary desktop. The home directory and
 `/tmp` are held in memory. Log out to return to the installer. Save work to
 another device before logging out. The USB system itself remains writable.
+New desktop images reserve 2% of their ext4 blocks for root (about 159 MiB
+on the standard UEFI root). This keeps space available to normal users with
+the bundled model and GPU runtime. An in-place system upgrade does not
+change the block reserve on the installed disk.
 
 Choose **安装 Planux** to list idle internal disks. The source disk, USB,
 removable, read-only and active devices are excluded. Back up important
