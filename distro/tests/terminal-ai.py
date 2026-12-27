@@ -45,6 +45,79 @@ class Model(http.server.BaseHTTPRequestHandler):
 
 
 class CommandTest(unittest.TestCase):
+    def test_gpu_identity_and_filtering(self):
+        parse = service["parse_devices"]
+        def row(number, uid, kind="DISCRETE_GPU", name="Example GPU"):
+            return (f"GPU{number}:\n\tdeviceType = PHYSICAL_DEVICE_TYPE_{kind}\n"
+                    f"\tdeviceName = {name}\n\tdeviceUUID = {uid}\n\tdriverUUID = ignored\n")
+        first = "12345678-1234-5678-90AB-CDEF12345678"
+        key = "vulkan:" + first.lower().replace("-", "")
+        second = "b"*32
+        data = (row(0, "a"*32, "CPU", "Software") + row(1, second, "INTEGRATED_GPU")
+                + row(2, first) + row(3, first) + row(4, "0"*32)
+                + row(5, "bad") + row(6, "c"*32, name="\x1b[31mGPU"))
+        self.assertEqual(parse(data), [{"id":"vulkan:"+second, "name":"Example GPU", "index":1},
+                                       {"id":key, "name":"Example GPU", "index":2}])
+        summary = row(1, second, name="Unsupported") + row(3, first)
+        supported = "Available devices:\n  Vulkan0: Example GPU (8188 MiB, 7500 MiB free)\n"
+        outputs = [subprocess.CompletedProcess([], 0, text.encode()) for text in (summary, supported)]
+        with patch.object(os, "access", return_value=True), patch.object(subprocess, "run", side_effect=outputs):
+            self.assertEqual(service["gpu_devices"](), [{"id":key, "name":"Example GPU", "index":3}])
+        for ordinal in (0, 2, 12):
+            with patch.dict(service, gpu_devices=lambda:parse(row(ordinal, first))), \
+                 patch.dict(os.environ, GGML_VK_VISIBLE_DEVICES="0,1", VK_DRIVER_FILES="/tmp/custom"):
+                env = service["gpu_environment"](key)
+                self.assertEqual(env["GGML_VK_VISIBLE_DEVICES"], str(ordinal))
+                self.assertNotIn("VK_DRIVER_FILES", env)
+        with patch.dict(service, gpu_devices=lambda:parse(row(1, second))):
+            with self.assertRaises(service["DeviceUnavailable"]):
+                service["gpu_environment"](key)
+        for bad in ("vulkan:0", "../other", "vulkan:"+"b"*32+"/a", "cuda:1", ""):
+            with self.assertRaises(service["DeviceUnavailable"]):
+                service["gpu_socket"](Path("/tmp"), bad)
+
+    def test_worker_options_and_device_routing(self):
+        key = "vulkan:"+"f"*32
+        sock = service["gpu_socket"](Path("/tmp"), key)
+        self.assertNotEqual(sock, service["gpu_socket"](Path("/tmp"), "vulkan:"+"1"*32))
+        gpu = service["worker_args"](sock, True)
+        self.assertEqual(gpu[0], service["VULKAN_SERVER"])
+        for flag, value in (("--device","Vulkan0"),("-ngl","all"),("--split-mode","none"),
+                            ("--main-gpu","0"),("--fit","off"),("--host",str(sock))):
+            self.assertEqual(gpu[gpu.index(flag)+1],value)
+        with patch.dict(service, gpu_devices=lambda:self.fail("CPU unexpectedly probed Vulkan")):
+            args = service["worker_args"](Path("/tmp/llm.sock"))
+            self.assertEqual(args[args.index("-ngl")+1],"0")
+            self.assertNotIn("--device",args)
+        used = []
+        def local(prompt, prefs, *args):
+            used.append(prefs["inferencedevice"])
+            return "git status" if args[0] else "ok"
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ,XDG_CONFIG_HOME=temp), \
+             patch.dict(service,local=local,online=lambda *_:self.fail("no network")):
+            config = Path(temp)/"planux/ai.ini"
+            config.parent.mkdir()
+            service["request"]({"prompt":"test"})
+            config.write_text(f"[PlanuxAI]\ninferenceDevice={key}\n")
+            self.assertEqual(service["request"]({"prompt":"test","provider":"llama.cpp"})["text"],"ok")
+            self.assertEqual(ai["run"]("git sta",{"ailocalonly":"true"},True)[0],"tus")
+            config.write_text("[PlanuxAI]\ninferenceDevice=cpu\n")
+            ai["run"]("test",{"ailocalonly":"true"})
+        self.assertEqual(used,["cpu",key,key,"cpu"])
+
+    def test_unavailable_gpu_does_not_change_providers(self):
+        device = "vulkan:"+"c"*32
+        def unavailable(*_):
+            raise service["DeviceUnavailable"]("GPU missing")
+        with patch.dict(service, settings=lambda:{"inferencedevice":device}, local=unavailable,
+                        online=lambda *_:self.fail("remote fallback"), loopback=lambda *_:self.fail("loopback")):
+            with self.assertRaisesRegex(service["DeviceUnavailable"], "GPU missing"):
+                service["request"]({"prompt":"test"})
+        with patch.object(os, "access", return_value=True), \
+             patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("vulkaninfo", 5)):
+            with self.assertRaisesRegex(service["DeviceUnavailable"], "Vulkan"):
+                service["gpu_devices"]()
+
     def test_local_cpu_dispatch(self):
         select = service["local_server"]
         generic, fast = service["SERVER"], service["AVX2_SERVER"]

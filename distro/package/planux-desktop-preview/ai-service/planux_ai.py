@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import signal
 import socket
 import subprocess
@@ -17,6 +18,9 @@ import time
 CORE = "/usr/libexec/plaagent-core"
 SERVER = "/usr/libexec/planux-llama-server"
 AVX2_SERVER = SERVER + "-avx2"
+VULKAN_SERVER = SERVER + "-vulkan"
+WORKER_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+GPU_IDLE = 45
 AVX2_FLAGS = frozenset(("sse4_2", "avx", "avx2", "f16c", "fma", "bmi2"))
 WEIGHTS = "/usr/share/planux/ai/Qwen3.8-2B-Q4_K_M.gguf"
 LOCAL_BUDGET = {"none": 0, "low": 128, "medium": 384, "high": 768}
@@ -36,6 +40,62 @@ def plain(s):
 
 class Unavailable(Exception):
     pass
+
+
+class DeviceUnavailable(Unavailable):
+    """An explicit device choice must not silently fall back to another device."""
+
+
+def parse_devices(summary):
+    """Keep the physical Vulkan ordinal for this launch, and only persist the UUID."""
+    devices = {}
+    for ordinal, block in re.findall(r"^GPU([0-9]{1,4}):\s*$(.*?)(?=^GPU[0-9]+:|\Z)",
+                                     summary, re.MULTILINE | re.DOTALL):
+        fields = {k.strip(): v.strip() for line in block.splitlines() if "=" in line
+                  for k, v in [line.split("=", 1)]}
+        if fields.get("deviceType") not in ("PHYSICAL_DEVICE_TYPE_DISCRETE_GPU",
+                                             "PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU"):
+            continue
+        name = fields.get("deviceName", "")
+        uid = fields.get("deviceUUID", "").lower().replace("-", "")
+        if (not 0 < len(name) <= 256 or not name.isprintable()
+                or not re.fullmatch("[a-f0-9]{32}", uid) or uid == "0"*32):
+            continue
+        # Several ICDs can expose the same physical adapter. Show it only once.
+        key = "vulkan:" + uid
+        devices.setdefault(key, {"id": key, "name": name, "index": int(ordinal)})
+    return list(devices.values())
+
+
+def gpu_devices():
+    """Enumerate only on a settings request or a cold GPU start, never on the CPU path."""
+    if not os.access(VULKAN_SERVER, os.X_OK):
+        raise DeviceUnavailable("未安装 Vulkan 推理程序，请选择 CPU")
+
+    def probe(args):
+        reply = subprocess.run(args, env=WORKER_ENV, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4, check=True)
+        return reply.stdout.decode("utf-8", errors="replace")
+
+    try:
+        devices = parse_devices(probe(["/usr/bin/vulkaninfo", "--summary"]))
+        if not devices:
+            return []
+        # Use ggml's own capability check before allowing a manual visibility mask.
+        # Its default ordering may skip unsupported devices or duplicate drivers.
+        listing = probe([VULKAN_SERVER, "--offline", "--list-devices"])
+        names = set(re.findall(r"^\s*Vulkan[0-9]+: (.+) \([0-9]+ MiB,", listing, re.MULTILINE))
+        return [row for row in devices if row["name"] in names]
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise DeviceUnavailable("无法读取 Vulkan 显卡，请检查驱动或选择 CPU") from exc
+
+
+def gpu_environment(device):
+    for gpu in gpu_devices():
+        if gpu["id"] == device:
+            # ggml renumbers the single visible device as Vulkan0.
+            return {**WORKER_ENV, "GGML_VK_VISIBLE_DEVICES": str(gpu["index"])}
+    raise DeviceUnavailable("所选 GPU 不可用，请在终端 AI 设置中重新选择显卡或 CPU")
 
 
 def network_available():
@@ -161,27 +221,107 @@ def local_server():
     return SERVER
 
 
-def local(prompt, prefs, completion=False, prefix=""):
-    if not Path(WEIGHTS).is_file() or not os.access(SERVER, os.X_OK):
-        raise Unavailable("本机缺少内置模型或推理程序")
+def worker_args(sock, gpu=False):
+    """Pin all model layers to one adapter or disable GPU offload entirely."""
+    args = [VULKAN_SERVER if gpu else local_server(), "-m", WEIGHTS, "--host", str(sock),
+            "--offline", "--no-ui", "-t", str(min(8, os.cpu_count() or 2)), "-c", "4096",
+            "--parallel", "1", "--cache-ram", "0"]
+    if gpu:
+        return args + ["--device", "Vulkan0", "-ngl", "all", "--split-mode", "none",
+                       "--main-gpu", "0", "--fit", "off"]
+    return args + ["-ngl", "0", "--sleep-idle-seconds", "180"]
+
+
+def gpu_socket(root, device):
+    """Use a distinct, bounded Unix socket name for each validated GPU ID."""
+    if not re.fullmatch(r"vulkan:[a-f0-9]{32}", device):
+        raise DeviceUnavailable("无效的推理设备，请在终端 AI 设置中重新选择")
+    return root / ("vk-" + device[7:] + ".sock")
+
+
+@contextlib.contextmanager
+def gpu_lease(sock):
+    """Hold a shared lease throughout startup, queuing and generation."""
+    import fcntl
+    with sock.with_suffix(".use").open("a") as lease:
+        fcntl.flock(lease, fcntl.LOCK_SH)
+        try:
+            yield
+        finally:
+            os.utime(lease.fileno())
+
+
+def serve_gpu(device):
+    """Exit the whole Vulkan process after idling, releasing the driver context too."""
     import fcntl
     root = private_dir()
-    sock = root/"llm.sock"
+    sock = gpu_socket(root, device)
+    with sock.with_suffix(".owner").open("a") as owner, sock.with_suffix(".use").open("a") as lease:
+        try:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0  # Another client started it before being cancelled.
+        env = gpu_environment(device)
+        sock.unlink(missing_ok=True)
+        child = subprocess.Popen(worker_args(sock, True), cwd=root, umask=0o077, env=env,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        exited = threading.Event()
+
+        def reap():
+            child.wait()
+            exited.set()
+
+        threading.Thread(target=reap, daemon=True).start()
+        try:
+            delay = GPU_IDLE
+            while not exited.wait(delay):
+                try:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    delay = GPU_IDLE
+                    continue
+                idle = max(0, time.time() - os.fstat(lease.fileno()).st_mtime)
+                if idle >= GPU_IDLE:
+                    # Keep new requests out until this particular child has exited.
+                    return 0
+                delay = GPU_IDLE - idle
+                fcntl.flock(lease, fcntl.LOCK_UN)
+            return 1
+        finally:
+            if not exited.is_set():
+                child.terminate()
+                if not exited.wait(5):
+                    child.kill()
+                    exited.wait(2)
+            sock.unlink(missing_ok=True)
+
+
+def ensure_worker(sock, device):
+    import fcntl
+    root = sock.parent
+    gpu = device != "cpu"
     # The first request starts a per-user process. Concurrent clients reuse it.
-    with (root/"start.lock").open("a") as lock:
+    with (sock.with_suffix(".lock") if gpu else root/"start.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             query(sock, "/health", 2)
         except (FileNotFoundError, ConnectionRefusedError):
-            sock.unlink(missing_ok=True)
-            args = [local_server(), "-m", WEIGHTS, "--host", str(sock), "--offline", "--no-ui",
-                    "-ngl", "0", "-t", str(min(8, os.cpu_count() or 2)), "-c", "4096",
-                    "--parallel", "1", "--cache-ram", "0", "--sleep-idle-seconds", "180"]
+            if gpu:
+                args = [sys.executable, "-IB", __file__, "--serve-gpu", device]
+                env = {**WORKER_ENV, "XDG_RUNTIME_DIR": str(root.parent)}
+            else:
+                sock.unlink(missing_ok=True)
+                args, env = worker_args(sock), WORKER_ENV
             child = subprocess.Popen(args, cwd=root, start_new_session=True, umask=0o077,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+                                     stderr=subprocess.DEVNULL, env=env)
             for _ in range(300):
-                if child.poll() is not None:
+                if child.poll() is not None and not (gpu and child.returncode == 0):
+                    if gpu and child.returncode == 2:
+                        raise DeviceUnavailable("所选 GPU 不可用，请检查驱动或在终端 AI 设置中选择 CPU")
+                    if gpu:
+                        raise DeviceUnavailable("GPU 推理启动失败，请检查显存或在终端 AI 设置中选择 CPU")
                     raise Unavailable("本地模型启动失败")
                 try:
                     query(sock, "/health", 1)
@@ -189,7 +329,8 @@ def local(prompt, prefs, completion=False, prefix=""):
                 except (OSError, Unavailable, http.client.HTTPException):
                     time.sleep(.1)
             else:
-                child.terminate()
+                if child.poll() is None:
+                    child.terminate()
                 raise Unavailable("本地模型启动超时")
         except (Unavailable, TimeoutError):
             # A recently cancelled completion may have started the worker.
@@ -202,8 +343,19 @@ def local(prompt, prefs, completion=False, prefix=""):
                     time.sleep(.1)
             else:
                 raise Unavailable("本地模型暂时无法响应")
-    body = local_body(prompt, prefs.get("ailocaleffort", "none"), completion, prefix)
-    answer = query(sock, "/v1/chat/completions", 24 if completion else 180, body)["choices"][0]
+
+
+def local(prompt, prefs, completion=False, prefix=""):
+    if not Path(WEIGHTS).is_file() or not os.access(SERVER, os.X_OK):
+        raise Unavailable("本机缺少内置模型或推理程序")
+    root = private_dir()
+    device = prefs.get("inferencedevice", "cpu")
+    gpu = device != "cpu"
+    sock = gpu_socket(root, device) if gpu else root/"llm.sock"
+    with gpu_lease(sock) if gpu else contextlib.nullcontext():
+        ensure_worker(sock, device)
+        body = local_body(prompt, prefs.get("ailocaleffort", "none"), completion, prefix)
+        answer = query(sock, "/v1/chat/completions", 24 if completion else 180, body)["choices"][0]
     if not isinstance(answer, dict) or answer.get("finish_reason") == "length":
         raise Unavailable("本地模型回答不完整")
     return answer["message"]["content"]
@@ -269,14 +421,14 @@ def sample(make_prompt, prefs, *, prefix="", allow_remote=True, validate=None, p
                 label = "Ollama" if backend == "ollama" else "Strata"
                 routes.append((backend, label+" · "+model, model))
         if provider in ("auto", "local", "llama.cpp"):
-            routes.append(("llama.cpp", BUILTIN, ""))
+            routes.append(("llama.cpp", BUILTIN, config.get("inferencedevice", "cpu")))
     for backend, source, model in routes:
         prompt = make_prompt(source)
         try:
             if backend == "plaagent":
                 answer = online(prompt, prefs, completion)
             elif backend == "llama.cpp":
-                answer = local(prompt, prefs, completion, prefix)
+                answer = local(prompt, {**prefs, "inferencedevice": model}, completion, prefix)
             else:
                 answer = loopback(backend, model, prompt, prefs.get("ailocaleffort", "none"), completion)
             if not isinstance(answer, str):
@@ -284,7 +436,11 @@ def sample(make_prompt, prefs, *, prefix="", allow_remote=True, validate=None, p
             answer = validate(answer) if validate else plain(answer).strip()
             if answer:
                 return answer, source
-        except FAILURES:
+        except DeviceUnavailable:
+            raise
+        except FAILURES as exc:
+            if backend == "llama.cpp" and model != "cpu":
+                raise DeviceUnavailable("GPU 推理未完成，请重试或在终端 AI 设置中选择 CPU") from exc
             continue
     return "", ""
 
@@ -311,6 +467,14 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
+        if sys.argv[1:] == ["--devices"]:
+            print(json.dumps({"devices": gpu_devices()}, ensure_ascii=False))
+            sys.exit(0)
+        if len(sys.argv) == 3 and sys.argv[1] == "--serve-gpu":
+            try:
+                sys.exit(serve_gpu(sys.argv[2]))
+            except DeviceUnavailable:
+                sys.exit(2)
         raw = sys.stdin.buffer.read(131073)
         if len(raw) > 131072:
             raise ValueError()

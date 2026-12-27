@@ -2,6 +2,17 @@
 # Exercise the installed commands and real weights without the user's network,
 # home, session sockets, accounts, or running inference worker.
 set -euo pipefail
+gpu=()
+mode=cpu
+if [[ ${1:-} == --gpu ]]; then
+  shift
+  mode=gpu
+  gpu+=(--ro-bind /sys /sys)
+  for node in /dev/dri /dev/nvidia[0-9]* /dev/nvidiactl /dev/nvidia-uvm /dev/nvidia-modeset /dev/kfd; do
+    if [[ -e $node ]]; then gpu+=(--dev-bind "$node" "$node"); fi
+  done
+fi
+if (( $# > 1 )); then echo "Usage: $0 [--gpu] [root]" >&2; exit 2; fi
 root=$(realpath -- "${1:-/}")
 distro=$(cd -- "$(dirname -- "$0")/.." && pwd)
 read -r digest model < "$distro/package/planux-desktop-preview/ai-service/model.sha256"
@@ -10,15 +21,16 @@ test "$(readlink "$root/usr/bin/planux-ai")" = ../libexec/planux-ai/planux_ai.py
 ulimit -c 0
 timeout 240 bwrap --unshare-all --die-with-parent --new-session \
   --ro-bind "$root/usr" /usr --ro-bind "$root/lib" /lib --symlink lib /lib64 \
-  --proc /proc --dev /dev --tmpfs /tmp --dir /tmp/home --dir /run/test \
+  --proc /proc --dev /dev "${gpu[@]}" --tmpfs /tmp --dir /tmp/home --dir /run/test \
   --chdir /tmp/home --clearenv --setenv HOME /tmp/home --setenv LANG C.UTF-8 \
   --setenv PATH /usr/bin --setenv XDG_CONFIG_HOME /tmp/home/.config \
-  --setenv XDG_RUNTIME_DIR /run/test /usr/bin/python3 -IBu - <<'PY'
+  --setenv XDG_RUNTIME_DIR /run/test /usr/bin/python3 -IBu - "$mode" <<'PY'
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 assert not Path("/proc/net/route").read_text().splitlines()[1:]
@@ -31,11 +43,12 @@ config.mkdir(parents=True)
 pane = "a1" * 16
 os.environ["PLANUX_TERMINAL_ID"] = pane
 
-def workers():
+def workers(gpu=False):
+    names = ("planux-llama-server-vulkan",) if gpu else ("planux-llama-server", "planux-llama-server-avx2")
     result = []
     for exe in Path("/proc").glob("[0-9]*/exe"):
         try:
-            if exe.resolve().name in ("planux-llama-server", "planux-llama-server-avx2"):
+            if exe.resolve().name in names:
                 result.append((exe.parent.name, exe.resolve().name))
         except (FileNotFoundError, ProcessLookupError):
             pass
@@ -51,7 +64,7 @@ def ask(number, provider=None):
     assert "<think>" not in reply["text"]
     print(provider or "default", reply["source"], round(time.monotonic() - start, 3), "s")
 
-assert not workers()
+assert not workers() and not workers(True)
 ask(17, "local")
 worker = workers()
 assert len(worker) == 1
@@ -69,6 +82,40 @@ history = sock.parent / (pane + ".json")
 assert history.is_file() and history.stat().st_mode & 0o077 == 0
 subprocess.run(["ai", "--new"], check=True, timeout=5)
 assert not history.exists() and workers() == worker
+assert not workers(True)
+if sys.argv[1] == "gpu":
+    cfg = config / "ai.ini"
+    def choose(device):
+        cfg.write_text("[PlanuxAI]\nbackend=llama.cpp\ninferenceDevice="+device+"\n")
+
+    listing = json.loads(subprocess.check_output(["planux-ai", "--devices"], timeout=10))
+    assert listing["devices"], "No usable Vulkan device"
+    gpu = listing["devices"][0]
+    print("Selected GPU", gpu["index"], gpu["name"])
+    choose(gpu["id"])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda i: ask(i, "llama.cpp"), (3, 7)))
+    gpu_workers = workers(True)
+    assert len(gpu_workers) == 1 and workers() == worker
+    proc = Path("/proc") / gpu_workers[0][0]
+    assert ("GGML_VK_VISIBLE_DEVICES="+str(gpu["index"])).encode() in (proc / "environ").read_bytes().split(b"\0")
+    gpu_sock = sock.parent / ("vk-" + gpu["id"].split(":")[1] + ".sock")
+    assert gpu_sock.is_socket() and gpu_sock.stat().st_mode & 0o077 == 0
+    answer = subprocess.check_output(["ai", "只用阿拉伯数字回答，12加18等于几？"], text=True, timeout=90)
+    assert "30" in answer and workers(True) == gpu_workers, answer
+    assert subprocess.check_output(["ai", "--complete"], input="git sta", text=True, timeout=45).strip() == "tus"
+    choose("vulkan:" + "0"*32)
+    missing = subprocess.run(["planux-ai"], input=b'{"prompt":"test"}', capture_output=True, timeout=15)
+    assert missing.returncode == 1 and "GPU" in json.loads(missing.stdout)["error"]
+    choose("cpu")
+    ask(10)
+    assert workers() == worker
+    deadline = time.monotonic() + 65
+    while (workers(True) or gpu_sock.exists()) and time.monotonic() < deadline:
+        time.sleep(1)
+    assert not workers(True) and not gpu_sock.exists()
+    assert workers() == worker
+    print("Single-adapter inference, missing GPU, CPU reselection and idle GPU teardown passed")
 for table in ("tcp", "tcp6", "udp", "udp6"):
     path = Path("/proc/net") / table
     assert not path.exists() or not path.read_text().splitlines()[1:], table

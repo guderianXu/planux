@@ -131,8 +131,9 @@ accepts a word and Esc dismisses it. Enter submits only the typed line.
 Ctrl+Shift+I opens AI settings for provider order, model, effort and completion.
 See the [terminal integration notes](../3rdparty/plaos/linux-desktop/docs/terminal-assistant.md).
 
-The desktop package builds a CPU-only llama.cpp server and includes the tested
-Qwen3.8 2B Q4_K_M weights. The local build input is
+The desktop package builds CPU and Vulkan variants of llama.cpp and includes
+the tested Qwen3.8 2B Q4_K_M weights. Install `glslc` on the build host, or
+set `PLANUX_GLSLC` to its absolute executable path. The local build input is
 `.private/terminal-ai/Qwen3.8-2B-Q4_K_M.gguf` in the Planux checkout, or the
 absolute path supplied as `PLANUX_TERMINAL_GGUF`. The installer verifies the
 SHA-256 digest before copying it. The private weights are excluded from Git.
@@ -140,11 +141,16 @@ A fresh checkout needs this build input. Installed machines need no model
 download. The local server runs on demand on a per-user Unix socket. It uses
 the AVX2 build when all online CPUs support the required instructions. Older
 machines and systems with unavailable CPU flags use the baseline build.
+The CPU path is the default and does not initialize Vulkan.
 The build verifies the input and reads the weights back from the desktop image.
 On Planux, run `bash distro/tests/terminal-ai-offline.sh` to check the installed
 commands. An optional directory selects an extracted system root. The test
 uses a disposable home and network namespace, loads the bundled weights,
 and checks cold and concurrent requests, completion and history clearing.
+On a machine with a supported GPU, add `--gpu` before the optional directory.
+This exposes the graphics devices and read-only sysfs to the isolated test.
+It also checks GPU startup, device selection, a missing GPU, CPU reuse and
+idle GPU process exit.
 
 ### Shared AI inference
 
@@ -169,7 +175,20 @@ Ollama uses its own model settings.
 
 Use the terminal AI settings to select the shared local backend. This writes
 `[PlanuxAI]` in `$XDG_CONFIG_HOME/planux/ai.ini` (default `~/.config/planux/ai.ini`).
-The default `backend=llama.cpp` needs no external service. Optional
+The default `backend=llama.cpp` needs no external service. Under
+**终端 → AI 设置** (Ctrl+Shift+I), choose **仅本地**, **内置 Qwen3.8 2B**
+and **内置模型推理设备** to run the next request on CPU or a specific GPU.
+Other routing choices keep their normal provider priority. This setting only
+controls the bundled model, including its inline predictions and fallback use.
+Use `planux-ai --devices` to list compatible Vulkan adapters. The per-user
+`inferenceDevice` value is `cpu` or `vulkan:` followed by the 32 lowercase
+hexadecimal digits of the physical device UUID. Device numbers can change
+across boots. A missing GPU produces an error and keeps the saved choice.
+Select CPU explicitly to resume local inference without that device.
+Requests already in flight finish on their original device. The GPU worker
+exits after 45 idle seconds to release both the model and its driver context.
+
+Optional
 `backend=ollama` requires `ollamaModel` with an installed model name and
 a running local server on port 11434. Optional `backend=strata` uses its
 running model on port 8080. Both use `127.0.0.1/v1/chat/completions` on the
