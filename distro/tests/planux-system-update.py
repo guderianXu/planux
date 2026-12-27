@@ -2,8 +2,10 @@
 """No real EFI, disk, or privileged operations. Optional private namespace exercise."""
 from pathlib import Path
 from contextlib import nullcontext
+import hashlib
 import os
 import runpy
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -102,6 +104,240 @@ class Slots(unittest.TestCase):
     def boot(self):
         self.fw.values.update(BootNext=[], BootCurrent=['0005'])
         self.info.update(active=self.slot.name, kernel='new')
+
+    def panel_trial(self):
+        """Boot the already confirmed kernel via a create-only panel test entry."""
+        self.info.update(root=str(uuid.uuid4()), esp=str(uuid.uuid4()))
+        self.meta.update(root=self.info['root'], esp=self.info['esp'],
+                         loader=rf'\EFI\Planux\update-{self.slot.name}.efi')
+        U['persist'](self.slot, self.meta, 'staged')
+        self.step('trial')
+        self.boot()
+        self.step('confirm', True)
+        self.fw.values['BootCurrent'] = ['0006']
+        self.display_option = 'video=eDP-1:1920x1080@144'
+        self.base_args = ('root=PARTUUID=' + self.info['root'] + ' rw noresume init='
+                          + str(self.slot / 'boot') + ' acpi_backlight=native')
+        self.cmdline = self.root / 'cmdline'
+        self.cmdline.write_text(self.base_args + ' ' + self.display_option)
+        self.drm = self.root / 'drm'
+        self.panel = self.drm / 'card7-eDP-1'
+        self.panel.mkdir(parents=True)
+        (self.panel / 'status').write_text('connected\n')
+        (self.panel / 'enabled').write_text('enabled\n')
+        (self.panel / 'modes').write_text('1920x1080\n1920x1080\n')
+        self.edid = b'\x00\xff\xff\xff\xff\xff\xff\x00' + bytes(119) + b'\x06'
+        (self.panel / 'edid').write_bytes(self.edid)
+        self.gpu = self.drm / 'card7/device'
+        self.gpu.mkdir(parents=True)
+        (self.gpu / 'vendor').write_text('0x10de\n')
+        (self.gpu / 'device').write_text('0x28e0\n')
+        (self.gpu / 'driver').symlink_to(self.drm / 'nvidia')
+        (self.drm / 'nvidia').mkdir()
+        self.paths = uuid.UUID(self.info['esp']).bytes_le + (self.meta['loader'] + '\0').encode('utf-16le')
+        self.efi = self.root / 'efivars'
+        self.efi.mkdir()
+        self.write_entry('0005', 'Planux-', self.base_args)
+        self.write_entry('0006', 'Planux-144Hz-once-', self.cmdline.read_text())
+        real = object.__new__(U['Firmware'])
+        real.info = self.info
+        self.fw.read = real.read
+        self.fw.on_disk = lambda n, *args: b'previous' if n == '0004' else real.on_disk(n, *args)
+        scope = patch.dict(ENV, EFI=self.efi, DRM=self.drm, CMDLINE=self.cmdline,
+                           STORE=self.slot.parent)
+        scope.start()
+        self.addCleanup(scope.stop)
+
+    def write_entry(self, number, prefix, options, paths=None, flags=1):
+        path = self.paths if paths is None else paths
+        entry = struct.pack('<IH', flags, len(path)) + (prefix + self.slot.name + '\0').encode('utf-16le')
+        variable = self.efi / ('Boot' + number + U['Firmware'].suffix)
+        variable.write_bytes(b'attr' + entry + path + options.encode('utf-16le'))
+
+    def test_confirm_display_preserves_original_and_restores_without_switching_system(self):
+        self.panel_trial()
+        before = [self.fw.read('Boot'+key) for key in ('0005', '0006')]
+        try:
+            result = self.step('confirm-panel', True)
+        except ValueError as exc:
+            self.fail(f'The verified display-only boot was rejected: {exc}')
+        self.assertEqual(result['entry'], '0006')
+        self.assertEqual(result['phase'], 'confirmed')
+        self.assertEqual(result['panel']['edid'], hashlib.sha256(self.edid).hexdigest())
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0006', '0005', '0004', '0002'])
+        self.assertEqual([self.fw.read('Boot'+key) for key in ('0005', '0006')], before)
+        self.assertFalse(self.fw.numbers('BootNext'))
+        restored = self.step('rollback-panel')
+        self.assertEqual(restored['entry'], '0005')
+        self.assertEqual(restored['phase'], 'confirmed')
+        self.assertNotIn('panel', restored)
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0005', '0004', '0002'])
+
+    def test_display_requires_unchanged_running_resume(self):
+        self.panel_trial()
+        target = dict(offset=7901234, inode=11, size=68 << 30)
+        meta = U['load'](self.slot / 'meta.json')
+        meta['hibernate'] = target
+        U['save'](self.slot / 'meta.json', meta)
+        base = self.base_args.replace('noresume', 'resume=PARTUUID=' + self.info['root']
+                                      + ' resume_offset=7901234 resumewait')
+        self.write_entry('0005', 'Planux-', base)
+        self.write_entry('0006', 'Planux-144Hz-once-', base + ' ' + self.display_option)
+        self.cmdline.write_text(base + ' ' + self.display_option)
+        with patch.dict(ENV, resume_file=lambda: dict(target, offset=2),
+                        verify_running_resume=lambda m: None), self.assertRaises(ValueError):
+            self.step('confirm-panel', True)
+        with patch.dict(ENV, resume_file=lambda: target,
+                        verify_running_resume=lambda m: U['require'](False, 'unarmed')), self.assertRaises(ValueError):
+            self.step('confirm-panel', True)
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0005', '0004', '0002'])
+        with patch.dict(ENV, resume_file=lambda: target, verify_running_resume=lambda m: None):
+            result = self.step('confirm-panel', True)
+        self.assertEqual(result['hibernate'], target)
+        self.assertTrue(U['boot_arguments'](result).endswith(' acpi_backlight=native ' + self.display_option))
+        self.assertIn(' resume_offset=7901234 resumewait ', U['boot_arguments'](result))
+
+    def test_display_does_not_replace_whole_slot_rollback(self):
+        self.panel_trial()
+        self.step('confirm-panel', True)
+        self.assertEqual(self.step('rollback')['phase'], 'rolled-back')
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0004', '0002'])
+
+    def test_display_confirmation_rejects_foreign_changes(self):
+        self.panel_trial()
+        correct = self.cmdline.read_text()
+        for changed in (correct + ' noresume', correct + ' init=/other', correct + ' ' + self.display_option,
+                        correct.replace('@144', '@60'), correct.replace('eDP-1', 'DP-1')):
+            with self.subTest(args=changed):
+                self.write_entry('0006', 'Planux-144Hz-once-', changed)
+                with self.assertRaises(ValueError):
+                    self.step('confirm-panel', True)
+        for path, flags in [(self.paths + b'x', 1), (self.paths, 3), (self.paths, 0)]:
+            self.write_entry('0006', 'Planux-144Hz-once-', correct, path, flags)
+            with self.assertRaises(ValueError):
+                self.step('confirm-panel', True)
+        self.write_entry('0006', 'Planux-144Hz-once-', correct)
+        with self.assertRaises(ValueError):
+            self.step('confirm-panel', False)
+        for name, value in [('BootCurrent', ['0005']), ('BootNext', ['0006']),
+                            ('BootOrder', ['0005', '0002', '0004'])]:
+            with patch.dict(self.fw.values, {name: value}), self.assertRaises(ValueError):
+                self.step('confirm-panel', True)
+        self.cmdline.write_text(self.base_args)
+        with self.assertRaises(ValueError):
+            self.step('confirm-panel', True)
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0005', '0004', '0002'])
+        self.assertEqual(U['load'](self.slot / 'meta.json')['entry'], '0005')
+
+    def test_display_promotion_retries_only_its_own_interrupted_order_write(self):
+        self.panel_trial()
+        self.fw.fail = True
+        with self.assertRaises(OSError):
+            self.step('confirm-panel', True)
+        self.fw.fail = False
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0006', '0005', '0004', '0002'])
+        with patch.dict(self.fw.values, BootOrder=['0006', '0005', '0002', '0004']):
+            with self.assertRaises(ValueError):
+                self.step('confirm-panel', True)
+        self.assertEqual(self.step('confirm-panel', True)['entry'], '0006')
+        self.fw.fail = True
+        with self.assertRaises(OSError):
+            self.step('rollback-panel')
+        self.fw.fail = False
+        self.assertEqual(self.step('rollback-panel')['entry'], '0005')
+
+    def test_display_inheritance_is_bound_to_the_verified_route(self):
+        self.panel_trial()
+        meta = self.step('confirm-panel', True)
+        self.assertTrue(U['boot_arguments'](meta).endswith(' acpi_backlight=native ' + self.display_option))
+        self.assertNotIn('video=', U['boot_arguments'](self.meta))
+        self.assertEqual(U['inherited_panel'](meta), meta['panel'])
+        changed = self.edid[:8] + bytes([1]) + self.edid[9:-1] + bytes([5])
+        for path, content in ((self.panel/'edid',changed), (self.panel/'edid',self.edid[:127]),
+                              (self.gpu/'device',b'0x1234'), (self.panel/'status',b'disconnected'),
+                              (self.panel/'modes',b'1366x768'), (self.cmdline, self.base_args.encode())):
+            with self.subTest(file=path.name):
+                original = path.read_bytes()
+                path.write_bytes(content)
+                self.assertIsNone(U['inherited_panel'](meta))
+                path.write_bytes(original)
+        self.gpu.rename(self.drm/'card7/old-device')
+        self.assertIsNone(U['inherited_panel'](meta))
+        with self.assertRaises(ValueError):
+            U['boot_arguments'](meta)
+
+    def test_next_slot_only_inherits_the_verified_panel_option(self):
+        self.panel_trial()
+        previous = self.step('confirm-panel', True)
+        self.cmdline.write_text(self.cmdline.read_text() + ' private_test_setting=do-not-copy')
+        self.fw.values['BootCurrent'] = ['0006']
+
+        def extract(slot, image, expected):
+            (slot / 'system').mkdir()
+            return dict(kernel='next')
+
+        def create_entry(program, flag, *args):
+            self.assertEqual((program, flag), ('efibootmgr', '-C'))
+            self.assertEqual(args[args.index('-l')+1], nxt['loader'])
+            entry = (struct.pack('<IH', 1, len(self.paths)) +
+                     (args[args.index('-L')+1] + '\0').encode('utf-16le') + self.paths +
+                     args[args.index('-u')+1].encode('utf-16le'))
+            (self.efi / ('Boot0007'+U['Firmware'].suffix)).write_bytes(b'attr' + entry)
+
+        with patch.dict(ENV, prepare=extract), patch.object(os, 'sync'):
+            nxt = U['stage'](self.info, self.fw, None, None)
+        self.assertEqual(nxt['panel'], previous['panel'])
+        self.assertNotIn('panel_base', nxt)
+        self.assertEqual(nxt['order'][:2], ['0006', '0005'])
+        fw = object.__new__(U['Firmware'])
+        fw.info = dict(self.info, disk='/dev/test', partition='1')
+        self.paths = uuid.UUID(self.info['esp']).bytes_le + (nxt['loader']+'\0').encode('utf-16le')
+        with patch.dict(ENV, run=create_entry):
+            self.assertEqual(fw.create(nxt), '0007')
+        data = self.fw.read('Boot0007')
+        options = ('root=PARTUUID=' + self.info['root'] + ' rw noresume init='
+                   + str(self.slot.parent / nxt['id'] / 'boot')
+                   + ' acpi_backlight=native video=eDP-1:1920x1080@144')
+        self.assertTrue(data.endswith(options.encode('utf-16le')))
+        self.assertNotIn('private_test_setting'.encode('utf-16le'), data)
+        self.assertNotIn(self.slot.name.encode('utf-16le'), data)
+        (self.panel / 'edid').write_bytes(b'bad')
+        with patch.dict(ENV, prepare=extract), patch.object(os, 'sync'):
+            changed = U['stage'](self.info, self.fw, None, None)
+        self.assertNotIn('panel', changed)
+        self.assertNotIn('video=', U['boot_arguments'](changed))
+
+    def test_pending_display_change_blocks_another_upgrade(self):
+        self.panel_trial()
+        self.fw.fail = True
+        with self.assertRaises(OSError):
+            self.step('confirm-panel', True)
+        with self.assertRaises(ValueError):
+            U['check_recovery'](self.info, self.fw, True, None)
+
+    def test_reboot_into_original_can_cancel_an_interrupted_display_promotion(self):
+        self.panel_trial()
+        with patch.object(self.fw, 'reorder', side_effect=OSError('power loss before write')):
+            with self.assertRaises(OSError):
+                self.step('confirm-panel', True)
+        self.fw.values['BootCurrent'] = ['0005']
+        self.cmdline.write_text(self.base_args)
+        try:
+            result = self.step('rollback-panel')
+        except ValueError as exc:
+            self.fail(f'Recovery on the original boot entry failed: {exc}')
+        self.assertNotIn('panel_change', result)
+        self.assertNotIn('panel', result)
+        self.assertEqual(result['entry'], '0005')
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0005', '0004', '0002'])
+
+    def test_display_cannot_restore_a_replaced_firmware_entry(self):
+        self.panel_trial()
+        self.step('confirm-panel', True)
+        self.write_entry('0005', 'Planux-', self.base_args + ' noresume')
+        with self.assertRaises(ValueError):
+            self.step('rollback-panel')
+        self.assertEqual(self.fw.numbers('BootOrder'), ['0006', '0005', '0004', '0002'])
 
     def test_recovery_choice_is_explicit_and_slot_bound(self):
         check = U['check_recovery']

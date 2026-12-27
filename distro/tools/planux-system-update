@@ -22,6 +22,9 @@ STORE = Path('/.planux-updates')
 HIBERNATE = Path('/.planux-hibernate')
 ETC = Path('/etc')
 EFI = Path('/sys/firmware/efi/efivars')
+DRM = Path('/sys/class/drm')
+CMDLINE = Path('/proc/cmdline')
+PANEL_VIDEO = 'video=eDP-1:1920x1080@144'
 SYSTEM = ('bin', 'sbin', 'lib', 'libexec', 'usr')
 MIB = 1 << 20
 GIB = 1024 * MIB
@@ -580,6 +583,64 @@ def private_mounts():
     require(not (os.statvfs(EFI).f_flag & os.ST_RDONLY), 'UEFI 变量只读')
 
 
+def panel_identity():
+    """Bind an explicit opt-in to the internal panel and its scanout GPU, not card numbers."""
+    try:
+        outputs = [p for p in DRM.glob('card*-eDP-1')
+                   if (p / 'status').read_text().strip() == 'connected']
+        if len(outputs) != 1:
+            return None
+        panel = outputs[0]
+        gpu = DRM / panel.name.split('-')[0] / 'device'
+        edid = (panel / 'edid').read_bytes()
+        if (not edid.startswith(b'\0\xff\xff\xff\xff\xff\xff\0') or len(edid) < 128
+                or len(edid) != 128 * (1 + edid[126])
+                or any(sum(edid[i:i+128]) % 256 for i in range(0, len(edid), 128))
+                or (panel / 'enabled').read_text().strip() != 'enabled'
+                or '1920x1080' not in (panel / 'modes').read_text().splitlines()
+                or (gpu / 'driver').resolve(strict=True).name != 'nvidia'
+                or (gpu / 'vendor').read_text().strip() != '0x10de'):
+            return None
+        device = (gpu / 'device').read_text().strip()
+        if re.fullmatch('0x[0-9a-f]{4}', device):
+            return dict(edid=hashlib.sha256(edid).hexdigest(), nvidia=device, option=PANEL_VIDEO)
+    except OSError:
+        pass
+    return None
+
+
+def running_panel():
+    video = [s for s in CMDLINE.read_text().split() if s.startswith('video=')]
+    return panel_identity() if video == [PANEL_VIDEO] else None
+
+
+def inherited_panel(previous):
+    if previous.get('panel') and previous.get('phase') == 'confirmed' and previous['panel'] == running_panel():
+        return previous['panel']
+    return None
+
+
+def boot_arguments(meta):
+    # Never copy arbitrary kernel options from the previous slot or from metadata.
+    options = [x for x in CMDLINE.read_text().split()
+               if re.fullmatch('acpi_backlight=(native|vendor|video|none)', x)]
+    if meta.get('panel'):
+        require(meta['panel'] == running_panel(), '已确认的内屏或启动参数已变化，请重新暂存')
+        options.append(PANEL_VIDEO)
+    return ' '.join([f"root=PARTUUID={meta['root']}", 'rw', *resume_options(meta),
+                     f"init={STORE}/{meta['id']}/boot", *options])
+
+
+def load_option(raw):
+    """Split EFI_LOAD_OPTION at a UTF-16 boundary. Compare the device path byte for byte."""
+    require(raw and len(raw) >= 8, 'EFI 启动项过短')
+    flags, length = struct.unpack_from('<IH', raw)
+    end = next((p for p in range(6, len(raw)-1, 2) if raw[p:p+2] == b'\0\0'), None)
+    require(end is not None and length and end + 2 + length <= len(raw), 'EFI 启动项格式错误')
+    start = end + 2
+    return (flags, raw[6:end].decode('utf-16-le'), raw[start:start+length], raw[start+length:])
+
+
 class Firmware:
     suffix = '-8be4df61-93ca-11d2-aa0d-00e098032b8c'
 
@@ -640,11 +701,7 @@ class Firmware:
 
     def create(self, meta):
         label = 'Planux-' + meta['id']
-        # Retain the laptop's tested backlight override, never reuse root/init.
-        options = [x for x in Path('/proc/cmdline').read_text().split()
-                   if re.fullmatch('acpi_backlight=(native|vendor|video|none)', x)]
-        cmdline = ' '.join([f"root=PARTUUID={meta['root']}", 'rw', *resume_options(meta),
-                            f"init={STORE}/{meta['id']}/boot", *options])
+        cmdline = boot_arguments(meta)
         def matches():
             return [p.name[4:8] for p in EFI.glob('Boot????' + self.suffix)
                     if self.read(p.name[:8])[6:].startswith((label + '\0').encode('utf-16-le'))]
@@ -653,8 +710,8 @@ class Firmware:
                 '-L', label, '-l', meta['loader'], '-u', cmdline)
         ids = matches()
         require(len(ids) == 1, '无法唯一识别新启动项')
-        self.on_disk(ids[0], meta['loader'])
-        require(cmdline.encode('utf-16-le') in self.read('Boot' + ids[0]), '启动参数写入失败')
+        entry = self.on_disk(ids[0], meta['loader'])
+        require(load_option(entry)[3] == cmdline.encode('utf-16-le'), '启动参数写入失败')
         return ids[0]
 
     def schedule(self, number):
@@ -721,6 +778,7 @@ def check_recovery(info, fw, verified, accepted_slot):
         return
     previous = load(STORE / active / 'meta.json')
     require(previous['phase'] == 'confirmed', '当前版本尚未确认')
+    require('panel_change' not in previous, '请先完成上次内屏设置操作')
     if accepted_slot:
         require((previous['id'], previous['root'], previous['esp'], previous['kernel']) ==
                 (active, info['root'], info['esp'], info['kernel'])
@@ -747,7 +805,11 @@ def stage(info, fw, image, expected, accepted_slot=None, hibernate_file=False):
     slot.mkdir(mode=0o700)
     persist(slot, {'id': ident}, 'preparing')
     meta = prepare(slot, image, expected)
-    previous = load(STORE / info['active'] / 'meta.json').get('hibernate') if info['active'] else None
+    source = load(STORE / info['active'] / 'meta.json') if info['active'] else {}
+    previous = source.get('hibernate')
+    panel = inherited_panel(source)
+    if panel:
+        meta['panel'] = panel
     if hibernate_file or previous:
         meta['hibernate'] = prepare_resume(previous)
     shutil.copyfile(HELPER, slot / 'boot')
@@ -760,11 +822,90 @@ def stage(info, fw, image, expected, accepted_slot=None, hibernate_file=False):
     persist(slot, meta, 'staged')
     return meta
 
+
+def switch_panel(slot, info, fw, meta, action, healthy):
+    """Promote just a verified video option, or put the original EFI entry back first."""
+    undo = action == 'rollback-panel'
+    require(meta['phase'] == 'confirmed' and info['active'] == slot.name and
+            info['kernel'] == meta['kernel'] and (undo or healthy) and not fw.numbers('BootNext'),
+            '仅可调整已登录验收的当前正式版本，不能有其他一次性启动计划')
+    require(meta['loader'] == rf'\EFI\Planux\update-{slot.name}.efi' and
+            digest(regular(slot / 'boot')) == meta['bootstrap'], '版本引导程序已变化')
+    current = fw.numbers('BootCurrent')
+    require(len(current) == 1, '无法确认当前启动项')
+    pending = meta.get('panel_change', {})
+    cancel = undo and pending.get('action') == 'confirm-panel'
+    if undo:
+        saved = pending['base'] if cancel else meta.get('panel_base')
+        require(saved, '此版本没有保留的原内屏启动项')
+        original, target = saved['entry'], pending['target'] if cancel else meta['entry']
+        require(current[0] in (original, target), '当前启动项不属于本次显示设置')
+    else:
+        require(not meta.get('panel'), '已启用内屏启动设置')
+        original, target = meta['entry'], current[0]
+    old = [original, *meta['order']]
+    require(target not in old, '需先从独立的一次性显示启动项启动')
+    new = [target, *old]
+    source, dest = (new, old) if undo else (old, new)
+    a = fw.on_disk(original, meta['loader'])
+    b = fw.on_disk(target, meta['loader'])
+    base = dict(entry=original, original=hashlib.sha256(a).hexdigest(), tested=hashlib.sha256(b).hexdigest())
+    if undo:
+        require(base == saved, '原启动项或显示启动项已变化')
+    else:
+        identity = running_panel()
+        require(identity, '当前内屏或启动显示模式无法核实')
+        flags, label, path, params = load_option(a)
+        args = boot_arguments(meta)
+        require(label == 'Planux-' + slot.name and params == args.encode('utf-16-le') and
+                load_option(b) == (flags, 'Planux-144Hz-once-' + slot.name, path,
+                                   (args + ' ' + PANEL_VIDEO).encode('utf-16-le')),
+                '一次性启动项与原启动项的差异超出显示设置')
+    if meta.get('hibernate'):
+        require(resume_file() == meta['hibernate'], '休眠文件已变化')
+        verify_running_resume(meta)
+    ensure_loader(slot, info, meta, False, fw)
+    # Both entries start the very same confirmed kernel and swap target.
+    # Keep phase and hibernation authorization intact even if power is lost.
+    intent = dict(action='confirm-panel' if cancel else action, base=base, target=target)
+    if not undo:
+        intent['panel'] = identity
+    elif cancel:
+        intent['panel'] = pending['panel']
+    order = fw.numbers('BootOrder')
+    if 'panel_change' in meta:
+        require(pending == intent and order in (source, dest), '显示设置事务或固件顺序已变化')
+    else:
+        require(order == source, '原启动顺序已发生变化')
+        meta['panel_change'] = intent
+        save(slot / 'meta.json', meta)
+    require(fw.numbers('BootOrder') == order and not fw.numbers('BootNext') and
+            fw.on_disk(original, meta['loader']) == a and fw.on_disk(target, meta['loader']) == b,
+            '写入前内屏启动项已变化')
+    if order != dest:
+        fw.reorder(dest)
+    require(fw.numbers('BootOrder') == dest and not fw.numbers('BootNext') and
+            fw.on_disk(original, meta['loader']) == a and fw.on_disk(target, meta['loader']) == b,
+            '内屏启动项回读不一致')
+    if undo:
+        meta.pop('panel_base', None)
+        meta.pop('panel', None)
+    else:
+        meta.update(panel=identity, panel_base=base)
+    meta.pop('panel_change')
+    meta['entry'] = dest[0]
+    save(slot / 'meta.json', meta)
+    return meta
+
+
 def transition(slot, info, fw, action, healthy=False):
     meta = load(slot / 'meta.json')
     phase = meta['phase']
     require(meta['id'] == slot.name and phase != 'preparing', '未完成的暂存不能激活')
     require((info['root'], info['esp']) == (meta['root'], meta['esp']), '机器分区身份发生变化')
+    if action in ('confirm-panel', 'rollback-panel'):
+        return switch_panel(slot, info, fw, meta, action, healthy)
+    require('panel_change' not in meta, '请先完成上次内屏设置操作')
     old = meta['order']
     fw.on_disk(old[0])
     order, pending = fw.numbers('BootOrder'), fw.numbers('BootNext')
@@ -793,15 +934,18 @@ def transition(slot, info, fw, action, healthy=False):
         return meta
     require('entry' in meta, '没有已安排的启动项')
     entry = meta['entry']
+    leading = [entry]
+    if meta.get('panel_base'):
+        leading.append(meta['panel_base']['entry'])
     # Some firmware drops legacy BBS placeholders on the first EFI boot.
     # Only prune vanished variables, never a disabled or reordered entry.
     # Keep the recovery entry mandatory and preserve the original for audit.
-    if order not in (old, [entry, *old]) and current == [entry] and not pending:
+    if order not in (old, [*leading, *old]) and current == [entry] and not pending:
         surviving = [old[0], *(n for n in old[1:] if fw.read('Boot' + n) is not None)]
-        require(order in (surviving, [entry, *surviving]), '固件启动项顺序已变化')
+        require(order in (surviving, [*leading, *surviving]), '固件启动项顺序已变化')
         meta.setdefault('original_order', old)
         meta['order'] = old = surviving
-    new = [entry, *old]
+    new = [*leading, *old]
     require(order in (old, new) and pending in ([], [entry]), '启动顺序已被其他程序修改')
     fw.on_disk(entry, meta['loader'])
     if action == 'confirm':
@@ -809,6 +953,8 @@ def transition(slot, info, fw, action, healthy=False):
                 and current == [entry] and info['active'] == slot.name and info['kernel'] == meta['kernel'],
                 '需要从指定试用版本启动并确认健康检查')
         require(order == old or phase == 'confirming', '试启动期间默认项已变化')
+        if meta.get('panel'):
+            require(meta['panel'] == running_panel(), '内屏试启动参数或设备已变化')
         if meta.get('hibernate'):
             require(resume_file() == meta['hibernate'], '休眠文件在试启动后发生变化')
             verify_running_resume(meta)
@@ -889,7 +1035,8 @@ def manage(args):
         fd = os.open('/run/planux-sleep.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, 'r+') as sleep_lock:
             fcntl.flock(sleep_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return transition(directory(STORE / args.id), info, fw, args.command,
+            action = args.command + ('-panel' if getattr(args, 'panel_144', False) else '')
+            return transition(directory(STORE / args.id), info, fw, action,
                               args.command == 'confirm' and args.verified and health(info))
 
 
@@ -917,6 +1064,8 @@ def main():
         p.add_argument('id', help='由 stage 返回的 16 位版本 ID')
         if name == 'confirm':
             p.add_argument('--verified', action='store_true', help='已手动确认登录、项目、配置、网络和显卡正常')
+        if name in ('confirm', 'rollback'):
+            p.add_argument('--panel-144', action='store_true', help='只登记或撤销当前正式版本实测的 144 Hz 内屏启动项')
     args = parser.parse_args()
     try:
         if args.command == 'check':
