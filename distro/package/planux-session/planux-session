@@ -61,20 +61,14 @@ cleanup()
 }
 trap cleanup EXIT
 trap 'exit 0' HUP INT TERM
-for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    if [ -S "$SEATD_SOCK" ]; then
-        /usr/sbin/planux-desktopd &
-        menu_pid=$!
-        for attempt in 1 2 3; do
-            [ -S /run/planux-desktop/control.sock ] && break
-            kill -0 "$menu_pid" 2>/dev/null || break
-            sleep 1
-        done
-        /usr/libexec/planux-start-session
-        exit
-    fi
-    kill -0 "$seat_pid" 2>/dev/null || break
-    sleep 1
-done
-echo 'Planux: seatd did not start for the desktop session' >&2
-exit 1
+if ! /usr/libexec/planux-start-session --wait-socket "$SEATD_SOCK" "$seat_pid" 10000; then
+    echo 'Planux: seatd did not start for the desktop session' >&2
+    exit 1
+fi
+/usr/sbin/planux-desktopd &
+menu_pid=$!
+# The menu broker is optional. Its absence must not block the desktop.
+if ! /usr/libexec/planux-start-session --wait-socket /run/planux-desktop/control.sock "$menu_pid" 3000; then
+    echo 'Planux: desktop menu control unavailable' >&2
+fi
+/usr/libexec/planux-start-session

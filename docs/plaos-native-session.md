@@ -244,6 +244,17 @@ Plaos 通过 Wayland `text-input-v3` 接收应用的输入请求，由项目自�
 
 ## 首帧和回退
 
+认证成功并交还设备后，`planux-session` 用 `planux-start-session --wait-socket`
+等待 seatd 和桌面菜单服务。优先以 inotify 观察目录并通过 pidfd 监听服务退出，
+每次通知都重新确认路径确实是本地套接字。目录还未建立或内核不支持监听时用短轮询兜底。
+seatd 未能在 10 秒内就绪会中止此会话。菜单服务退出或在 3 秒内仍未就绪时继续启动桌面。
+
+原生合成器在第一次映射桌面前可显示登录页的系统背景。锁屏或桌面映射后立即移除，
+不复制登录界面的帧。桌面与顶栏的首帧都提交后才发起部分后台刷新及登录项调度。
+`plaos/shell-render.json` 中的 `waitingForDesktopFrames` 表示是否还在等两扇窗口，
+各窗口的 `firstSubmittedNsFromShellInit` 是从 Shell 渲染运行时初始化到 Qt 首次提交的纳秒数。
+核对时应按本次会话 PID 关联。认证、显卡接管、首帧提交、物理显示和轮询确认分别计时。
+
 `doctor` 读取共享运行目录的 `renderer.status`。原生启动成功时其中包含
 `desktop=plaos` 和 `reason=native-ready`。同目录下的 `plaos/` 保存窗口、
 平台、Shell 和 Vulkan 状态。启动器核对本次进程、桌面与顶栏映射、提交帧和
