@@ -23,6 +23,7 @@ g++ -std=c++17 -fPIC -DPLANUX_SEATD -DPLANUX_TEST_DISPLAYS -I. -Wall -Wextra \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     "$root"/distro/tests/plaos-{seat,displays}.cpp logind_bridge.cpp seat_session.cpp moc_*.cpp \
     drm_output.cpp drm_mode_selection.cpp damage_copy.cpp display_group.cpp \
+    -Wl,--wrap=drmModeGetCrtc,--wrap=drmModeGetEncoder \
     -Wl,--wrap=drmModeGetPlaneResources,--wrap=drmModeGetPlane \
     -Wl,--wrap=drmModeGetPropertyBlob \
     -Wl,--wrap=drmModeCreatePropertyBlob,--wrap=drmModeDestroyPropertyBlob \
@@ -31,4 +32,4 @@ g++ -std=c++17 -fPIC -DPLANUX_SEATD -DPLANUX_TEST_DISPLAYS -I. -Wall -Wextra \
     -Wl,--wrap=drmSetClientCap,--wrap=drmModeObjectGetProperties,--wrap=drmModeGetProperty,--wrap=drmModeAtomicCommit \
     $(pkg-config --cflags --libs Qt6Core Qt6DBus Qt6Gui libdrm) -o displays
 ./displays
-echo 'Plaos dock memory, mixed-Hz flips, VRR readback, fallback, PRIME and layout passed'
+echo 'Plaos verified lock-panel reuse, dock memory, mixed-Hz flips, VRR readback, fallback, PRIME and layout passed'

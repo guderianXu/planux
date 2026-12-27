@@ -1,5 +1,6 @@
 #include "drm_output.h"
 #include "idle_refresh.h"
+#include "lock_crtc.h"
 #include <QCoreApplication>
 #include <QTemporaryDir>
 #include <cassert>
@@ -227,6 +228,38 @@ int rejectFlip;
 int commits;
 bool testingRate, rejectRate, needModeset, rejectReal;
 int liveBlobs, rateChanges, testedRate;
+int lockFd = -1;
+bool lockVerified;
+drmModeCrtc lockCrtc{};
+drmModeEncoder lockEncoder{};
+}
+
+// Card-wide isolation is tested against the real verifier in plaos-lock-drm.
+// Here its result is controlled separately from the live CRTC and encoder.
+bool LockCrtc::verify(int fd, const std::vector<LockPlane> &expected)
+{
+    assert(fd == lockFd && expected.size() == 1);
+    const auto &p = expected.front();
+    assert(p.connector == 11 && p.crtc == 21 && p.fb == 51);
+    return lockVerified;
+}
+
+extern "C" drmModeCrtcPtr __wrap_drmModeGetCrtc(int fd, uint32_t id)
+{
+    assert(fd == lockFd && id == 21);
+    if (!lockCrtc.crtc_id) return nullptr;
+    auto *c = static_cast<drmModeCrtcPtr>(malloc(sizeof(drmModeCrtc)));
+    *c = lockCrtc;
+    return c;
+}
+
+extern "C" drmModeEncoderPtr __wrap_drmModeGetEncoder(int fd, uint32_t id)
+{
+    assert(fd == lockFd && id == 31);
+    if (!lockEncoder.encoder_id) return nullptr;
+    auto *e = static_cast<drmModeEncoderPtr>(malloc(sizeof(drmModeEncoder)));
+    *e = lockEncoder;
+    return e;
 }
 
 extern "C" int __wrap_drmSetClientCap(int, uint64_t cap, uint64_t)
@@ -399,6 +432,97 @@ extern "C" int __wrap_drmModePageFlip(int fd, uint32_t, uint32_t fb, uint32_t fl
 
 class DrmOutputTestAccess {
 public:
+    static void checkLockedPanel(LogindBridge &bridge, const LogindDevice &device)
+    {
+        DrmOutput panel;
+        panel.m_bridge = &bridge;
+        assert(bridge.duplicateDevice(device, &panel.m_device, nullptr));
+        lockFd = panel.deviceFd();
+        auto &h = panel.m_route;
+        h.name = "card1-eDP-1";
+        h.card = panel.m_devicePath = panel.m_renderCard = "/dev/dri/card1";
+        h.internal = true;
+        h.identity = QString(64, 'a');
+        h.setup = "extend-panel";
+        h.connector = panel.m_connector = 11;
+        panel.m_crtc = 21;
+        h.pipe = {31, 21, 0};
+        h.mode = panel.m_mode = mode(1920, 1080, 144);
+        h.mode.clock = panel.m_mode.clock = 307296;
+        auto idle = mode(1920, 1080, 60);
+        idle.clock = 128040;
+        h.modes = {h.mode, idle};
+        h.rect = h.scan = panel.m_geometry = QRect(0, 0, 1920, 1080);
+        panel.m_storage = h.scan.size();
+        panel.m_modeSet = true;
+        panel.m_fb[0] = 51;
+        panel.m_fb[1] = 52;
+        char maps[2]{};
+        panel.m_map[0] = &maps[0];
+        panel.m_map[1] = &maps[1];
+        lockCrtc.crtc_id = 21;
+        lockCrtc.mode_valid = 1;
+        lockCrtc.mode = h.mode;
+        lockCrtc.buffer_id = 51;
+        lockEncoder.encoder_id = 31;
+        lockEncoder.crtc_id = 21;
+        Plan plan;
+        plan.heads = {h};
+        plan.storage = plan.canvas = h.scan.size();
+        plan.renderCard = h.card;
+        const auto reusable = [&] { return panel.canRetainLockedPanel(plan); };
+        lockVerified = true;
+        assert(!reusable()); // A desktop coincidentally using the same FB is not a lock.
+        panel.setPlanuxLocked(true);
+        assert(reusable());
+        const auto reject = [&](auto &property, auto invalid) {
+            const auto saved = property;
+            property = invalid;
+            assert(!reusable());
+            property = saved;
+        };
+        reject(lockVerified, false);
+        reject(lockCrtc.crtc_id, 0u);
+        reject(lockCrtc.mode_valid, 0);
+        reject(lockCrtc.buffer_id, 52u);
+        reject(lockCrtc.mode.hsync_start, 1);
+        reject(lockEncoder.encoder_id, 0u);
+        reject(lockEncoder.crtc_id, 19u);
+        reject(panel.m_paused, true);
+        reject(panel.m_scanoutSealed, true);
+        reject(panel.m_externalPending, true);
+        reject(panel.m_pendingBuffer, 1);
+        reject(panel.m_externalScanout, true);
+        reject(panel.m_cursorActive, true);
+        reject(panel.m_overlay.overlay.id, 93u);
+        reject(panel.m_front, 1);
+        reject(panel.m_fb[1], 0u);
+        reject(plan.invalidProfile, true);
+        reject(plan.renderNode, QString("/dev/dri/renderD129"));
+        reject(plan.heads[0].identity, QString("port-card1-eDP-1"));
+        reject(plan.heads[0].internal, false);
+        reject(plan.heads[0].rotation, 180);
+        reject(plan.heads[0].pipe.encoder, 37u);
+        reject(plan.heads[0].mode.clock, 90000u);
+        reject(plan.heads[0].pipe.crtc, 24u);
+        reject(plan.heads[0].scale, 1.5);
+        lockCrtc.mode = panel.m_mode = idle;
+        assert(reusable());
+        reject(plan.heads[0].modes[1].vsync_end, 1);
+        reject(panel.m_vrrApplied, true);
+        reject(panel.m_route.idleRefreshRejected, true);
+        lockCrtc.mode = panel.m_mode = h.mode;
+        plan.heads.append(h);
+        assert(!reusable());
+        plan.heads.removeLast();
+        assert(reusable() && !panel.canQueueFrame() && blanked == 0);
+        panel.m_map[0] = panel.m_map[1] = nullptr;
+        panel.m_fb[0] = panel.m_fb[1] = 0;
+        panel.forcePause();
+        assert(!reusable());
+        lockFd = -1;
+    }
+
     static void check(LogindBridge &bridge, const LogindDevice &device)
     {
         DrmOutput root;
@@ -744,5 +868,6 @@ void exerciseDisplays(LogindBridge &bridge, const LogindDevice &device)
     testRouting();
     testLiveLayout();
     testSetups();
+    DrmOutputTestAccess::checkLockedPanel(bridge, device);
     DrmOutputTestAccess::check(bridge, device);
 }
