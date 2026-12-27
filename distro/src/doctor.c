@@ -125,6 +125,25 @@ static void report_network(void)
     globfree(&paths);
 }
 
+static void report_sleep_drivers(void)
+{
+    glob_t devices = {0};
+    puts("PCI bridges and USB4 hosts (current state):");
+    if (!glob("/sys/bus/pci/devices/*", 0, NULL, &devices)) {
+        for (size_t i = 0; i < devices.gl_pathc; ++i) {
+            const char *path = devices.gl_pathv[i];
+            char code[16], target[PATH_MAX], state[32], name[256];
+            const char *type = attribute(path, "class", code, sizeof(code));
+            if (strncmp(type, "0x0604", 6) && strcmp(type, "0x0c0340")) continue;
+            printf("  %s %s: driver %s, %s\n", leaf_name(path),
+                   attribute(path, "firmware_node/path", name, sizeof(name)),
+                   driver(path, target, sizeof(target)),
+                   attribute(path, "power_state", state, sizeof(state)));
+        }
+    }
+    globfree(&devices);
+}
+
 static void report_wakeup_sources(void)
 {
     // A power/wakeup change can recreate a source and reset its counter.
@@ -208,6 +227,7 @@ static void report_sleep(void)
     if (power_read("/run/planux-last-wake", value, sizeof(value)) == 0)
         printf("Last sleep transition: %s\n", value);
 
+    report_sleep_drivers();
     report_wakeup_sources();
     if (power_read("/sys/power/pm_wakeup_irq", value, sizeof(value)) < 0 ||
         !value[0] || value[strspn(value, "0123456789")] || strcmp(value, "0") == 0) {

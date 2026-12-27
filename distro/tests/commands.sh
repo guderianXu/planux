@@ -61,11 +61,15 @@ export PATH="${bin}"
 "${bin}/planux-bench" compare "${test_dir}/work/idle" "${test_dir}/work/idle" | /usr/bin/grep -q '^system_cpu_pct '
 "${bin}/sh" -c 'doctor' > "${test_dir}/work/doctor"
 for field in 'Kernel:' 'CPU core types:' 'CPU idle driver:' 'CPU frequency policies:' \
-    'Network interfaces:' 'Sleep states:' 'Resume swap:' 'Last wake IRQ:'; do
+    'Network interfaces:' 'Sleep states:' 'PCI bridges and USB4 hosts' 'Last wake IRQ:'; do
   if ! /usr/bin/grep -Fq "${field}" "${test_dir}/work/doctor"; then
     echo "doctor report missing ${field}" >&2; exit 1
   fi
 done
+# A system with active resume swap reports the actual device and offset.
+if ! /usr/bin/grep -Eq '^Resume (swap: (unavailable|not configured)|target: swap (file|partition) on )' "${test_dir}/work/doctor"; then
+  echo 'doctor report missing resume configuration' >&2; exit 1
+fi
 "${bin}/doctor" --help | /usr/bin/grep -Fq 'Usage: doctor'
 if "${bin}/doctor" --unknown 2>/dev/null; then
   echo 'doctor accepted an unknown option' >&2; exit 1

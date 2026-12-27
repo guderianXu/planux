@@ -10,7 +10,9 @@ static int closed, cancel_on_arm, fail_count, interrupt_count, fail_state;
 static int cancel_on_mode, interrupt_switch, interrupt_lease, first_alarm_only;
 static int no_alarm, restore, open_after, arms, attempts, alarms;
 static int skip_restore, ram_alarm;
-static const char *next_charge;
+static const char *next_charge, *hw_after;
+#define HW_TOTAL "/sys/power/suspend_stats/total_hw_sleep"
+#define HW_MAX "/sys/power/suspend_stats/max_hw_sleep"
 static time_t awake, asleep, duration, alarm_at;
 static long awake_nsec;
 static int state_fd = -1, mode_fd = -1, count_fd = -1, armed;
@@ -207,6 +209,7 @@ ssize_t __wrap_write(int fd, const void *data, size_t n)
         if (attempts == reenable_after) fixture(WIFI_WAKE, "enabled");
         mode = 0;
         if (attempts == fail_state) { errno = EIO; return -1; }
+        if (hw_after) fixture(HW_TOTAL, hw_after);
         if (attempts == 1 && next_charge)
             fixture("/sys/class/power_supply/BAT0/capacity", next_charge);
         if (first_irq) fixture("/sys/power/pm_wakeup_irq", attempts == 1 ? first_irq : "9");
@@ -936,6 +939,50 @@ static void test_deferred_snapshot(struct lid_watch *lid)
     puts("FX507VV timed memory sleep, open veto, alarm, low battery and disk rescue passed");
 }
 
+static void test_hardware_sleep(struct lid_watch *lid)
+{
+    const struct {
+        const char *maximum, *before, *after, *expected;
+    } cases[] = {
+        {"90000000", "25000000000", "25017000000", "hardware sleep reported 17000000 us"},
+        {"90000000", "4242", "4242", "hardware sleep reported 0 us"},
+        {"0", "10", "10", NULL},          // Unsupported counter.
+        {"bad", "10", "11", NULL},
+        {"18446744073709551616", "10", "11", NULL},
+        {"90000000", "bad", "11", NULL},
+        {"90000000", "10", "-1", NULL},
+        {"90000000", "10", "5", NULL},   // Counter reset.
+        {"100", "10", "111", NULL},      // Out of range.
+    };
+    char line[384];
+    fixture("/sys/power/suspend_stats/last_hw_sleep", "777777");
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        reset(0, "90");
+        duration = 20;
+        fixture(HW_MAX, cases[i].maximum);
+        fixture(HW_TOTAL, cases[i].before);
+        hw_after = cases[i].after;
+        assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M"));
+        assert(!power_read(LAST_WAKE, line, sizeof(line)) && strstr(line, "suspended 20000 ms"));
+        if (cases[i].expected) assert(strstr(line, cases[i].expected));
+        else assert(!strstr(line, "hardware sleep"));
+    }
+    // No stale s2idle reading on firmware sleep or a hybrid transition.
+    fixture(HW_MAX, "90000000");
+    for (int hybrid = 0; hybrid <= 1; ++hybrid) {
+        reset(hybrid, "90");
+        fixture("/sys/power/mem_sleep", hybrid ? "[s2idle] deep" : "s2idle [deep]");
+        fixture(HW_TOTAL, "20");
+        hw_after = "430";
+        duration = 20;
+        assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, hybrid ? "H" : "M"));
+        assert(!power_read(LAST_WAKE, line, sizeof(line)) && !strstr(line, "hardware sleep"));
+    }
+    hw_after = NULL;
+    assert(!unlink(HW_TOTAL) && !unlink(HW_MAX));
+    puts("Per-suspend hardware counter, reset, unsupported and stale readings passed");
+}
+
 int main(void)
 {
     int pipes[2];
@@ -951,6 +998,7 @@ int main(void)
     test_cycles(lid);
     test_storage_protection(lid);
     test_deferred_snapshot(lid);
+    test_hardware_sleep(lid);
     reset(0, "90");
     duration = 20;
     assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M") && !alarms);

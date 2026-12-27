@@ -378,7 +378,20 @@ struct wake_report {
     time_t uptime;
     int64_t duration;
     int64_t returned_us, active_us;
+    uint64_t hw_before, hw_max;
 };
+
+// Read the cumulative counter around a single memory suspend. A previous
+// successful transition can leave a stale value in last_hw_sleep.
+static int hardware_counter(const char *path, uint64_t *out)
+{
+    char value[32];
+    uint64_t parsed;
+    if (power_read(path, value, sizeof(value)) || !power_parse_u64(value, &parsed))
+        return 0;
+    *out = parsed;
+    return 1;
+}
 
 static int64_t awake_us(void)
 {
@@ -390,16 +403,21 @@ static int64_t awake_us(void)
 static void record_wake(const struct wake_report *wake, int64_t notified_us)
 {
     if (!wake->kind) return;
-    char irq[32] = "", line[384], dispatch[64] = "";
+    char irq[32] = "", line[384], dispatch[64] = "", hardware[80] = "";
+    uint64_t after;
+    if (wake->hw_max && hardware_counter("/sys/power/suspend_stats/total_hw_sleep", &after) &&
+        after >= wake->hw_before && after - wake->hw_before <= wake->hw_max)
+        snprintf(hardware, sizeof(hardware), ", hardware sleep reported %llu us",
+                 (unsigned long long)(after - wake->hw_before));
     power_read("/sys/power/pm_wakeup_irq", irq, sizeof(irq));
     // This measures the handoff to the compositor, not panel readiness.
     if (notified_us >= wake->returned_us)
         snprintf(dispatch, sizeof(dispatch), ", lock notified +%lld us",
                  (long long)(notified_us - wake->returned_us));
-    snprintf(line, sizeof(line), "uptime %llds: %s%s%s, suspended %lld ms, IRQ %s, entry+resume %lld ms%s\n",
+    snprintf(line, sizeof(line), "uptime %llds: %s%s%s, suspended %lld ms, IRQ %s, entry+resume %lld ms%s%s\n",
              (long long)wake->uptime, wake->kind, wake->modes[0] ? " " : "", wake->modes,
              (long long)(wake->duration > 0 ? wake->duration : 0), irq[0] ? irq : "unavailable",
-             (long long)(wake->active_us / 1000), dispatch);
+             (long long)(wake->active_us / 1000), dispatch, hardware);
     record_status(LAST_WAKE, LAST_WAKE ".new", line);
 }
 
@@ -427,6 +445,9 @@ static int enter_sleep(enum sleep_target target, struct wake_report *report,
     }
     struct wake_report wake = {0};
     if (target != DISK) power_read("/sys/power/mem_sleep", wake.modes, sizeof(wake.modes));
+    if (target == MEMORY && strstr(wake.modes, "[s2idle]") &&
+        hardware_counter("/sys/power/suspend_stats/total_hw_sleep", &wake.hw_before))
+        hardware_counter("/sys/power/suspend_stats/max_hw_sleep", &wake.hw_max);
     // Checking swap and selecting the disk mode may have taken time. Some
     // firmwares update SW_LID without incrementing the global wakeup count.
     if (lid_closed && !lid_closed(lid, 0)) {

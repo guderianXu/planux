@@ -793,6 +793,22 @@ driver for supported Intel processors.
 during the latest suspend and resume cycle, with handler names when
 available. A shared IRQ can list multiple handlers. The report is read-only.
 
+For a memory suspend in `s2idle`, `Last sleep transition` also shows
+the increase in the kernel's hardware sleep counter when it exposes a
+nonzero range. A long suspended interval with zero reported hardware
+sleep warrants investigation. Neither figure measures watts. Compare
+meter readings with a full battery and the same peripherals, or use the
+battery drop over a longer unplugged cycle. Missing or reset counters
+are omitted. PCI bridge and USB4 host driver names can be matched to
+firmware paths in ACPI low-power idle diagnostics. Their displayed D-state
+is sampled while running and does not establish the state during suspend.
+
+The UEFI kernel includes PCIe port services, native hotplug and the USB4
+host driver. This gives the kernel suspend callbacks for the bridges and
+host controller that the FX507VV firmware expects to reach D3hot or lower.
+Keep firmware ASPM policy and device authorization intact. Intel DMA and
+interrupt remapping are enabled where the platform supports them.
+
 ### Idle performance baseline
 
 Run `planux-bench idle 60 > before.txt` in a writable directory after the
