@@ -57,6 +57,7 @@ if finalize_agent 2>"$tmp/agent-error"; then exit 1; fi
 grep -q unexpected "$tmp/agent-error"
 test -x "$target/usr/libexec/planux-codex"
 rm "$target/usr/libexec/planux-codex-web/unexpected"
+printf '%s\n' 'Exec=/usr/bin/plaagent %u' 'TryExec=/usr/bin/plaagent' > "$target/usr/share/applications/plaagent.desktop"
 for pass in 1 2; do
     finalize_agent
     test "$(readlink "$target/var/run")" = ../run

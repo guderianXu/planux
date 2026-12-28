@@ -17,8 +17,11 @@ def remove_legacy(root):
         require(app.is_file() and os.access(app, os.X_OK), f"缺少 {app}，未清理。")
     desktop = usr / "share/applications/plaagent.desktop"
     lines = desktop.read_text(encoding="utf-8").splitlines()
-    for key in ("Exec", "TryExec"):
-        require([s for s in lines if s.startswith(key + "=")] == [key + "=/usr/bin/plaagent"],
+    # Installed systems may still have the launcher from before URL support.
+    for key, allowed in (("Exec", ("/usr/bin/plaagent", "/usr/bin/plaagent %u")),
+                         ("TryExec", ("/usr/bin/plaagent",))):
+        values = [s.partition("=")[2] for s in lines if s.startswith(key + "=")]
+        require(len(values) == 1 and values[0] in allowed,
                 "PlaAgent 启动项异常，未清理。")
 
     files = [usr / name for name in (
