@@ -10,6 +10,7 @@ static int closed, cancel_on_arm, fail_count, interrupt_count, fail_state;
 static int cancel_on_mode, interrupt_switch, interrupt_lease, first_alarm_only;
 static int no_alarm, restore, open_after, arms, attempts, alarms;
 static int skip_restore, ram_alarm;
+static int lose_driver_on_arm, fail_mode, revoke_on_mode = -1;
 static const char *next_charge, *hw_after, *cpu_after, *system_after;
 #define HW_TOTAL "/sys/power/suspend_stats/total_hw_sleep"
 #define HW_MAX "/sys/power/suspend_stats/max_hw_sleep"
@@ -41,6 +42,8 @@ static unsigned expected_wake[16];
 #define EXTERNAL "/sys/class/drm/card1-DP-2/status"
 #define FIRMWARE "/proc/acpi/button/lid/LID0/state"
 #define LID_MODE "/sys/module/button/parameters/lid_init_state"
+#define NV_BALANCE "/sys/module/nvidia/parameters/pm_hibernate_balanced"
+#define NV_PRESERVE "/sys/module/nvidia/parameters/NVreg_PreserveVideoMemoryAllocations"
 
 static const char *local(const char *path)
 {
@@ -190,12 +193,15 @@ ssize_t __wrap_write(int fd, const void *data, size_t n)
         arms++;
         if (interrupt_count) { errno = EBUSY; return -1; }
         if (arms == cancel_on_arm) closed = 0;
+        if (arms == lose_driver_on_arm) assert(!unlink(NV_BALANCE));
         armed = 1;
     } else if (fd == mode_fd) {
         mode_fd = -1;
         assert(!strcmp(data, "suspend\n") || !strcmp(data, "shutdown\n"));
+        if (fail_mode) { errno = EOPNOTSUPP; return -1; }
         mode = !strcmp(data, "suspend\n") ? 'H' : 'D';
         if (cancel_on_mode) closed = 0;
+        if (revoke_on_mode >= 0) assert(!shutdown(revoke_on_mode, SHUT_RDWR));
     } else if (fd == state_fd) {
         state_fd = -1;
         assert(armed && closed && attempts < (int)sizeof(transitions) - 1);
@@ -357,6 +363,8 @@ static void reset(int swap, const char *charge)
     first_irq = NULL;
     next_charge = NULL;
     skip_restore = ram_alarm = 0;
+    lose_driver_on_arm = fail_mode = 0;
+    revoke_on_mode = -1;
     memset(expected_wake, 0, sizeof(expected_wake));
     notify_peer = revoke_on_wake = -1;
     awake = 100;
@@ -873,7 +881,7 @@ static void test_storage_protection(struct lid_watch *lid)
     assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "D") && !closed);
 }
 
-static void test_ac_relock(struct lid_watch *lid, int probe)
+static void test_ac_relock(struct lid_watch *lid, int probe, int hybrid)
 {
     // On the FX507VV the original lock receipt expired at the RTC wake.
     // The daemon must obtain a new one for the same close.
@@ -888,7 +896,7 @@ static void test_ac_relock(struct lid_watch *lid, int probe)
     first_alarm_only = 1;
     open_after = 0;
     assert(power_suspend_by(still_closed, lid, device.save_deadline, probe ? awake + 90 : 0) < 0);
-    assert(errno == ECANCELED && !strcmp(transitions, "M") && closed && !mode);
+    assert(errno == ECANCELED && !strcmp(transitions, hybrid ? "H" : "M") && closed && !mode);
     contains(LAST_LID, "lock confirmation lost");
     power_set_sleep_lease(-1);
     close(lease[0]);
@@ -904,14 +912,14 @@ static void test_ac_relock(struct lid_watch *lid, int probe)
         open_after = 2;
         duration = 397;
         assert(!power_suspend_by(still_closed, lid, device.save_deadline, 0));
-        assert(!strcmp(transitions, "MM") && first_alarm == 190 && alarm_at == 7300);
+        assert(!strcmp(transitions, hybrid ? "HH" : "MM") && first_alarm == 190 && alarm_at == 7300);
     } else {
         // The real deadline has elapsed while on AC. Stay asleep until
         // the next wake reveals a disconnected charger.
         unplug_after = 2;
         duration = 20;
         assert(power_suspend_by(still_closed, lid, device.save_deadline, 0) == 1);
-        assert(!strcmp(transitions, "MMD") && first_alarm == 7300 && alarm_at >= 14500);
+        assert(!strcmp(transitions, hybrid ? "HHD" : "MMD") && first_alarm == 7300 && alarm_at >= 14500);
         contains(LAST_LID, "AC rechecks 1");
         contains(LAST_LID, "disk trigger: deadline");
     }
@@ -922,8 +930,8 @@ static void test_ac_relock(struct lid_watch *lid, int probe)
 
 static void test_powered_lid(struct lid_watch *lid)
 {
-    test_ac_relock(lid, 1);
-    test_ac_relock(lid, 0);
+    test_ac_relock(lid, 1, 0);
+    test_ac_relock(lid, 0, 0);
     fixture(AC_ONLINE, "1");
     fixture(BAT_STATUS, "Full");
     struct ac_probe probe = {0};
@@ -1029,27 +1037,173 @@ static void test_powered_lid(struct lid_watch *lid)
     puts("FX507VV overnight AC rechecks, lock renewal, late open, unplug and reserve passed");
 }
 
+static void test_nvidia_hybrid(struct lid_watch *lid)
+{
+    fixture(AC_ONLINE, "1");
+    fixture(BAT_STATUS, "Full");
+    fixture(NV_PRESERVE, "2");
+    // A driver version alone is not evidence of balanced callbacks.
+    const char *invalid[] = {"0", "10", "1 extra", ""};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        reset(1, "100");
+        fixture(NV_BALANCE, invalid[i]);
+        assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M"));
+    }
+    fixture(NV_BALANCE, "1");
+    fixture(NV_PRESERVE, "0");
+    reset(1, "100");
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M"));
+    fixture(NV_PRESERVE, "2");
+    fixture(POWER_DISK, "[platform] shutdown reboot nosuspend suspend_later");
+    reset(1, "100");
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M"));
+
+    fixture(POWER_DISK, "[platform] shutdown reboot suspend test_resume");
+    reset(1, "100");
+    duration = 90;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "H"));
+    assert(alarms == 1 && first_alarm == 7300 && !wake_writes);
+    contains(LAST_WAKE, "hybrid [s2idle] deep");
+    contains(LAST_LID, "resumed, wakes 1");
+    contains(POWER_RESTORES, "0");
+    reset(1, "100");
+    no_alarm = 1;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "H") && !alarms);
+    reset(1, "100");
+    duration = -1;
+    open_after = 0;
+    delayed_open = 1;
+    delay_ms = 900;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "H") && !closed);
+    reset(1, "100");
+    fail_count = 1;
+    assert(power_suspend_later(still_closed, lid) < 0 && !attempts && !mode);
+    // Only the lid path changes, and an invalid resume target never writes a snapshot.
+    reset(1, "100");
+    assert(!power_suspend() && !strcmp(transitions, "M"));
+    reset(0, "100");
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M") && !alarms);
+
+    // The kernel unmarks the old image on a RAM wake. A closed-lid retry
+    // needs a new snapshot. Never take the broken AC shutdown path.
+    fixture(POWER_DISK, "platform shutdown reboot [suspend] test_resume");
+    fixture(NV_PRESERVE, "1");
+    reset(1, "100");
+    duration = -1;
+    open_after = 5;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "HHHHH"));
+    assert(alarms == 5 && asleep >= 36000);
+    contains(LAST_LID, "AC rechecks 4");
+    reset(1, "100");
+    open_after = 0;
+    first_alarm_only = 1;
+    unplug_after = 2;
+    duration = 20;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "HHD"));
+    contains(LAST_LID, "disk trigger: deadline");
+    test_ac_relock(lid, 1, 1);
+    test_ac_relock(lid, 0, 1);
+
+    // On battery the same snapshot protects against loss of RAM. Disk
+    // recovery must end this cycle even if the lid is still closed.
+    reset(1, "75");
+    open_after = 0;
+    restore = 1;
+    check_filter = 1;
+    expected_wake[0] = ALL_WAKE;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "H"));
+    contains(LAST_LID, "restored from disk");
+    assert_sources(0);
+    reset(1, "12");
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "D"));
+    reset(1, "75");
+    no_alarm = 1;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "D"));
+    contains(LAST_LID, "disk trigger: wake timer unavailable");
+    reset(1, "13");
+    next_charge = "12";
+    open_after = 0;
+    duration = -1;
+    assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "HD"));
+    assert(first_alarm == 400);
+    contains(LAST_LID, "disk trigger: battery reserve");
+
+    // Neither changing the disk mode nor a failed write bypasses the lock,
+    // the wakeup count, a late lid open, or driver revalidation.
+    reset(1, "75");
+    cancel_on_mode = 1;
+    assert(!power_suspend_later(still_closed, lid) && !attempts && mode == 'H');
+    int lease[2];
+    reset(1, "75");
+    assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, lease));
+    power_set_sleep_lease(lease[0]);
+    revoke_on_mode = lease[1];
+    assert(power_suspend_later(still_closed, lid) < 0 && errno == ECANCELED && !attempts);
+    power_set_sleep_lease(-1);
+    close(lease[0]);
+    close(lease[1]);
+    reset(1, "75");
+    lose_driver_on_arm = 1;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M"));
+    assert(!mode && !closed);
+    fixture(NV_BALANCE, "1");
+    reset(1, "75");
+    fail_mode = 1;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M"));
+    assert(arms == 2 && first_alarm == alarm_at);
+    contains(LAST_LID, "RAM fallback after:");
+    reset(1, "75");
+    fail_state = 1;
+    delayed_open = 1;
+    open_after = 0;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "H") && !closed);
+    reset(1, "75");
+    fail_state = 1;
+    open_after = 2;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "HM"));
+    assert(arms == 2 && alarms == 2 && first_alarm == alarm_at);
+    contains(LAST_LID, "RAM fallback after:");
+    fixture(AC_ONLINE, "1");
+    fixture(BAT_STATUS, "Full");
+    reset(1, "100");
+    fail_state = 1;
+    open_after = 3;
+    duration = 60;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "HMM"));
+    reset(1, "100");
+    open_after = 0;
+    assert(power_suspend_later(still_closed, lid) < 0 && errno == EAGAIN);
+    assert(!strcmp(transitions, "HHH"));
+
+    assert(!unlink(NV_BALANCE) && !unlink(NV_PRESERVE));
+    fixture(POWER_DISK, "[platform] shutdown reboot suspend test_resume");
+    fixture(BAT_STATUS, "Discharging");
+    fixture(AC_ONLINE, "0");
+    puts("FX507VV gated hybrid, RAM wake, disk restore, AC recheck, power loss and safe fallback passed");
+}
+
 static void test_deferred_snapshot(struct lid_watch *lid)
 {
     const char *board = "/sys/class/dmi/id/board_name";
     const char *vendor = "/sys/class/dmi/id/sys_vendor";
     const char *gpu = "/sys/bus/pci/drivers/nvidia/0000:02:00.0/device";
 
-    assert(!power_defer_snapshot());
+    assert(!power_fx507vv_nvidia());
     fixture(board, "FX507VV");
     fixture(vendor, "ASUSTeK COMPUTER INC.");
-    assert(!power_defer_snapshot());
+    assert(!power_fx507vv_nvidia());
     fixture("/sys/bus/pci/drivers/nvidia/0000:01:00.0/device", "0x1234");
-    assert(!power_defer_snapshot());
+    assert(!power_fx507vv_nvidia());
     fixture(gpu, "0x28e0");
     fixture(vendor, "Another vendor");
-    assert(!power_defer_snapshot());
+    assert(!power_fx507vv_nvidia());
     fixture(vendor, "ASUSTeK COMPUTER INC.");
     fixture(board, "FX507VVX");
-    assert(!power_defer_snapshot());
+    assert(!power_fx507vv_nvidia());
     fixture(board, "FX507VV");
-    assert(power_defer_snapshot());
+    assert(power_fx507vv_nvidia());
     test_powered_lid(lid);
+    test_nvidia_hybrid(lid);
 
     // The failing sequence was a hybrid sleep with a live desktop on AC.
     // Avoid even selecting disk/suspend. Preserve the final open-lid veto.
@@ -1102,7 +1256,7 @@ static void test_deferred_snapshot(struct lid_watch *lid)
     assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M") && !alarms);
 
     // Removal or rebinding of the device must immediately lift the quirk.
-    assert(!unlink(gpu) && !power_defer_snapshot());
+    assert(!unlink(gpu) && !power_fx507vv_nvidia());
     reset(1, "90");
     assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "H"));
     puts("FX507VV timed memory sleep, open veto, alarm, low battery and disk rescue passed");

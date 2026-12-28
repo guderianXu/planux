@@ -7,11 +7,22 @@ kernel=${2:?kernel output}
 cross=${3:?cross prefix}
 out=${4:?empty module build directory}
 module=3rdparty/open-gpu-kernel-modules
-ref=$(git -C "$repo" rev-parse --verify ":$module")
 release=$(cat "$kernel/include/config/kernel.release")
 version=$(cat "$repo/distro/package/planux-nvidia/version")
+[[ $# == 4 || ( $# == 5 && $5 == --worktree ) ]] || exit 2
 mkdir "$out"
-git -C "$repo/$module" archive "$ref" | tar -xf - -C "$out"
+if [[ ${5:-} == --worktree ]]; then
+    # Explicit development tests only. Use tracked sources directly, never
+    # untracked objects, downloaded assets or a previous module build.
+    ref=worktree
+    [[ -e "$repo/$module/.git" ]]
+    git -C "$repo/$module" ls-files -z |
+        tar -C "$repo/$module" --null --no-recursion -cf - -T - | tar -xf - -C "$out"
+    cmp "$repo/$module/kernel-open/nvidia/nv.c" "$out/kernel-open/nvidia/nv.c"
+else
+    ref=$(git -C "$repo" rev-parse --verify ":$module")
+    git -C "$repo/$module" archive "$ref" | tar -xf - -C "$out"
+fi
 grep -Fxq "NVIDIA_VERSION = $version" "$out/version.mk" || {
     echo "NVIDIA submodule $ref does not match userspace $version" >&2
     exit 1

@@ -9,6 +9,7 @@ cd "$tmp"
 mkdir -p sys/class/dmi/id sys/bus/pci/drivers/nvidia/{0000:01:00.0,0000:02:00.0}
 mkdir -p run proc dev/input sys/power/suspend_stats sys/class/power_supply/{BAT0,mouse}
 mkdir -p proc/acpi/button/lid/LID0 sys/module/button/parameters
+mkdir -p sys/module/nvidia/parameters
 mkdir -p sys/class/input/event0/device/device/firmware_node
 echo 'ignore open [method] disabled' > sys/module/button/parameters/lid_init_state
 echo 'state:      closed' > proc/acpi/button/lid/LID0/state

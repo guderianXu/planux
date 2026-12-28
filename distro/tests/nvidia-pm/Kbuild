@@ -1,0 +1,15 @@
+# Compile one object with the same Linux types and generated conftest headers
+# as the real module. It is linked as a userspace test, never as a .ko.
+include $(NV_SRC)/../version.mk
+obj-m := pm-check.o
+OBJECT_FILES_NON_STANDARD_pm-check.o := y
+ccflags-y := -I$(NV_SRC)/common/inc -I$(NV_SRC) -I$(NV_SRC)/nvidia \
+    -DNVRM -DNV_VERSION_STRING=\"$(NVIDIA_VERSION)\" \
+    -DNV_FILESYSTEM_ACCESS_AVAILABLE=1 -DNV_UVM_ENABLE -DNV_SPECTRE_V2=0 \
+    -DNV_KERNEL_INTERFACE_LAYER -DNVIDIA_UNDEF_LEGACY_BIT_MACROS \
+    -DLIBSPDM_CONFIG=\"nvspdm_rmconfig.h\" -DNDEBUG \
+    -Wno-cast-qual -Wno-format-extra-args -Wno-unused-function \
+    -ffunction-sections -fdata-sections -fno-stack-protector \
+    -mindirect-branch=keep -mfunction-return=keep -fno-pie \
+    -fpatchable-function-entry=0 -fno-merge-constants \
+    -mpreferred-stack-boundary=4 -mincoming-stack-boundary=4

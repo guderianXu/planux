@@ -438,9 +438,12 @@ selected compositor and Shell backends and the last fallback reason.
 
 The desktop and UEFI builds use the [NVIDIA 621.73.03 Vulkan
 developer beta](https://developer.nvidia.com/vulkan-driver). The UEFI builder
-compiles the [pinned open modules](https://github.com/NVIDIA/open-gpu-kernel-modules/tree/621.73.03)
-for its own kernel and checks their version, firmware list and dependency
-index. The desktop package verifies the matching x86-64 installer by SHA-256
+compiles the [pinned Planux driver](../3rdparty/open-gpu-kernel-modules)
+for its own kernel and checks the version, firmware list and dependency
+index. This fork tracks [NVIDIA 621.73.03](https://github.com/NVIDIA/open-gpu-kernel-modules/tree/621.73.03)
+with the hibernation callback fix. For existing checkouts, run
+`git submodule sync -- 3rdparty/open-gpu-kernel-modules` before updating the submodule.
+The desktop package verifies the matching x86-64 installer by SHA-256
 and extracts it without running NVIDIA's installer on the host. The GSP
 firmware, microcode and proprietary userspace are covered by the vendor
 license installed under `/usr/share/licenses/planux-nvidia`. Buildroot
@@ -493,6 +496,12 @@ and driver initialization failures. With the official archive in the Buildroot d
 vendor libraries on a glibc host with X11, Wayland, DRM and GBM libraries.
 `bash distro/tests/nvidia-open-modules.sh` uses a prepared Planux UEFI
 kernel and desktop toolchain to check the modules and their kmod index.
+Add `--worktree` for local driver development. This compiles tracked
+files from the NVIDIA checkout, checks the PM capability on the staged
+module and runs the real notifier and PCI PM callbacks against synthetic
+devices in userspace. The same test can run on a completed build with
+`bash distro/tests/nvidia-pm.sh <kernel-output> <module-build> <cross-prefix>`.
+Release builds still use the parent repository's pinned submodule revision.
 These tests use temporary directories and never build images or load kernel modules.
 
 ### Built-in desktop applications
@@ -902,13 +911,22 @@ image before suspending to memory. If power is lost after a successful
 save, boot the same system disk to recover the session. Leave the kernel
 and filesystems unchanged while a session is hibernating.
 
-Check `Initial sleep` in `doctor`. On the ASUS FX507VV with the RTX 4060
-(PCI device 28e0) bound to the NVIDIA driver, the desktop lost the
-internal panel on wake from [Linux hybrid sleep](https://docs.kernel.org/admin-guide/pm/sleep-states.html).
-The driver reported a channel restore failure before the first display
-probe. On this hardware, closing the lid, choosing Sleep or running
-`suspend` uses memory first. Sudden loss of power before a disk save can
-lose work. Use `hibernate` to request an immediate save and power-off.
+Check `Initial sleep` and `Lid sleep` in `doctor`. On the ASUS FX507VV
+with the RTX 4060 (PCI device 28e0) bound to NVIDIA, the original driver
+failed to restore user channels on wake. Menu and command-line sleep
+still use memory first. A lid close can use [Linux hybrid sleep](https://docs.kernel.org/admin-guide/pm/sleep-states.html)
+when the kernel offers `suspend` in `/sys/power/disk`, the loaded NVIDIA
+module reports `pm_hibernate_balanced=1` and video memory preservation
+is on or automatic. Older builds with the same version lack this
+capability and keep the timed memory policy. See the [callback tests](../docs/desktop-idle-power.md).
+
+Hybrid sleep writes a recovery image before entering memory sleep.
+A normal RAM wake invalidates it, so a closed-lid re-entry needs a new
+image. If entering memory sleep fails after a successful write, Linux
+may attempt platform hibernation or power-off. If the snapshot request
+returns an error, Planux rechecks the lid and lock before falling back
+to timed memory sleep. Check the last lid report for `RAM fallback`.
+Loss of power without a valid image can lose unsaved work.
 
 On that ASUS configuration, a timed disk save left the machine powered
 and unresponsive with the lid closed. A test of ACPI S4 rolled back
@@ -917,9 +935,10 @@ While the lid is closed, the adapter is online and the system battery
 is present and not discharging, Planux keeps the session locked in
 memory. At the deadline it checks power and sleeps again, with further
 checks at most two hours apart and more often at lower charge. An open
-lid cancels the next sleep. With the lid still closed, a failed alarm,
-a failed suspend or repeated rapid wakes cause a bounded retry delay.
-If the timer remains unavailable the machine may stay awake.
+lid cancels the next sleep. With no alarm, a hybrid snapshot can still
+protect the session on AC. With only memory available, a failed alarm
+causes a bounded retry delay and the machine may stay awake. Repeated
+rapid wakes also trigger backoff on AC.
 
 The original battery deadline stays in effect throughout that cycle.
 If AC is lost, the next wake checks the battery and saves immediately

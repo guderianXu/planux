@@ -21,6 +21,7 @@
 #define POWER_STATE "/sys/power/state"
 #define POWER_DISK "/sys/power/disk"
 #define POWER_RESTORES "/sys/power/hibernate_restore_count"
+#define NVIDIA_PARAMS "/sys/module/nvidia/parameters/"
 #define CRITICAL_PERCENT 8
 #define LID_RESERVE_PERCENT 12
 #define LID_RESERVE_SECONDS 600
@@ -79,14 +80,26 @@ static int power_write(const char *path, const char *value)
     return -1;
 }
 
+// /sys/power/disk encloses the selected mode in brackets.
+static int kernel_sleep_option(const char *path, const char *name)
+{
+    char value[128], *next;
+    if (power_read(path, value, sizeof(value))) return 0;
+    size_t len = strlen(name);
+    for (char *word = strtok_r(value, " \t\n", &next); word; word = strtok_r(NULL, " \t\n", &next)) {
+        if (!strcmp(word, name) || (word[0] == '[' && strlen(word) == len + 2 &&
+            word[len + 1] == ']' && !memcmp(word + 1, name, len)))
+            return 1;
+    }
+    return 0;
+}
+
 const char *power_hibernate_blocker(void)
 {
     struct resume_target target;
     const char *reason = resume_target(&target);
     if (reason) return reason;
-    char states[128];
-    if (power_read(POWER_STATE, states, sizeof(states)) || !strstr(states, "disk") ||
-        power_read(POWER_DISK, states, sizeof(states)) || !strstr(states, "shutdown"))
+    if (!kernel_sleep_option(POWER_STATE, "disk") || !kernel_sleep_option(POWER_DISK, "shutdown"))
         return "kernel disk hibernation unavailable";
     return active_resume_swap(&target);
 }
@@ -96,12 +109,9 @@ int power_can_hibernate(void)
     return !power_hibernate_blocker();
 }
 
-// On the FX507VV with the RTX 4060 bound to nvidia, waking from the
-// kernel's disk/suspend sequence failed in nv_restore_user_channels and
-// left the internal panel unusable. Keep the RTC deadline and disk rescue,
-// but use a single suspend operation before that deadline. Probe on demand
-// since a driver need not be bound when the power daemon starts.
-int power_defer_snapshot(void)
+// Match the bound device on demand. The AC shutdown workaround remains
+// necessary even when the loaded driver can safely pair freeze and thaw.
+int power_fx507vv_nvidia(void)
 {
     char value[80];
     if (power_read("/sys/class/dmi/id/board_name", value, sizeof(value)) ||
@@ -123,6 +133,22 @@ int power_defer_snapshot(void)
     }
     globfree(&devices);
     return match;
+}
+
+const char *power_nvidia_hybrid_blocker(void)
+{
+    // Stock and fixed builds share a version number. The driver exports
+    // this capability only when the PM notifier owns the outer suspend.
+    char value[32];
+    if (power_read(NVIDIA_PARAMS "pm_hibernate_balanced", value, sizeof(value)) ||
+        strcmp(value, "1"))
+        return "balanced NVIDIA PM callbacks with kernel notifiers unavailable";
+    if (power_read(NVIDIA_PARAMS "NVreg_PreserveVideoMemoryAllocations", value, sizeof(value)) ||
+        (strcmp(value, "1") && strcmp(value, "2")))
+        return "NVIDIA video memory preservation unavailable";
+    if (!kernel_sleep_option(POWER_DISK, "suspend"))
+        return "kernel hybrid sleep unavailable";
+    return NULL;
 }
 
 void power_enable_swap(void)
@@ -457,6 +483,13 @@ static int enter_sleep(enum sleep_target target, struct wake_report *report,
             errno = ENODEV;
             return -1;
         }
+        // A module can be rebound during a closed-lid wake or while waiting
+        // for wakeup_count. Revalidate before selecting disk/suspend.
+        if (target == HYBRID && power_fx507vv_nvidia() &&
+            (!lid_closed || power_nvidia_hybrid_blocker())) {
+            errno = EOPNOTSUPP;
+            return -1;
+        }
         if (power_write(POWER_DISK, target == HYBRID ? "suspend\n" : "shutdown\n") < 0)
             return -1;
     }
@@ -494,8 +527,8 @@ static int enter_sleep(enum sleep_target target, struct wake_report *report,
 
 int power_suspend(void)
 {
-    // Menu and command-line sleep must avoid the same hybrid path as the lid.
-    if (power_defer_snapshot()) return power_suspend_later(NULL, NULL);
+    // The new snapshot policy applies only to a guarded lid transition.
+    if (power_fx507vv_nvidia()) return power_suspend_later(NULL, NULL);
     int fd = lock_transition();
     if (fd < 0) return -1;
     return close_with_result(fd, enter_sleep(power_can_hibernate() ? HYBRID : MEMORY,
@@ -687,15 +720,16 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline, tim
     if (!deadline) deadline = cycle.start + power_delay();
     if (!ac_check || ac_check > deadline) ac_check = deadline;
     int can_save = power_can_hibernate(), rapid_wakes = 0;
-    int deferred = can_save && power_defer_snapshot();
-    int ac_eligible = lid_closed && deferred;
+    int nvidia = can_save && power_fx507vv_nvidia();
+    int nvidia_lid = lid_closed && nvidia;
+    int deferred = nvidia && (!lid_closed || power_nvidia_hybrid_blocker());
     enum sleep_target initial = can_save && !deferred ? HYBRID : MEMORY;
     struct battery battery = read_battery(lid_closed ? &cycle.initial : NULL);
     struct wake_report report = {0};
     while (!lid_closed || lid_closed(lid, 0)) {
         time_t now = power_uptime();
         int reserve = lid_closed ? battery.lid_reserve : battery.critical;
-        int keep_memory = powered_lid(ac_eligible, battery);
+        int keep_memory = powered_lid(nvidia_lid, battery);
         if (keep_memory && now >= ac_check) {
             // Do not move the battery deadline. An unplug after that deadline
             // must save on the very next wake, including an early one.
@@ -714,8 +748,8 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline, tim
                                suspend_once(MEMORY, lid_closed, lid, &report);
         if (slept == ALARM_UNAVAILABLE) {
             // Without a timer we cannot notice a later loss of AC reliably.
-            // Retry under powerd's bounded backoff, re-reading both supplies.
-            if (keep_memory) {
+            // Only a hybrid snapshot protects RAM in that case.
+            if (keep_memory && initial == MEMORY) {
                 result = -1;
                 break;
             }
@@ -730,9 +764,8 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline, tim
             slept = suspend_once(initial, lid_closed, lid, &report);
         }
         int ram_fallback = 0;
-        if (slept == SUSPEND_FAILED && disk && lid_closed && errno != ECANCELED) {
-            // Never power off after a failed save. Spend the retry interval
-            // asleep and keep the original deadline, lock and open veto.
+        if (slept == SUSPEND_FAILED && lid_closed && errno != ECANCELED &&
+            (disk || (nvidia_lid && initial == HYBRID))) {
             cycle.save_error = errno ? errno : EIO;
             if (!lid_closed(lid, LID_SETTLE_MS)) break;
             if (!lease_valid()) {
@@ -740,6 +773,13 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline, tim
                 break;
             }
             battery = power_battery();
+            if (!disk) {
+                // Do not keep writing a failed snapshot on every wake. Retain
+                // the battery deadline and re-arm wakeup_count for RAM sleep.
+                initial = MEMORY;
+                continue;
+            }
+            // A failed final save gets a short retry interval asleep.
             prepare_lid_wake(&cycle.guard, battery);
             deadline = power_uptime();
             disk = 0;
@@ -782,7 +822,7 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline, tim
                 rapid_wakes = 0;
             else ++rapid_wakes;
             if (rapid_wakes >= 3) {
-                if (!can_save || ram_fallback || powered_lid(ac_eligible, battery)) {
+                if (!can_save || ram_fallback || powered_lid(nvidia_lid, battery)) {
                     // Release the lease and let powerd wait on the actual lid
                     // instead of holding the lock through a long blind sleep.
                     errno = EAGAIN;
