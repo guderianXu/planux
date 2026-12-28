@@ -80,7 +80,7 @@ Rectangle {
                     }
                     Action {
                         text: "测试"
-                        enabled: backend.running && !backend.busy && !root.probing
+                        enabled: backend.running && !backend.busy && backend.latency[modelData] === undefined
                         onClicked: backend.probe([modelData])
                     }
                 }

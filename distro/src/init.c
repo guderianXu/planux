@@ -27,6 +27,46 @@ static pid_t bus_pid = -1;
 static time_t bus_started;
 static unsigned bus_delay;
 
+static pid_t log_pid = -1;
+
+static void start_logger(unsigned delay)
+{
+    log_pid = fork();
+    if (!log_pid) {
+        if (delay) sleep(delay);
+        execl("/sbin/planux-logd", "planux-logd", (char *)NULL);
+        perror("init: planux-logd");
+        _exit(127);
+    }
+    if (log_pid < 0) perror("init: fork logger");
+}
+
+static void log_event(const char *name, int status)
+{
+    int saved = errno;
+    int fd = open("/dev/kmsg", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd >= 0) {
+        dprintf(fd, "<5>planux-init: %s %s=%d\n", name,
+                WIFSIGNALED(status) ? "signal" : "exit",
+                WIFSIGNALED(status) ? WTERMSIG(status) : WEXITSTATUS(status));
+        close(fd);
+    }
+    errno = saved;
+}
+
+static void service_exit(pid_t pid, int status, pid_t desktop, pid_t power, pid_t proxy)
+{
+    if (pid <= 0 || shutdown_mode) return;
+    if (pid == desktop) log_event("desktop", status);
+    if (pid == power) log_event("powerd", status);
+    if (pid == proxy) log_event("proxy", status);
+    if (pid == bus_pid) log_event("system-bus", status);
+    if (pid == log_pid) {
+        log_pid = -1;
+        if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGTERM) start_logger(15);
+    }
+}
+
 static void start_system_bus(void)
 {
     const char *script = "/usr/libexec/planux-system-bus";
@@ -230,6 +270,7 @@ static void finish_shutdown(pid_t shell_pid, pid_t power_pid, pid_t proxy_pid,
     if (!wait_for_desktop_exit(desktop_pid, 3000))
         fputs("init: desktop shutdown grace period ended\n", stderr);
     unmount_ntfs_media("/proc/self/mounts");
+    log_event(shutdown_mode == 2 ? "reboot-request" : "poweroff-request", 0);
     sync();
     int command = shutdown_mode == 2 ? RB_AUTOBOOT : RB_POWER_OFF;
     fprintf(stderr, "Planux: %s\n", shutdown_mode == 2 ? "rebooting" :
@@ -255,6 +296,7 @@ int main(void)
     if (mount("tmpfs", "/run", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755") < 0 &&
         errno != EBUSY)
         perror("init: mount /run");
+    start_logger(0);
     power_enable_swap();
     load_network_drivers();
     make_directory("/data");
@@ -297,7 +339,9 @@ int main(void)
                 desktop_pid = start_desktop(session);
                 continue;
             }
-            pid_t finished = waitpid(-1, NULL, 0);
+            int status = 0;
+            pid_t finished = waitpid(-1, &status, 0);
+            service_exit(finished, status, desktop_pid, power_pid, proxy_pid);
             check_system_bus(finished);
             if (finished == desktop_pid) desktop_pid = -1;
             if (finished == proxy_pid) proxy_pid = -1;
@@ -323,8 +367,9 @@ int main(void)
             _exit(127);
         }
         for (;;) {
-            int status;
+            int status = 0;
             pid_t finished = waitpid(-1, &status, 0);
+            service_exit(finished, status, desktop_pid, power_pid, proxy_pid);
             check_system_bus(finished);
             if (shutdown_mode) break;
             if (finished == shell_pid) break;

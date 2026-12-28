@@ -56,7 +56,9 @@ if ! command -v jq >/dev/null; then
     printf '#!/bin/bash\nexec %q --library-path %q %q "$@"\n' \
         "$loader" "$stage/lib:$stage/usr/lib" "$stage/usr/bin/jq" > bin/jq
 fi
-export XDG_RUNTIME_DIR="$tmp/run" PATH="$tmp/bin:$PATH" PLANUX_DESKTOP=plaos
+unset DBUS_SESSION_BUS_ADDRESS XDG_CONFIG_HOME XDG_DATA_HOME
+export HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" PATH="$tmp/bin:$PATH" PLANUX_DESKTOP=plaos
+mkdir -p "$HOME"
 # The renderer fixtures must never start a second audio graph on a live desktop.
 export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/test-pulse"
 export QT_QPA_PLATFORM=wayland
@@ -132,8 +134,12 @@ esac
 printf '{"pid":%d,"renderMode":"%s","vulkanGpuConfigured":true,"vulkanExternalPresentedFrames":1,"presentedFrames":2,"outputs":[{"primary":true,"active":true,"width":1920,"height":1080,"presentedFrames":2}%s]}\n' "$$" "$mode" "$extra" > "$PLAOS_LOGIN_PLATFORM_STATE_JSON"
 for n in $(seq 1 100); do
     if grep -qx reason=native-ready "$XDG_RUNTIME_DIR/renderer.status"; then
+        if [ "$TEST" = malformed ]; then
+            printf '{"fatal":true,"native_present_completions":"invalid"}\n' > "$PLAOS_DESKTOP_VULKAN_TELEMETRY_JSON"
+            exit 70
+        fi
         if [ "$TEST" = device-lost ]; then
-            printf '{"fatal":true,"native_present_completions":1}\n' > "$PLAOS_DESKTOP_VULKAN_TELEMETRY_JSON"
+            printf '{"fatal":true,"native_present_completions":1,"submitted_frames":3,"completed_frames":2,"detail":"private"}\n' > "$PLAOS_DESKTOP_VULKAN_TELEMETRY_JSON"
             exit 70
         fi
         [ "$TEST" != late ] || exit 70
@@ -166,11 +172,29 @@ check hybrid 'planux.gpu=card2 planux.outputs=mirror' plaos-vulkan
 check scanout 'planux.fullscreen=exclusive planux.direct_scanout=1' plaos-vulkan
 check composite 'planux.fullscreen=exclusive planux.direct_scanout=0' plaos-vulkan
 check partial '' plaos-vulkan,plaos-software-raster
+failure=run/plaos/last-failure.status
+[[ ! -e $failure ]]
+check malformed '' plaos-vulkan 70
+grep -qx reason=native-session-exit "$failure"
+if grep -q native_present_completions "$failure"; then exit 1; fi
 check late '' plaos-vulkan 70
+grep -qx reason=native-session-exit "$failure"
 check normal '' plaos-vulkan
 check device-lost '' plaos-vulkan 70
 grep -qx reason=native-gpu-failed run/renderer.status
+grep -qx reason=native-gpu-failed "$failure"
+grep -qx mode=vulkan "$failure"
+grep -qx submitted_frames=3 "$failure"
+grep -qx completed_frames=2 "$failure"
+grep -qx native_present_completions=1 "$failure"
+if grep -q private "$failure"; then exit 1; fi
+grep -qx status=70 "$failure"
+grep -qx "pid=$(jq .pid run/plaos/platform.json)" "$failure"
+grep -Eq '^epoch=[0-9]+$' "$failure"
+[[ $(stat -c %a "$failure") == 600 ]]
+cp "$failure" saved
 check normal '' plaos-software-raster
+cmp saved "$failure"
 check normal '' plaos-vulkan
 check device-lost '' plaos-vulkan 70
 check normal 'planux.render=vulkan' plaos-vulkan
@@ -181,6 +205,9 @@ grep -qx shell=software run/renderer.status
 check early '' plaos-vulkan,plaos-software-raster 1
 grep -qx reason=native-startup-failed run/renderer.status
 check early 'planux.render=software' plaos-software-raster 1
+check malformed '' plaos-vulkan 70
+grep -qx reason=native-session-exit "$failure"
+if grep -q native_present_completions "$failure"; then exit 1; fi
 check late '' plaos-vulkan 70
 check device-lost '' plaos-vulkan 70
 check normal '' plaos-software-raster

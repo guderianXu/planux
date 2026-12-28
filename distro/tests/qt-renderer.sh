@@ -66,7 +66,8 @@ run APP_EXIT=7 >/dev/null || rc=$?
 
 # Run the installed PlaAgent entry layout against the same isolated probes.
 plaagent="$src/../3rdparty/plaagent/packaging/linux"
-grep -Fxq 'Exec=/usr/bin/plaagent' "$plaagent/planux-plaagent.desktop"
+grep -Fxq 'MimeType=x-scheme-handler/plaagent;' "$plaagent/planux-plaagent.desktop"
+grep -Fxq 'Exec=/usr/bin/plaagent %u' "$plaagent/planux-plaagent.desktop"
 grep -Fxq 'TryExec=/usr/bin/plaagent' "$plaagent/planux-plaagent.desktop"
 sed -e "s|/usr/share/planux/runtime|$tmp/runtime|g" -e "s@/usr/libexec/planux-qt-run@$tmp/run@g" -e "s@/usr/libexec/plaagent@$tmp/app@g" \
     "$plaagent/planux-plaagent-launch" > planux-plaagent

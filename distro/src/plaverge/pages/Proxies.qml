@@ -96,11 +96,11 @@ ColumnLayout {
     component Tag: Rectangle {
         id: tag
         required property string label
-        property color ink: root.theme.ink
+        property color ink: root.theme.muted
         implicitHeight: 18
         implicitWidth: caption.implicitWidth + 10
-        color: "transparent"
-        border.color: Qt.alpha(ink, 0.36)
+        color: Qt.alpha(ink, 0.08)
+        border.color: Qt.alpha(ink, 0.17)
         radius: 4
         LabelText { id: caption; anchors.centerIn: parent; text: tag.label; color: tag.ink; font.pixelSize: 11 }
     }
@@ -227,14 +227,14 @@ ColumnLayout {
             RowLayout {
                 visible: !!root.detail.probeable
                 LabelText {
-                    text: 'www.gstatic.com  ·  5 秒超时'
+                    text: 'cp.cloudflare.com  ·  5 秒超时'
                     Layout.fillWidth: true
                     color: root.theme.muted
                     font.pixelSize: 12
                 }
                 Chip {
                     text: backend.latency[root.selectedName] === -3 ? '检测中…' : '检测延迟'
-                    enabled: backend.running && !backend.probeTotal
+                    enabled: backend.running && backend.latency[root.selectedName] === undefined
                     onClicked: backend.probe([root.selectedName])
                 }
             }
@@ -327,7 +327,7 @@ ColumnLayout {
                         objectName: "groupProbe:" + row.group.name
                         glyph: "gauge"
                         description: "检测组内 " + (row.modelData.targets?.length || 0) + " 个节点"
-                        enabled: !!row.modelData.targets?.length && !backend.probeTotal
+                        enabled: row.modelData.targets?.some(n => backend.latency[n] === undefined) ?? false
                         onClicked: backend.probe(row.modelData.targets)
                     }
                     IconAction {
@@ -390,12 +390,12 @@ ColumnLayout {
                         height: 58
                         radius: 7
                         color: selected ? root.theme.selected : over ? root.theme.hover : root.theme.surface
-                        border.color: choose.visualFocus ? root.theme.accent : "transparent"
+                        border.color: choose.visualFocus ? root.theme.accent : selected || over ? Qt.alpha(root.theme.accent, 0.32) : root.theme.line
                         HoverHandler { id: pointer }
                         Rectangle {
                             visible: tile.selected
-                            width: 7; height: parent.height; radius: 6; color: root.theme.primary
-                            Rectangle { anchors.right: parent.right; height: parent.height; width: 4; color: tile.color }
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 4; height: parent.height - 16; radius: 2; color: root.theme.accent
                         }
                         RowLayout {
                             anchors.fill: parent
@@ -427,7 +427,7 @@ ColumnLayout {
                                 contentItem: ColumnLayout {
                                     spacing: 3
                                     Item { Layout.fillHeight: true }
-                                    LabelText { id: name; text: tile.modelData; font.pixelSize: 15; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                                    LabelText { id: name; text: tile.modelData; font.weight: tile.selected ? Font.DemiBold : Font.Medium; font.pixelSize: 15; Layout.fillWidth: true; Layout.minimumWidth: 0 }
                                     RowLayout {
                                         spacing: 5
                                         visible: !root.basic.includes(row.group.name)
@@ -444,13 +444,13 @@ ColumnLayout {
                                 Layout.fillHeight: true
                                 padding: 0
                                 visible: !!tile.meta.probeable || tile.selected
-                                enabled: !!tile.meta.probeable && (!backend.probeTotal || tile.ms === -3)
+                                enabled: !!tile.meta.probeable && (backend.latency[tile.modelData] === undefined || tile.ms === -3)
                                 Accessible.name: "检测延迟 " + tile.modelData
                                 hoverEnabled: true
-                                ToolTip.visible: hovered && tile.ms === -3
+                                ToolTip.visible: hovered
                                 ToolTip.delay: 400
-                                ToolTip.text: "取消检测"
-                                onClicked: tile.ms === -3 ? backend.cancelProbe() : backend.probe([tile.modelData])
+                                ToolTip.text: tile.ms === -3 ? "取消此节点检测" : "检测延迟 · cp.cloudflare.com"
+                                onClicked: tile.ms === -3 ? backend.cancelNodeProbe(tile.modelData) : backend.probe([tile.modelData])
                                 background: Rectangle { color: "transparent"; radius: 6; border.color: latencyButton.visualFocus ? root.theme.accent : "transparent" }
                                 contentItem: Item {
                                     Glyph {
@@ -463,8 +463,9 @@ ColumnLayout {
                                     }
                                     LabelText {
                                         visible: !!tile.meta.probeable && (tile.ms !== -1 || tile.over)
-                                        readonly property int shown: tile.over && tile.ms <= 0 && tile.ms !== -3 ? -1 : tile.ms
+                                        readonly property int shown: tile.ms
                                         text: root.delayText(shown)
+                                        font.weight: Font.DemiBold
                                         color: root.tint(shown)
                                         anchors.right: parent.right
                                         anchors.rightMargin: 6

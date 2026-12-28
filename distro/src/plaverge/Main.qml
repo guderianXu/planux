@@ -442,16 +442,17 @@ ApplicationWindow {
         target: backend
         function onStatsChanged() {
             const s = backend.stats;
-            win.history = s.down === undefined ? [] : win.history.slice(-59).concat([s]);
+            win.history = s.down === undefined ? [] : win.history.slice(-59).concat([{up: Number(s.up), down: Number(s.down)}]);
             if (plot.visible) plot.requestPaint();
-            if (spark.visible) spark.requestPaint();
         }
     }
     function speed(n) {
         if (n === undefined)
             return "—";
-        const i = n >= 1048576 ? 2 : n >= 1024 ? 1 : 0;
-        return (n / Math.pow(1024, i)).toFixed(i ? 1 : 0) + [" B/s", " KB/s", " MB/s"][i];
+        const i = n >= 1073741824 ? 3 : n >= 1048576 ? 2 : n >= 1024 ? 1 : 0;
+        const value = n / Math.pow(1024, i);
+        return Number(value.toFixed(!i || value >= 100 ? 0 : value >= 10 ? 1 : 2))
+            + [" B/s", " KB/s", " MB/s", " GB/s"][i];
     }
     component Metric: Column {
         required property string label
@@ -563,82 +564,181 @@ ApplicationWindow {
                 }
                 Item { Layout.fillHeight: true }
                 Shortcut { sequence: "Ctrl+B"; onActivated: prefs.compact = !prefs.compact }
-                Rectangle {
-                    Layout.fillWidth: true
-                    color: ui.line
-                    height: 1
-                }
-                Canvas {
+                Item {
+                    clip: true
                     id: spark
+                    objectName: "sidebarTraffic"
                     visible: !prefs.compact
                     Layout.fillWidth: true
-                    Layout.leftMargin: 8
-                    Layout.rightMargin: 8
-                    Layout.preferredHeight: win.height < 685 ? 25 : 39
-                    onVisibleChanged: if (visible) requestPaint()
-                    onPaint: {
-                        const c = getContext("2d"), points = win.history.slice(-30)
-                        c.clearRect(0,0,width,height)
-                        const peak = Math.max(1,...points.map(p=>Math.max(p.up,p.down)))
-                        for (const k of ["up","down"]) {
+                    Layout.leftMargin: 7
+                    Layout.rightMargin: 7
+                    Layout.preferredHeight: win.height < 685 ? 46 : 60
+                    readonly property color guide: ui.line
+                    readonly property color upload: ui.dark ? ui.upload : "#ff946f"
+                    readonly property color download: ui.dark ? win.blue : ui.primary
+                    readonly property var samples: win.history.slice(-33)
+                    readonly property bool idle: samples.length > 0 && !samples.some(p => p.up > 0 || p.down > 0)
+                    Text {
+                        objectName: "trafficIdle"
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: Math.round((spark.ordinate(spark.bands[3]) + spark.ordinate(spark.bands[6]) - height) / 2)
+                        visible: spark.idle
+                        text: "暂无代理流量"
+                        color: win.muted
+                        font.pixelSize: 11
+                    }
+                    // Paint once per sample. Translate the cached texture at frame rate,
+                    // keeping two samples offscreen for jitter in the meter cadence.
+                    readonly property bool reduced: backend.sessionReducedMotion ||
+                        (!!Application.styleHints.accessibility &&
+                         Application.styleHints.accessibility.motionPreference === Qt.MotionPreference.ReducedMotion)
+                    readonly property bool canScroll: visible && win.visible && !reduced && !backend.lite
+                    property real pendingSteps: 0
+                    function settle() {
+                        scroll.stop()
+                        pendingSteps = 0
+                    }
+                    onCanScrollChanged: if (!canScroll) settle()
+                    onSamplesChanged: {
+                        const interval = backend.stats.sampleInterval || 0
+                        if (canScroll && samples.length > 1 && !idle && interval > 0) {
+                            scroll.stop()
+                            pendingSteps = Math.min(2, pendingSteps + 1)
+                            scroll.duration = interval
+                            scroll.start()
+                        } else {
+                            settle()
+                        }
+                        trace.requestPaint()
+                    }
+                    NumberAnimation {
+                        id: scroll
+                        target: spark
+                        property: "pendingSteps"
+                        to: 0
+                    }
+                    onGuideChanged: trace.requestPaint()
+
+                    // Fixed speed bands keep small transfers visible alongside large bursts.
+                    readonly property var bands: [0, 10, 100, 1024, 10240, 102400, 1048576, 10485760]
+                    function ordinate(rate) {
+                        for (let i = 1; i < bands.length; ++i) {
+                            if (rate <= bands[i]) {
+                                const fraction = (rate - bands[i-1]) / (bands[i] - bands[i-1])
+                                return height - 1 - (height - 2) * (i - 1 + fraction) / (bands.length - 1)
+                            }
+                        }
+                        return 1
+                    }
+                    Canvas {
+                        id: trace
+                        objectName: "trafficTrace"
+                        width: spark.width * 32 / 30
+                        height: spark.height
+                        x: spark.width - width + spark.pendingSteps * spark.width / 30
+                        smooth: true
+                        onVisibleChanged: if (visible) requestPaint()
+                        onWidthChanged: requestPaint()
+                        onHeightChanged: requestPaint()
+                        onPaint: {
+                            const c = getContext("2d"), points = spark.samples
+                            c.clearRect(0, 0, width, height)
                             c.beginPath()
-                            c.strokeStyle = k === "up" ? ui.upload : win.blue
-                            c.lineWidth = 1.8
-                            c.lineJoin = "round"
-                            if (points.length < 2) {
-                                c.globalAlpha = 0.35
-                                const y = height/2 + (k === "up" ? -3 : 3)
-                                c.moveTo(0,y)
-                                c.lineTo(width,y)
-                            } else {
-                                c.globalAlpha = 1
-                                points.forEach((p,i) => {
-                                    const x = width*i/(points.length-1), y = height-2-p[k]*(height-4)/peak
-                                    if (i) c.lineTo(x,y)
-                                    else c.moveTo(x,y)
-                                })
+                            c.strokeStyle = spark.guide
+                            c.lineWidth = 1
+                            for (const band of [3, 6]) {
+                                const y = Math.floor(spark.ordinate(spark.bands[band])) + 0.5
+                                c.moveTo(0, y)
+                                c.lineTo(width, y)
                             }
                             c.stroke()
+                            if (!points.length) return
+                            const step = spark.width / 30
+                            for (const k of ["up", "down"]) {
+                                // Interleave the two colours at zero without inventing traffic.
+                                if (spark.idle) {
+                                    c.beginPath()
+                                    c.strokeStyle = k === "up" ? spark.upload : spark.download
+                                    c.lineWidth = 2
+                                    for (let x = k === "up" ? 0 : 6; x < width; x += 12) {
+                                        c.moveTo(x, height - 1)
+                                        c.lineTo(x + 6, height - 1)
+                                    }
+                                    c.stroke()
+                                    continue
+                                }
+                                c.beginPath()
+                                c.strokeStyle = k === "up" ? Qt.alpha(spark.upload, 0.6) : spark.download
+                                c.lineWidth = 2
+                                c.lineJoin = "round"
+                                let x = width - points.length * step
+                                let y = spark.ordinate(0)
+                                c.moveTo(0, y)
+                                c.lineTo(x, y)
+                                for (const point of points) {
+                                    const next = spark.ordinate(point[k])
+                                    c.quadraticCurveTo(x, y, x + step / 2, (y + next) / 2)
+                                    x += step
+                                    y = next
+                                }
+                                c.lineTo(width, y)
+                                c.stroke()
+                            }
                         }
                     }
                 }
                 Repeater {
-                    model: prefs.compact ? [] : ["up","down"]
+                    model: prefs.compact ? ["memory"] : ["up", "down", "memory"]
                     RowLayout {
+                        id: readingRow
                         required property string modelData
-                        readonly property color tint: modelData === "down" ? win.blue : ui.upload
-                        readonly property var reading: win.speed(backend.stats[modelData]).split(" ")
-                        Layout.leftMargin: 10
-                        Layout.rightMargin: 9
+                        readonly property bool memory: modelData === "memory"
+                        readonly property color tint: memory ? win.ink : modelData === "down" ? spark.download : spark.upload
+                        readonly property var reading: memory
+                            ? [win.live && backend.stats.memory ? Math.round(backend.stats.memory / 1048576) : "—", "MiB"]
+                            : win.speed(backend.stats[modelData]).split(" ")
+                        Layout.leftMargin: prefs.compact ? 16 : 7
+                        Layout.rightMargin: 7
+                        Layout.bottomMargin: memory ? 4 : 0
                         Layout.fillWidth: true
-                        Txt { text: modelData === "down" ? "↓" : "↑"; color: tint; font.pixelSize: 18 }
-                        Txt { text: reading[0]; color: tint; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 15 }
-                        Txt { text: reading[1] || "KB/s"; font.pixelSize: 12 }
+                        Layout.preferredHeight: win.height < 685 ? 21 : 24
+                        spacing: 0
+                        Glyph {
+                            visible: readingRow.memory
+                            kind: "chip"
+                            ink: win.ink
+                            Layout.preferredWidth: 16
+                            Layout.preferredHeight: 16
+                            Accessible.name: !win.live ? "内核未运行" : backend.stats.rss ? "内核常驻内存 (RSS)" : "内核上报内存"
+                            HoverHandler { id: coreHover }
+                            ToolTip.visible: coreHover.hovered
+                            ToolTip.text: Accessible.name
+                        }
+                        Txt {
+                            visible: !readingRow.memory
+                            Layout.preferredWidth: 16
+                            horizontalAlignment: Text.AlignHCenter
+                            text: readingRow.modelData === "down" ? "↓" : "↑"
+                            color: readingRow.tint
+                            font.pixelSize: 18
+                        }
+                        Txt {
+                            visible: !prefs.compact
+                            text: readingRow.reading[0]
+                            color: readingRow.tint
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 16
+                            horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: 17
+                        }
+                        Txt {
+                            visible: !prefs.compact
+                            Layout.preferredWidth: 34
+                            horizontalAlignment: Text.AlignRight
+                            text: readingRow.reading[1] || "KB/s"
+                            font.pixelSize: 12
+                        }
                     }
-                }
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.leftMargin: prefs.compact ? 17 : 10
-                    Layout.rightMargin: 8
-                    Layout.bottomMargin: 6
-                    Glyph {
-                        kind: "chip"
-                        ink: win.ink
-                        Layout.preferredWidth: 16
-                        Layout.preferredHeight: 16
-                        Accessible.name: win.live ? "内核运行中" : "内核未运行"
-                        HoverHandler { id: coreHover }
-                        ToolTip.visible: coreHover.hovered
-                        ToolTip.text: Accessible.name
-                    }
-                    Txt {
-                        visible: !prefs.compact
-                        text: win.live && backend.stats.memory ? Math.round(backend.stats.memory / 1048576) : "—"
-                        Layout.fillWidth: true
-                        horizontalAlignment: Text.AlignHCenter
-                        font.pixelSize: 15
-                    }
-                    Txt { visible: !prefs.compact; text: "MB"; font.pixelSize: 12 }
                 }
             }
         }
@@ -908,7 +1008,7 @@ ApplicationWindow {
                                 onVisibleChanged: if (visible) requestPaint()
                                 Connections {
                                     target: win
-                                    function onDarkChanged() { plot.requestPaint(); spark.requestPaint() }
+                                    function onDarkChanged() { plot.requestPaint(); trace.requestPaint() }
                                 }
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true

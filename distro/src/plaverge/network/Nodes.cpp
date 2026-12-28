@@ -64,17 +64,18 @@ void Controller::dispatchProbe() {
     while (probeReplies.size() < 4 && !probing.isEmpty()) {
         const QString name = probing.takeFirst();
         const auto path = endpoint.toUtf8() + "proxies/" + QUrl::toPercentEncoding(name) +
-                          "/delay?timeout=5000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204";
+                          "/delay?timeout=5000&url=http%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204";
         QNetworkRequest req(QUrl::fromEncoded(path));
         req.setRawHeader("Authorization", "Bearer " + secret.toUtf8());
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         req.setTransferTimeout(7500);
         auto *r = net.get(req);
-        probeReplies.insert(r);
+        probeReplies.insert(name, r);
         connect(r, &QNetworkReply::finished, this, [this, r, name] {
             r->deleteLater();
-            if (!probeReplies.remove(r))
+            if (probeReplies.value(name) != r)
                 return;
+            probeReplies.remove(name);
             const int status = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             int ms = (status == 504 || r->error() == QNetworkReply::TimeoutError) ? 0 : -2;
             if (status == 200 && !r->error())
@@ -121,18 +122,35 @@ void Controller::cancelProbe() {
     finishProbe();
 }
 
+void Controller::cancelNodeProbe(const QString &name) {
+    auto *reply = probeReplies.take(name);
+    if (!reply && !probing.removeOne(name))
+        return;
+    latency.remove(name);
+    --probeTotal;
+    if (reply)
+        reply->abort();
+    if (probeDone() == probeTotal)
+        finishProbe();
+    else
+        dispatchProbe();
+}
+
 void Controller::probe(const QStringList &names) {
     if (!running()) return notify("请先启动核心");
     if (working()) return notify("核心正在切换配置，请稍后重试");
-    if (probeTotal) return notify("已有检测任务，可先取消再重试");
-    for (const auto &name : names)
-        if (nodeInfo.value(name).toMap().value("probeable").toBool())
-            probing.append(name);
-    probing.removeDuplicates();
-    probeTotal = probing.size();
+    // latency includes queued, in-flight and completed nodes until the batch commits.
+    const int previous = probeTotal;
+    for (const auto &name : names) {
+        if (latency.contains(name) || !nodeInfo.value(name).toMap().value("probeable").toBool())
+            continue;
+        probing.append(name);
+        latency.insert(name, -3);
+    }
+    probeTotal = latency.size();
     if (!probeTotal) return notify("没有可检测的节点");
-    for (const auto &name : std::as_const(probing)) latency.insert(name, -3);
-    dispatchProbe();
+    if (probeTotal != previous)
+        dispatchProbe();
 }
 
 void Controller::parseGroups(const QJsonObject &all) {

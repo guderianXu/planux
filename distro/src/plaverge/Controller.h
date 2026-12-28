@@ -55,6 +55,9 @@ class Controller : public QObject {
     quint64 generation = 0;
     QVariantMap stats;
     QTimer meter;
+    Q_PROPERTY(bool sessionReducedMotion MEMBER sessionReducedMotion NOTIFY motionChanged)
+    bool sessionReducedMotion = false;
+    void watchMotionPreference();
     QElapsedTimer elapsed;
     qint64 lastUp = -1, lastDown = -1;
     QPointer<QNetworkReply> sample;
@@ -62,7 +65,7 @@ class Controller : public QObject {
     Q_PROPERTY(int mixedPort MEMBER mixedPort NOTIFY changed)
     int mixedPort = 7897;
     Q_PROPERTY(QVariantMap options READ coreOptions NOTIFY changed)
-    QVariantMap options{{"ipv6", false}, {"unified-delay", false}, {"log-level", "info"}, {"resolver", ""},
+    QVariantMap options{{"ipv6", false}, {"unified-delay", true}, {"log-level", "info"}, {"resolver", ""},
                         {"tcp-concurrent", false}, {"find-process-mode", "strict"},
                         {"stack", "default"}, {"mtu", "auto"}};
     QVariantMap coreOptions() const { return options; }
@@ -114,6 +117,7 @@ class Controller : public QObject {
     }
     bool hot = false, uncertain = false;
     QString localName;
+    void restoreProfile();
     void launch();
     void applyRunning();
     void request(QString path, QByteArray method = "GET", QJsonObject body = {});
@@ -124,7 +128,7 @@ class Controller : public QObject {
     QVariantMap latency;
     int probeTotal = 0;
     QStringList probing;
-    QSet<QNetworkReply *> probeReplies;
+    QHash<QString, QNetworkReply *> probeReplies;
     QMap<QString, int> results;
     int probeDone() const { return results.size(); }
     void dispatchProbe();
@@ -133,6 +137,7 @@ class Controller : public QObject {
 
   public:
     Q_INVOKABLE void cancelProbe();
+    Q_INVOKABLE void cancelNodeProbe(const QString &name);
     Q_INVOKABLE void probe(const QStringList &names);
 
     bool recovering() const { return recovery.timer.isActive(); }
@@ -221,5 +226,6 @@ class Controller : public QObject {
     void probeChanged();
     void rulesChanged();
     void statsChanged();
+    void motionChanged();
     void changed();
 };

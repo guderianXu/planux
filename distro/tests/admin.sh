@@ -41,4 +41,6 @@ grep -q 'timestamp_type=tty, timestamp_timeout=5' "$session/sudoers-planux"
 c++ -std=c++17 -Wall -Wextra -Werror "$ui/system-space.cpp" -o "$work/measure"
 if "$work/measure" /etc; then exit 1; fi
 if (( EUID != 0 )) && "$work/measure"; then exit 1; fi
+c++ -std=c++17 -Wall -Wextra -Werror -I"$ui" "$distro/tests/system-log-reader.cpp" -o "$work/log-reader"
+(cd "$work" && ./log-reader)
 echo "Planux authorization checks passed"

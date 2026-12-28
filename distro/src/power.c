@@ -535,21 +535,15 @@ int power_suspend(void)
                                              NULL, NULL, NULL));
 }
 
-int power_hibernate(void)
-{
-    int fd = lock_transition();
-    if (fd < 0) return -1;
-    return close_with_result(fd, enter_sleep(DISK, NULL, NULL, NULL));
-}
-
 static int suspend_once(enum sleep_target target, power_lid_check lid_closed, void *lid,
                         struct wake_report *report)
 {
     if (!lease_valid()) return SUSPEND_FAILED;
-    char restores_before[32], restores_after[32];
-    if (target != MEMORY && power_read(POWER_RESTORES, restores_before,
-                                      sizeof(restores_before)) < 0)
+    uint64_t restores_before = 0, restores_after;
+    if (target != MEMORY && !hardware_counter(POWER_RESTORES, &restores_before)) {
+        errno = EIO;
         return SUSPEND_FAILED;
+    }
     char count[32];
     // Guard the final disk transition too. A failed read on a kernel with
     // wakeup_count must never silently disable the open-lid race check.
@@ -569,16 +563,30 @@ static int suspend_once(enum sleep_target target, power_lid_check lid_closed, vo
         return SUSPEND_FAILED;
     }
     if (target != MEMORY) {
-        if (!power_read(POWER_RESTORES, restores_after, sizeof(restores_after)) &&
-            *restores_before && *restores_after && strcmp(restores_before, restores_after))
+        // A successful sysfs write can also mean the kernel rolled back.
+        // Only one restore can belong to this serialized transition.
+        int valid = hardware_counter(POWER_RESTORES, &restores_after);
+        if (valid && restores_after == restores_before + 1)
             return RESTORED_FROM_DISK;
-        // A successful write can return after the transition was aborted.
-        if (target == DISK) {
+        if (target == DISK || !valid || restores_after != restores_before) {
+            *report = (struct wake_report){0};
             errno = EIO;
             return SUSPEND_FAILED;
         }
     }
     return WOKE_EARLY;
+}
+
+int power_hibernate(void)
+{
+    int fd = lock_transition();
+    if (fd < 0) return -1;
+    // Manual, idle and critical-battery requests need the same wakeup_count
+    // guard and restore evidence as the final disk save on lid close.
+    struct wake_report report = {0};
+    int result = suspend_once(DISK, NULL, NULL, &report);
+    if (result == RESTORED_FROM_DISK) record_wake(&report, -1);
+    return close_with_result(fd, result == RESTORED_FROM_DISK ? 0 : -1);
 }
 
 static int suspend_until(enum sleep_target target, time_t deadline, power_lid_check lid_closed, void *lid,

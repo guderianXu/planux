@@ -123,6 +123,13 @@ int main(int argc, char **argv)
     assert(libinput_next_event_type(&ctx) == LIBINPUT_EVENT_POINTER_BUTTON);
     assert(!QFile::exists(transport.stateDirectory() + "/ack.json"));
     ctx.queue.clear();
+    // Exercise the activity tracker only; physical edges are decoded by InputBackend.
+    for (int i = 0; i < 20000; ++i) {
+        const auto previous = transport.lastInputMonotonicMs();
+        transport.observeEvent(LIBINPUT_EVENT_POINTER_BUTTON);
+        assert(transport.lastInputMonotonicMs() >= previous);
+    }
+    assert(transport.lastInputMonotonicMs() > 0 && pad.writes == 1 && readback());
     transport.deviceRemoved(&mouse);
     transport.deviceAdded(&mouse);
     assert(pad.writes == 1 && mouse.writes == 0);

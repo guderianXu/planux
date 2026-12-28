@@ -97,7 +97,7 @@ ready() {
         (if $mode == "vulkan" then
             $p.vulkanGpuConfigured and $p.vulkanExternalPresentedFrames > 0 and
             $gpu.actual_backend == "Vulkan/QRhi" and $gpu.scanout_match and
-            $gpu.native_present_completions > 0 and $gpu.gpu_client_dmabuf_import and
+            ($gpu.native_present_completions | type == "number" and . > 0 and . == floor) and $gpu.gpu_client_dmabuf_import and
             $gpu.fatal == false and ($gpu.device_uuid | type == "string" and length == 32 and
                 all(explode[]; (. >= 48 and . <= 57) or (. >= 97 and . <= 102))) and
             $shell.expectedDeviceUuid == $gpu.device_uuid and $shell.deviceUuid == $gpu.device_uuid and
@@ -144,9 +144,35 @@ for mode in $modes; do
             # Only the login supervisor may recover an established session.
             result=0
             wait "$pid" || result=$?
-            if [ "$mode" = vulkan ] && [ "$result" -eq 70 ] &&
-               jq -e '.fatal == true and .native_present_completions > 0' "$run/vulkan.json" >/dev/null 2>&1; then
-                publish failed stopped native-gpu-failed
+            # The next login overwrites renderer.status and removes vulkan.json.
+            # Keep one private failure summary for matching kernel GPU events.
+            if [ "$result" -ne 0 ]; then
+                reason=native-session-exit
+                if [ "$mode" = vulkan ] && [ "$result" -eq 70 ] &&
+                   jq -es 'length == 1 and .[0].fatal == true and
+                       (.[0].native_present_completions | type == "number" and . > 0 and . == floor)' \
+                       "$run/vulkan.json" >/dev/null 2>&1; then
+                    reason=native-gpu-failed
+                    publish failed stopped "$reason"
+                fi
+                (
+                    stamp=$(date +%s) || exit 1
+                    tmp=$(mktemp "$run/.exit.XXXXXX") || exit 1
+                    # Preserve only bounded counters, not client or driver strings.
+                    snapshot=
+                    if [ "$mode" = vulkan ]; then
+                        snapshot=$(jq -rs '
+                            if length == 1 then .[0] else {} end |
+                            {submitted_frames, completed_frames, native_present_submissions,
+                             native_present_completions, sample_monotonic_ns} | to_entries[] |
+                            select(.value | type == "number" and . >= 0 and . <= 9007199254740991 and . == floor) |
+                            "\(.key)=\(.value)"' "$run/vulkan.json" 2>/dev/null) || snapshot=
+                    fi
+                    printf 'epoch=%s\npid=%s\nmode=%s\nstatus=%s\nreason=%s\n' \
+                        "$stamp" "$pid" "$mode" "$result" "$reason" > "$tmp" &&
+                        { [ -z "$snapshot" ] || printf '%s\n' "$snapshot" >> "$tmp"; } &&
+                        mv -fT "$tmp" "$run/last-failure.status" || rm -f "$tmp"
+                ) || :
             fi
             exit "$result"
         fi

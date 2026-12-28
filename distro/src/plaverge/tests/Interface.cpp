@@ -171,6 +171,84 @@ int checkInterface(QGuiApplication &app, QQmlApplicationEngine &engine, Controll
         } while (timer.elapsed() < 1500);
         return {};
     };
+    // Keep samples independent of the mutable backend stats map.
+    for (int i = 0; i < 65; ++i)
+        controller.setProperty("stats", QVariantMap{{"up", i * 1024}, {"down", (i % 7) * 16384}});
+    const auto history = window->property("history").value<QJSValue>();
+    if (history.property("length").toInt() != 60 || history.property(0).property("up").toInt() != 5120)
+        return 132;
+    // A zero-rate interval must still have a visible graph, not just grid lines.
+    controller.setProperty("stats", QVariantMap{});
+    controller.setProperty("stats", QVariantMap{{"up", 0}, {"down", 0}});
+    auto *idle = findControl(findControl, window->contentItem(), "trafficIdle");
+    auto *graph = findControl(findControl, window->contentItem(), "sidebarTraffic");
+    if (!idle || !graph) return 136;
+    QElapsedTimer idleTimer;
+    idleTimer.start();
+    for (;;) {
+        app.processEvents();
+        const auto frame = window->grabWindow();
+        bool orange = false, blue = false;
+        for (int x = 1; x < graph->width(); ++x) {
+            const auto pos = graph->mapToScene(QPointF(x, graph->height()-2)) * frame.devicePixelRatio();
+            const auto pixel = frame.pixelColor(pos.toPoint());
+            orange |= pixel.red() - pixel.blue() > 40;
+            blue |= pixel.blue() - pixel.red() > 80;
+        }
+        if (orange && blue) {
+            if (!shots.isEmpty()) frame.save(QDir(shots).filePath("idle.png"));
+            break;
+        }
+        if (idleTimer.elapsed() > 1500) return 137;
+        QThread::msleep(2);
+    }
+    controller.setProperty("stats", QVariantMap{{"up", 0}, {"down", 512}});
+    if (idle->isVisible()) return 138;
+    // A single new sample must advance the texture over multiple frames.
+    auto *trace = findControl(findControl, window->contentItem(), "trafficTrace");
+    if (!trace) return 139;
+    if (graph->property("canScroll").toBool()) {
+        const auto end = trace->x();
+        controller.setProperty("stats", QVariantMap{{"up", 64}, {"down", 1024}, {"sampleInterval", 1000}});
+        auto last = trace->x();
+        if (last <= end) return 140;
+        int positions = 0;
+        idleTimer.restart();
+        while (positions < 3 && idleTimer.elapsed() < 1500) {
+            app.processEvents();
+            if (trace->x() < last && trace->x() > end) ++positions;
+            last = trace->x();
+            QThread::msleep(2);
+        }
+        if (positions < 3) return 141;
+        controller.setProperty("stats", QVariantMap{{"up", 128}, {"down", 2048}, {"sampleInterval", 1000}});
+        if (!qFuzzyCompare(trace->x(), last + graph->width()/30)) return 142;
+        controller.setProperty("sessionReducedMotion", true);
+        if (!qFuzzyCompare(trace->x(), end)) return 143;
+        controller.setProperty("sessionReducedMotion", false);
+    }
+    // A large upload must not flatten the much smaller download onto the baseline.
+    for (int i = 0; i < 31; ++i)
+        controller.setProperty("stats", QVariantMap{{"up", (253 + i % 4) * 1024}, {"down", 7004}});
+    auto *spark = findControl(findControl, window->contentItem(), "sidebarTraffic");
+    if (!spark) return 133;
+    QElapsedTimer paint;
+    paint.start();
+    bool bothVisible = false;
+    while (!bothVisible && paint.elapsed() < 1500) {
+        app.processEvents();
+        const auto frame = window->grabWindow();
+        bool orange = false;
+        for (int y = 0; y < spark->height() * 0.8; ++y) {
+            const auto pt = spark->mapToScene(QPointF(spark->width()/2, y)) * frame.devicePixelRatio();
+            if (!frame.rect().contains(pt.toPoint())) return 134;
+            const auto pixel = frame.pixelColor(pt.toPoint());
+            if (pixel.red() - pixel.blue() > 40) orange = true;
+            if (orange && pixel.blue() - pixel.red() > 80) bothVisible = true;
+        }
+        if (!bothVisible) QThread::msleep(2);
+    }
+    if (!bothVisible) return 135;
     const auto cards = groupFrame("PROXY");
     if (cards.isNull()) return 104;
     auto *button = findControl(findControl, window->contentItem(), "probe:TCP");

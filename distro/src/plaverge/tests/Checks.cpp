@@ -30,8 +30,9 @@ int Controller::checkCore() {
     logs.initialize(dir.filePath("logs"), true);
     options["resolver"] = "127.0.0.1";
     mixedPort = reserved.serverPort();
-    pending = R"(proxies: [{name: local, type: http, server: 127.0.0.1, port: 1}]
-proxy-groups: [{name: Example, type: select, proxies: [DIRECT, local]}]
+    pending = R"(proxies: [{name: local, type: http, server: 127.0.0.1, port: 1},
+          {name: UDP, type: http, server: 127.0.0.1, port: 2}]
+proxy-groups: [{name: Example, type: select, proxies: [DIRECT, local, UDP]}]
 rules: ["MATCH,Example"])";
     incoming = "https://first.invalid/private";
 #ifdef Q_OS_WIN
@@ -98,7 +99,13 @@ rules: ["MATCH,Example"])";
     if (meter.interval() != 1000) return 106;
     probe({"local", "local", "DIRECT"});
     if (probeTotal != 1 || latency.value("local").toInt() != -3) return 125;
-    if (!wait([&] { return !probeTotal; }) || nodeInfo.value("local").toMap()["delay"].toInt() == -1 ||
+    probe({"UDP"});
+    probe({"local", "UDP"});
+    if (probeTotal != 2 || probeReplies.size() != 2) return 130;
+    cancelNodeProbe("UDP");
+    if (probeTotal != 1 || !probeReplies.contains("local") || latency.contains("UDP")) return 131;
+    probe({"UDP"});
+    if (!wait([&] { return !probeTotal; }) || nodeInfo.value("UDP").toMap()["delay"].toInt() == -1 || nodeInfo.value("local").toMap()["delay"].toInt() == -1 ||
         !latency.isEmpty()) return 126;
     probe({"local"});
     cancelProbe();
@@ -166,17 +173,26 @@ rules: ["MATCH,Example"])";
     }
     core.kill();
     if (!wait([&]{ return !running(); }) || recovering() || !status.contains("停止自动重试")) return 85;
-    toggle();
+    if (!loadProfiles()) return 132;
+    restoreProfile();
     if (!wait([&]{ return ready(); })) return 86;
     core.kill();
     if (!wait([&] { return recovering(); }))
         return 79;
     toggle();
-    if (recovering() || running())
+    restoreProfile();
+    if (recovering() || running() || busy)
         return 80;
     toggle();
     if (!wait([&] { return ready(); }))
         return 81;
+    // Establish the counter baseline before sending traffic through the loopback proxy.
+    if (!wait([&] { return stats.contains("count"); }))
+        return 101;
+#ifdef Q_OS_LINUX
+    if (stats.value("memory").toLongLong() <= 0)
+        return 102;
+#endif
     QTcpSocket client;
     client.setProxy(QNetworkProxy::NoProxy);
     client.connectToHost(QHostAddress::LocalHost, mixedPort);
@@ -191,6 +207,8 @@ rules: ["MATCH,Example"])";
     peer->disconnectFromHost();
     if (!wait([&] { return client.peek(4096).contains("core-ok"); }))
         return 16;
+    if (!wait([&] { return stats.value("down").toDouble() > 0; }))
+        return 103;
     toggle();
     if (!wait([&] { return !running(); }) || !reserved.listen(QHostAddress::LocalHost, mixedPort))
         return 17;

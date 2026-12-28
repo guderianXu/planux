@@ -1337,6 +1337,33 @@ static void test_hardware_sleep(struct lid_watch *lid)
     puts("Per-suspend hardware counter, reset, unsupported and stale readings passed");
 }
 
+static void test_direct_hibernate(void)
+{
+    reset(1, "8");
+    fixture(LAST_WAKE, "previous wake");
+    skip_restore = 1;
+    assert(power_hibernate() < 0 && errno == EIO && !strcmp(transitions, "D"));
+    contains(LAST_WAKE, "previous wake");
+
+    reset(1, "8");
+    fixture(POWER_RESTORES, "4"); // mock resets the counter to 1
+    assert(power_hibernate() < 0 && errno == EIO && attempts == 1);
+    contains(LAST_WAKE, "previous wake");
+
+    reset(1, "8");
+    fixture(POWER_RESTORES, "invalid");
+    assert(power_hibernate() < 0 && errno == EIO && !arms && !attempts);
+    reset(1, "8");
+    interrupt_count = 1;
+    assert(power_hibernate() < 0 && errno == EBUSY && arms == 1 && !attempts);
+    contains(LAST_WAKE, "previous wake");
+
+    reset(1, "8");
+    assert(!power_hibernate() && arms == 1 && !strcmp(transitions, "D"));
+    contains(LAST_WAKE, ": disk,");
+    puts("Direct hibernation: rollback, counter reset, invalid evidence, wake race and restore passed");
+}
+
 int main(void)
 {
     int pipes[2];
@@ -1351,6 +1378,7 @@ int main(void)
     test_resume(lid);
     test_cycles(lid);
     test_storage_protection(lid);
+    test_direct_hibernate();
     test_deferred_snapshot(lid);
     test_hardware_sleep(lid);
     reset(0, "90");

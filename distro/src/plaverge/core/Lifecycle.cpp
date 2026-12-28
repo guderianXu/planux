@@ -128,6 +128,7 @@ Controller::Controller() {
         pending = read(snapshot(entry(active)));
         launch();
     });
+    watchMotionPreference();
     connect(&meter, &QTimer::timeout, this, &Controller::measure);
     connect(&core, &QProcess::started, this, [this] {
         uptime.start();
@@ -180,6 +181,7 @@ Controller::Controller() {
         core.start(binary, {"-d", dir.path(), "-f", dir.filePath("candidate.yaml")});
     });
     connect(&core, &QProcess::started, this, [this] {
+        QSettings().remove("corePaused");
         finish("正在连接 Mihomo…");
         startup.start(350);
 #ifdef Q_OS_WIN
@@ -243,7 +245,8 @@ void Controller::initialize() {
     dir.mkpath(".");
     QFile::setPermissions(dir.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
     lease = std::make_unique<ProxyLease>(proxyStore, dir.filePath("session-proxy.ini"));
-    if (!lease->restore()) {
+    const bool restored = lease->restore();
+    if (!restored) {
         status = "请在设置中重试恢复系统代理";
         emit changed();
     }
@@ -262,7 +265,16 @@ void Controller::initialize() {
     tun = tunAvailable && QSettings().value("tun", true).toBool();
 #endif
     emit changed();
-    if (!subscription().isEmpty() && !configured() && entry(active)["file"] == "legacy")
+    if (restored)
+        restoreProfile();
+}
+
+void Controller::restoreProfile() {
+    if (QSettings().value("corePaused", false).toBool())
+        return;
+    if (configured())
+        useProfile(active, false);
+    else if (!subscription().isEmpty() && entry(active)["file"] == "legacy")
         update(subscription());
 }
 
@@ -301,6 +313,8 @@ void Controller::setPort(int port) {
 void Controller::toggle() {
     if (working())
         return;
+    if (recovering() || running())
+        QSettings().setValue("corePaused", true);
     if (recovering()) {
         recovery.reset();
         return finish("已取消恢复");
