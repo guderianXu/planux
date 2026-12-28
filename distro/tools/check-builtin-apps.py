@@ -287,8 +287,8 @@ def main():
         for desktop_id, command in (("plaagent", "plaagent"), ("io.remote.rdp", "pladesk")):
             desktop = read_text(f"/usr/share/applications/{desktop_id}.desktop").splitlines()
             for key in ("Exec", "TryExec"):
-                args = " %u" if command == "plaagent" and key == "Exec" else ""
-                if [line for line in desktop if line.startswith(key + "=")] != [f"{key}=/usr/bin/{command}{args}"]:
+                launcher_suffix = " %u" if command == "plaagent" and key == "Exec" else ""
+                if [line for line in desktop if line.startswith(key + "=")] != [f"{key}=/usr/bin/{command}{launcher_suffix}"]:
                     failures.append(f"incorrect {command} desktop {key}")
     for path in excluded:
         result = subprocess.run(
