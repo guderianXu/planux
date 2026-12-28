@@ -3,3 +3,7 @@ text/html=plafox.desktop;
 application/xhtml+xml=plafox.desktop;
 x-scheme-handler/http=plafox.desktop;
 x-scheme-handler/https=plafox.desktop;
+application/vnd.openxmlformats-officedocument.wordprocessingml.document=placode.desktop;
+application/vnd.openxmlformats-officedocument.spreadsheetml.sheet=placode.desktop;
+application/vnd.openxmlformats-officedocument.presentationml.presentation=placode.desktop;
+application/pdf=placode.desktop;

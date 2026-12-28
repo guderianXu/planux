@@ -19,7 +19,7 @@ PLANUX_PLACODE_EXTRA_DOWNLOADS = \
 	https://registry.npmjs.org/pnpm/-/$(PLANUX_PLACODE_PNPM) \
 	https://registry.npmjs.org/@pnpm/exe.linux-x64/-/$(PLANUX_PLACODE_PNPM_EXE)
 PLANUX_PLACODE_LICENSE = MIT, CC-BY-SA-4.0 (file icons), various (bundled dependencies)
-PLANUX_PLACODE_LICENSE_FILES = source/LICENSE.txt source/ThirdPartyNotices.txt \
+PLANUX_PLACODE_LICENSE_FILES = source/LICENSE.txt source/ThirdPartyNotices.txt source/qt/office/NOTICE.md \
 	source/extensions/vscode-language-pack-zh-hans/LICENSE.md \
 	source/extensions/vscode-icons/LICENSE.txt source/extensions/vscode-icons/CC-BY-SA-4.0.txt
 PLANUX_PLACODE_DEPENDENCIES = host-cmake host-ninja qt6base qt6declarative planux-webengine libsecret dash
@@ -59,6 +59,7 @@ define PLANUX_PLACODE_BUILD_CMDS
 		--filter debug-server-ready install --frozen-lockfile --ignore-scripts
 	cd $(@D)/source && $(PLANUX_PLACODE_ENV) pnpm --dir build install --frozen-lockfile --ignore-scripts
 	cd $(@D)/source && $(PLANUX_PLACODE_ENV) pnpm --dir remote --filter vscode-reh --prod install --frozen-lockfile
+	cd $(@D)/source/qt/office && $(PLANUX_PLACODE_ENV) pnpm install --frozen-lockfile --ignore-scripts
 	cd $(@D)/source && $(PLANUX_PLACODE_ENV) node qt/build.mjs
 	$(TARGET_MAKE_ENV) $(HOST_DIR)/bin/cmake -G Ninja -S $(@D)/source/qt -B $(PLANUX_PLACODE_QT) \
 		-DCMAKE_TOOLCHAIN_FILE=$(HOST_DIR)/share/buildroot/toolchainfile.cmake \
