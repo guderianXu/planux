@@ -139,7 +139,7 @@ refresh_desktop() {
       planux-desktop-preview) refresh_package "$package" "$recipe" "$desktop_ref" "$style" "$qt" "$placv_ref" "$placv_inputs" \
         "$(input_digest "$source_dir/qt-common")" "$(input_digest "$source_dir/package/planux-portal/plaos-portals.conf")" \
         "$(input_digest "$source_dir/tools/plaos-wsl-gpu-probe.c")" "$(input_digest "$source_dir/tools/plaos-wsl-vulkan-probe.c")" ;;
-      planux-plaagent-desktop) refresh_package "$package" "$recipe" "$plaagent_ref" "$(input_digest "$PLANUX_PLAAGENT_SOURCE_DIR")" "$desktop_ref" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
+      planux-plaagent-desktop) refresh_package "$package" "$recipe" "$plaagent_ref" "$(input_digest "$PLANUX_PLAAGENT_SOURCE_DIR")" "$desktop_ref" "$qt" "$(input_digest "$source_dir/qt-common" "$source_dir/../3rdparty/plafox/browser/fonts/TwemojiMozilla.ttf")" ;;
       planux-player) refresh_package "$package" "$recipe" "$qt" "$(input_digest "$source_dir/qt-common")" ;;
       planux-refind) refresh_package "$package" "$recipe" \
         "$(input_digest "$source_dir/package/planux-desktop-preview/assets/moonveil/Moonveil-OnDark.svg")" ;;

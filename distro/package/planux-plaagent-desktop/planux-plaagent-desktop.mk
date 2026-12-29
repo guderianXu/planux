@@ -13,6 +13,7 @@ PLANUX_PLAAGENT_DESKTOP_DEPENDENCIES = libsecret planux-vterm libglib2 planux-pl
 PLANUX_PLAAGENT_DESKTOP_CONF_OPTS = -DQT_HOST_PATH=$(HOST_DIR) \
 	-DPLAAGENT_PLANUX=ON -DPLAAGENT_SYSTEM_CORE=ON \
 	-DPLANUX_QT_COMMON_DIR=$(BR2_EXTERNAL_PLANUX_PATH)/qt-common \
+	-DPLAAGENT_EMOJI_FONT=$(BR2_EXTERNAL_PLANUX_PATH)/../3rdparty/plafox/browser/fonts/TwemojiMozilla.ttf \
 	-DPLAOS_DIR=$(PLANUX_DESKTOP_SOURCE_DIR)/linux-desktop
 
 # Local sources are rsynced from the pinned PlaAgent checkout, without a patch phase.
