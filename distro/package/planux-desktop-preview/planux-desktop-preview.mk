@@ -18,7 +18,7 @@ PLANUX_DESKTOP_PREVIEW_DEPENDENCIES = cups libegl libgles sqlite qt6base qt6decl
 	planux-librime planux-rime-data \
 	host-wayland qt6shadertools wayland libdrm libgbm libinput libxkbcommon \
 	udev seatd lcms2 libxcb xcb-util-wm libarchive ntfs-3g zlib python3 planux-portal \
-	libpng libexif webp poppler tesseract-ocr planux-placv pulseaudio
+	libpng libexif libheif webp poppler tesseract-ocr planux-placv pulseaudio
 ifeq ($(BR2_PACKAGE_PLANUX_OCR),y)
 PLANUX_DESKTOP_PREVIEW_DEPENDENCIES += planux-ocr
 endif

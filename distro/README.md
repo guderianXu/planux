@@ -364,28 +364,34 @@ The private image is written to
 `release/uefi-private-nvidia-0.2/planux-uefi-private-nvidia-x86_64.img`.
 Keep it with the other owner-only resources.
 
-### Optional Apple wallpaper gallery
+### Apple wallpaper gallery
 
-Plaos reads the gallery from the desktop user's data directory at startup.
-The local UI ZIP and the wallpaper catalog are separate. On a development
-host with Python 3.10+ and curl, run the following from the repository root.
+Open Settings → Wallpaper to load Apple's aerial and classic DesktopPicture
+catalogs. The Shell reads the existing local index at startup. Network setup
+starts only when the page is visible and the catalog is incomplete. Navigation
+away stops catalog work when the last viewer leaves. Reopen the page or use
+Retry to resume. Local pictures and the photo picker work offline.
+
+The desktop stores the index, Apple root certificate, previews and selected
+media in `$XDG_DATA_HOME/Plaos/Plaos Desktop/apple-wallpaper-gallery/`
+(`XDG_DATA_HOME` defaults to `~/.local/share`). Keep these private to the
+user and out of Git and system images. Aerial previews are downloaded in
+batches. Movies and classic HEIC archives are downloaded on selection.
+Apple's classic catalog has no separate preview URLs, so these cards show
+their names until the first selection generates local previews. Plaos reads
+the HEIC appearance indices with libheif and renders the stills with vips.
+Some movies are hundreds of megabytes.
+
+For optional offline staging of the aerial catalog, run this on a development
+host with Python 3.10+ and curl from the repository root.
 
 ```sh
 python3 distro/tools/prepare-apple-wallpapers.py "$HOME/.cache/planux-dist/apple-wallpaper-gallery"
 ```
 
-Copy the resulting directory to the desktop user's
-`~/.local/share/Plaos/Plaos Desktop/apple-wallpaper-gallery/`
-and restart Plaos. If `XDG_DATA_HOME` is set, use that in place of
-`~/.local/share`. Keep the catalog and media local to that account and out of
-the system image and version control. Preserve an existing `media/` directory
-when refreshing the catalog.
-
-The helper fetches the macOS 27 aerial catalog, Chinese names and landscape
-thumbnails. Plaos downloads a selected movie through curl and uses FFmpeg
-to generate its full-size poster. Some movies are hundreds of megabytes.
-The helper does not fetch the separate classic HEIC collection. Without
-a gallery, local images and the photo picker remain available.
+Copy the result to the user directory above before starting Plaos, keeping
+any existing `media/` directory. The Shell adds missing classic entries on
+the next online visit.
 
 ### Plaos laptop sessions
 
