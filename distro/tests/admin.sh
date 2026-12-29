@@ -35,6 +35,9 @@ dash "$work/admin" system-space
 c++ -std=c++17 -fPIC -Wall -Wextra -Werror -I"$ui" "$distro/tests/sudo-request.cpp" \
     $(pkg-config --cflags --libs Qt6Core) -o "$work/sudo-request"
 "$work/sudo-request"
+c++ -std=c++17 -fPIC -Wall -Wextra -Werror -I"$ui" "$distro/tests/agent-admin.cpp" \
+    $(pkg-config --cflags --libs Qt6Core) -pthread -o "$work/agent-admin"
+"$work/agent-admin"
 grep -q 'timestamp_type=tty, timestamp_timeout=5' "$session/sudoers-planux"
 ! grep -Eq 'NOPASSWD|!authenticate' "$session/sudoers-planux"
 ! grep -qw nullok "$session/sudo.pam"

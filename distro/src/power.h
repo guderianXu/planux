@@ -8,6 +8,16 @@
 #define POWER_LPIT_CPU "/sys/devices/system/cpu/cpuidle/low_power_idle_cpu_residency_us"
 #define POWER_LPIT_SYSTEM "/sys/devices/system/cpu/cpuidle/low_power_idle_system_residency_us"
 
+#define POWER_LID_USB "/run/planux-lid-usb"
+unsigned power_lid_usb_mode(void);
+#define POWER_LID_DEVICES "/run/planux-lid-devices"
+int power_lid_devices_enabled(void);
+#define POWER_LID_TRACE "/var/log/planux-lid.state"
+#define POWER_LID_INCOMPLETE POWER_LID_TRACE ".incomplete"
+#define POWER_BOOT_ID "/proc/sys/kernel/random/boot_id"
+int power_lid_trace_enabled(void);
+const char *power_trace_phase(const char *row);
+
 struct battery {
     int present;
     int discharging;
@@ -31,6 +41,7 @@ const char *power_lid_filter_status(void);
 struct battery power_battery(void);
 time_t power_uptime(void);
 unsigned int power_delay(void);
+unsigned int power_lid_budget_mwh(void);
 int power_suspend(void);
 int power_hibernate(void);
 /* A positive timeout lets late firmware events cancel a retry immediately. */

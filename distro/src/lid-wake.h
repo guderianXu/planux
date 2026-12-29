@@ -22,8 +22,15 @@ struct lid_wake_guard {
         int dir;
         int restore_enabled;
         unsigned kind;
+        int restore_control;
     } held[16];
     size_t count;
+    unsigned usb_mode, usb_count;
+    const char *usb_skip;
+    struct {
+        char port[32];
+        const char *before, *action, *restore;
+    } usb[16];
     unsigned enabled, disabled, unavailable;
     unsigned filtered, failed, restore_failed;
 };
@@ -61,7 +68,8 @@ static unsigned usb_wake_kind(int dir, const char *port)
     if (!wake_matches(dir, "bDeviceClass", "00")) return 0;
     // The VXE receiver advertises an extra keyboard interface. Do not
     // generalize that exception to other multi-function HID receivers.
-    if (wake_matches(dir, "idVendor", "3554") && wake_matches(dir, "idProduct", "f58e") &&
+    if (wake_matches(dir, "bNumInterfaces", "3") &&
+        wake_matches(dir, "idVendor", "3554") && wake_matches(dir, "idProduct", "f58e") &&
         wake_matches(dir, "product", "VXE Mouse 1K Dongle")) return LID_MOUSE;
     if (!wake_matches(dir, "bNumInterfaces", "1")) return 0;
     char config[64], interface[96];
@@ -133,9 +141,9 @@ static int wake_enabled(int dir)
     return -1;
 }
 
-static int write_wake(int dir, const char *to)
+static int write_switch(int dir, const char *name, const char *to)
 {
-    int fd = openat(dir, "power/wakeup", O_WRONLY | O_TRUNC | O_CLOEXEC);
+    int fd = openat(dir, name, O_WRONLY | O_TRUNC | O_CLOEXEC);
     if (fd < 0) return 0;
     size_t size = strlen(to);
     ssize_t n;
@@ -144,18 +152,79 @@ static int write_wake(int dir, const char *to)
     return n == (ssize_t)size;
 }
 
+// A separate, opt-in runtime PM experiment. Never inherit the multifunction
+// receiver exception from the system wake filter. Use the same pinned fd.
+static const char *mouse_pm_blocker(int dir, const char *port)
+{
+    if (!wake_matches(dir, "bNumInterfaces", "1")) return "composite";
+    if (!wake_matches(dir, "removable", "removable")) return "not-external";
+    if (wake_enabled(dir) != 0) return "wake-not-disabled";
+    char delay[64];
+    if (!wake_read(dir, "power/autosuspend_delay_ms", delay) || !*delay ||
+        delay[strspn(delay, "0123456789")]) return "delay-disabled-or-unknown";
+    char config[64], path[144];
+    if (!wake_read(dir, "bConfigurationValue", config) || !*config ||
+        config[strspn(config, "0123456789")]) return "unknown-config";
+    snprintf(path, sizeof(path), "%.31s:%s.0/supports_autosuspend", port, config);
+    return wake_matches(dir, path, "1") ? NULL : "unsupported";
+}
+
+static const char *restore_mouse_pm(int dir)
+{
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (wake_matches(dir, "power/control", "on")) return "already-on";
+        if (!wake_matches(dir, "power/control", "auto")) continue;
+        if (write_switch(dir, "power/control", "on") &&
+            wake_matches(dir, "power/control", "on")) return "verified-on";
+    }
+    return "unconfirmed";
+}
+
+static void prepare_mouse_pm(struct lid_wake_guard *guard, size_t i, const char *port)
+{
+    if (strlen(port) >= sizeof(guard->usb[i].port) || port[strspn(port, "0123456789-.")]) return;
+    int dir = guard->held[i].dir;
+    guard->usb_count++;
+    strcpy(guard->usb[i].port, port);
+    const char *before = wake_matches(dir, "power/control", "on") ? "on" :
+                         wake_matches(dir, "power/control", "auto") ? "auto" : "unknown";
+    guard->usb[i].before = before;
+    const char *action = mouse_pm_blocker(dir, port);
+    if (!action) {
+        if (strcmp(before, "on")) action = !strcmp(before, "auto") ? "already-auto" : "unknown-control";
+        else if (guard->usb_mode == 1) action = "eligible";
+        else if (!wake_matches(dir, "power/control", "on")) action = "changed";
+        else if (!write_switch(dir, "power/control", "auto")) action = "write-failed";
+        else if (wake_matches(dir, "power/control", "auto")) {
+            action = "verified-auto";
+            guard->held[i].restore_control = 1;
+        } else {
+            action = "verify-failed";
+            guard->usb[i].restore = restore_mouse_pm(dir);
+            guard->held[i].restore_control = !strcmp(guard->usb[i].restore, "unconfirmed");
+        }
+    }
+    guard->usb[i].action = action;
+}
+
 static void release_lid_wake(struct lid_wake_guard *guard)
 {
     while (guard->count) {
         size_t i = --guard->count;
         int dir = guard->held[i].dir;
+        if (guard->held[i].restore_control) {
+            guard->usb[i].restore = restore_mouse_pm(dir);
+            guard->held[i].restore_control = 0;
+            if (!strcmp(guard->usb[i].restore, "unconfirmed"))
+                fputs("Planux: USB mouse runtime PM restore unconfirmed\n", stderr);
+        }
         if (!guard->held[i].restore_enabled) {
             close(dir);
             continue;
         }
         int enabled = wake_enabled(dir);
         for (int attempt = 0; enabled != 1 && attempt < 2; ++attempt) {
-            if (!enabled) write_wake(dir, "enabled");
+            if (!enabled) write_switch(dir, "power/wakeup", "enabled");
             enabled = wake_enabled(dir);
         }
         if (enabled != 1 && !(enabled < 0 && (errno == ENODEV || errno == ENOENT)))
@@ -185,7 +254,7 @@ static int filter_lid_source(struct lid_wake_guard *guard, int dir, unsigned kin
         return 0;
     }
     if (enabled) {
-        if (wake_enabled(dir) != 1 || !write_wake(dir, "disabled")) {
+        if (wake_enabled(dir) != 1 || !write_switch(dir, "power/wakeup", "disabled")) {
             guard->failed |= kind;
             return 0;
         }
@@ -220,7 +289,11 @@ static void scan_lid_sources(struct lid_wake_guard *guard, int filter)
                 if (state == 1) guard->enabled |= kind;
                 else if (!state) guard->disabled |= kind;
                 else guard->unavailable |= kind;
-                if (filter && state >= 0 && filter_lid_source(guard, dir, kind, state)) continue;
+                if (filter && state >= 0 && filter_lid_source(guard, dir, kind, state)) {
+                    if (guard->usb_mode && kind == LID_MOUSE)
+                        prepare_mouse_pm(guard, guard->count - 1, leaf + 1);
+                    continue;
+                }
                 close(dir);
             }
         }
@@ -242,7 +315,9 @@ static const char *lid_wake_skip_reason(struct battery battery)
 
 static void prepare_lid_wake(struct lid_wake_guard *guard, struct battery battery)
 {
-    if (lid_wake_skip_reason(battery)) {
+    const char *reason = lid_wake_skip_reason(battery);
+    if (reason) {
+        if (guard->usb_mode) guard->usb_skip = reason;
         release_lid_wake(guard);
         return;
     }

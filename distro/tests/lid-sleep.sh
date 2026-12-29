@@ -7,6 +7,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 mkdir -p sys/class/dmi/id sys/bus/pci/drivers/nvidia/{0000:01:00.0,0000:02:00.0}
+mkdir -p sys/class/wakeup/wakeup{7,8} sys/bus/pci/devices/0000:01:00.0/power
+mkdir -p var/log proc/sys/kernel/random
+chmod 700 var/log
 mkdir -p run proc dev/input sys/power/suspend_stats sys/class/power_supply/{BAT0,mouse}
 mkdir -p proc/acpi/button/lid/LID0 sys/module/button/parameters
 mkdir -p sys/module/nvidia/parameters
@@ -87,3 +90,17 @@ done
 cc -std=c11 -D_GNU_SOURCE -Wall -Wextra -Werror -O2 -ffunction-sections -Wl,--gc-sections \
     "$root/tests/lid-sleep.c" "${wrappers[@]}" -o check
 timeout 15 ./check
+
+# Consume the actual C writer's fixture, including empty wake and IRQ columns.
+PYTHONPATH="$root/tools" python3 -B - <<'PY'
+from pathlib import Path
+from lid_compare import history
+
+rows = list(history(Path('run/planux-lid-history.tsv')))
+assert len(rows) == 32
+assert rows[0]['lid'] == Path('run/planux-last-lid').read_text().strip()
+assert rows[0]['wake'] == Path('run/planux-last-wake').read_text().strip()
+assert rows[0]['memory_requests'] > 0
+assert any(row['error'] and not row['wake'] for row in rows)
+print('C to Python lid history format and failure evidence passed')
+PY

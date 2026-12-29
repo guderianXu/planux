@@ -1,6 +1,7 @@
 #include "common.h"
 #include "power.h"
 
+#include <errno.h>
 #include <glob.h>
 #include <limits.h>
 #include <stdio.h>
@@ -125,20 +126,72 @@ static void report_network(void)
     globfree(&paths);
 }
 
+static void report_runtime_pm(const char *path)
+{
+    char active[32], suspended[32], wake[32];
+    printf("    runtime totals (ms): active=%s suspended=%s wakeup=%s\n",
+           attribute(path, "power/runtime_active_time", active, sizeof(active)),
+           attribute(path, "power/runtime_suspended_time", suspended, sizeof(suspended)),
+           attribute(path, "power/wakeup", wake, sizeof(wake)));
+}
+
+static void report_checkpoint(const char *path, const char *label)
+{
+    char row[384], boot[40];
+    if (power_read(path, row, sizeof(row))) {
+        if (errno != ENOENT) printf("%s: unavailable (%s)\n", label, strerror(errno));
+        return;
+    }
+    const char *phase = power_trace_phase(row);
+    if (!phase || strpbrk(phase, "\r\n\033")) {
+        printf("%s: invalid checkpoint\n", label);
+        return;
+    }
+    const char *scope = power_read(POWER_BOOT_ID, boot, sizeof(boot)) || strlen(boot) != 36 ?
+                        "unknown boot" : !strncmp(row + 3, boot, 36) ? "this boot" : "other boot";
+    printf("%s (%s): %s%s\n", label, scope, phase,
+           !strncmp(phase, "pending ", 8) ? " (no completion recorded; cause unknown)" : "");
+}
+
+static int power_pci_class(const char *type)
+{
+    return !strncmp(type, "0x0604", 6) || !strncmp(type, "0x0c03", 6) ||
+           !strncmp(type, "0x03", 4) || !strncmp(type, "0x02", 4) ||
+           !strncmp(type, "0x0403", 6) || !strncmp(type, "0x0108", 6);
+}
+
 static void report_sleep_drivers(void)
 {
     glob_t devices = {0};
-    puts("PCI bridges and USB4 hosts (current state):");
+    puts("PCI bridges and USB4 hosts, GPUs, audio, USB, storage and network (awake state, not suspend residency):");
     if (!glob("/sys/bus/pci/devices/*", 0, NULL, &devices)) {
         for (size_t i = 0; i < devices.gl_pathc; ++i) {
             const char *path = devices.gl_pathv[i];
             char code[16], target[PATH_MAX], state[32], name[256];
             const char *type = attribute(path, "class", code, sizeof(code));
-            if (strncmp(type, "0x0604", 6) && strcmp(type, "0x0c0340")) continue;
-            printf("  %s %s: driver %s, %s\n", leaf_name(path),
+            if (!power_pci_class(type)) continue;
+            char control[32], runtime[32];
+            printf("  %s %s: driver %s, %s, runtime %s (%s)\n", leaf_name(path),
                    attribute(path, "firmware_node/path", name, sizeof(name)),
                    driver(path, target, sizeof(target)),
-                   attribute(path, "power_state", state, sizeof(state)));
+                   attribute(path, "power_state", state, sizeof(state)),
+                   attribute(path, "power/runtime_status", runtime, sizeof(runtime)),
+                   attribute(path, "power/control", control, sizeof(control)));
+            report_runtime_pm(path);
+        }
+    }
+    globfree(&devices);
+    devices = (glob_t){0};
+    puts("USB device runtime PM (awake state; excludes interface entries):");
+    if (!glob("/sys/bus/usb/devices/*", 0, NULL, &devices)) {
+        for (size_t i = 0; i < devices.gl_pathc; ++i) {
+            const char *path = devices.gl_pathv[i];
+            if (strchr(leaf_name(path), ':')) continue;
+            char state[32], control[32];
+            printf("  %s: runtime %s (%s)\n", leaf_name(path),
+                   attribute(path, "power/runtime_status", state, sizeof(state)),
+                   attribute(path, "power/control", control, sizeof(control)));
+            report_runtime_pm(path);
         }
     }
     globfree(&devices);
@@ -231,6 +284,9 @@ static void report_sleep(void)
         else puts("Lid sleep: hybrid (disk snapshot, wake from memory)");
     }
     printf("Lid hibernation deadline: %u seconds\n", power_delay());
+    unsigned int budget = power_lid_budget_mwh();
+    if (budget) printf("Lid battery budget: %u mWh at existing wakes%s\n", budget,
+                       blocker ? " (inactive: no disk save)" : "");
     if (nvidia)
         puts("Lid on AC: recheck power and sleep again while the battery is not discharging");
     printf("Disk restores recorded: %s\n",
@@ -242,6 +298,20 @@ static void report_sleep(void)
     if (power_read("/run/planux-last-wake", value, sizeof(value)) == 0)
         printf("Last sleep transition: %s\n", value);
 
+    printf("Lid checkpoint option: %s\n", power_lid_trace_enabled() ? "on" : "off");
+    report_checkpoint(POWER_LID_TRACE, "Latest lid checkpoint");
+    report_checkpoint(POWER_LID_INCOMPLETE, "Archived incomplete lid cycle");
+    unsigned usb_mode = power_lid_usb_mode();
+    printf("Lid USB runtime PM: %s\n", usb_mode == 2 ? "apply" : usb_mode ? "audit" : "off");
+    if (!power_read(POWER_LID_USB, value, sizeof(value))) {
+        value[strcspn(value, "\n")] = 0;
+        printf("Last lid USB policy: %s (see %s)\n", value, POWER_LID_USB);
+    }
+    printf("Lid device sampling: %s\n", power_lid_devices_enabled() ? "on" : "off");
+    if (!power_read(POWER_LID_DEVICES, value, sizeof(value))) {
+        value[strcspn(value, "\n")] = 0;
+        printf("Last sampled lid cycle: %s (see %s)\n", value, POWER_LID_DEVICES);
+    }
     report_sleep_drivers();
     report_wakeup_sources();
     if (power_read("/sys/power/pm_wakeup_irq", value, sizeof(value)) < 0 ||
@@ -255,14 +325,123 @@ static void report_sleep(void)
            attribute(path, "actions", actions, sizeof(actions)));
 }
 
+/* Explicit audit only: querying a driver can itself perturb runtime PM. */
+static const char *link_setting(const char *path, const char *key)
+{
+    char value[16];
+    const char *raw = attribute(path, key, value, sizeof(value));
+    if (!strcmp(raw, "1")) return "on";
+    if (!strcmp(raw, "0")) return "off";
+    return "unknown";
+}
+
+static void audit_gpu(const char *root, const char *bdf)
+{
+    char file[PATH_MAX], text[4096];
+    snprintf(file, sizeof(file), "%s/proc/driver/nvidia/gpus/%s/power", root, bdf);
+    const char *d3 = "unknown", *memory = "unknown", *refresh = "unknown";
+    const char *off = "unknown", *platform = "unknown", *status = "unknown";
+    if (!power_read(file, text, sizeof(text))) {
+        int s0ix = 0;
+        char *rest = text, *line;
+        while ((line = strsep(&rest, "\n"))) {
+            line += strspn(line, " \t");
+            char *value = strchr(line, ':');
+            if (!value) continue;
+            *value++ = 0;
+            value += strspn(value, " \t");
+            if (!*value) {
+                s0ix = !strcmp(line, "S0ix Power Management");
+                continue;
+            }
+            if (!strcmp(line, "Runtime D3 status")) d3 = value;
+            else if (!strcmp(line, "Video Memory")) memory = value;
+            else if (!strcmp(line, "Video Memory Self Refresh")) refresh = value;
+            else if (!strcmp(line, "Video Memory Off")) off = value;
+            else if (s0ix && !strcmp(line, "Platform Support")) platform = value;
+            else if (s0ix && !strcmp(line, "Status")) status = value;
+        }
+    }
+    printf("nvidia %s: runtime-D3=%s; VRAM=%s; self-refresh=%s; memory-off=%s; S0ix-platform=%s; S0ix-status=%s\n",
+           bdf, d3, memory, refresh, off, platform, status);
+}
+
+static void audit_nvme(const char *path)
+{
+    glob_t controllers = {0};
+    char pattern[PATH_MAX + 32];
+    snprintf(pattern, sizeof(pattern), "%s/nvme/nvme[0-9]*", path);
+    if (glob(pattern, 0, NULL, &controllers))
+        printf("nvme %s: controller unavailable\n", leaf_name(path));
+    for (size_t i = 0; i < controllers.gl_pathc; ++i) {
+        const char *dev = controllers.gl_pathv[i];
+        char state[32], latency[32];
+        printf("nvme %s %s: state=%s latency_tolerance_us=%s APST=unverified\n",
+               leaf_name(path), leaf_name(dev), attribute(dev, "state", state, sizeof(state)),
+               attribute(dev, "power/pm_qos_latency_tolerance_us", latency, sizeof(latency)));
+    }
+    globfree(&controllers);
+}
+
+static void report_power_audit(const char *root)
+{
+    static const char *const fields[][2] = {
+        {"uptime_s (total, idle)", "/proc/uptime"},
+        {"sleep", "/sys/power/mem_sleep"},
+        {"cpuidle", "/sys/devices/system/cpu/cpuidle/current_driver"},
+        {"intel_idle max_cstate (driver index)", "/sys/module/intel_idle/parameters/max_cstate"},
+        {"LPIT CPU cumulative us", POWER_LPIT_CPU},
+        {"LPIT system cumulative us", POWER_LPIT_SYSTEM},
+        {"PMC SLP_S0 cumulative us", "/sys/kernel/debug/pmc_core/slp_s0_residency_usec"},
+        {"ASPM policy", "/sys/module/pcie_aspm/parameters/policy"},
+        {"NVMe default_ps_max_latency_us", "/sys/module/nvme_core/parameters/default_ps_max_latency_us"},
+        {"NVIDIA S0ix option", "/sys/module/nvidia/parameters/NVreg_EnableS0ixPowerManagement"},
+    };
+    char path[PATH_MAX], value[256], target[PATH_MAX];
+    puts("Planux power audit v1 (awake snapshot; settings are not sleep residency)");
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+        snprintf(path, sizeof(path), "%s%s", root, fields[i][1]);
+        printf("%s: %s\n", fields[i][0], power_read(path, value, sizeof(value)) || !*value ?
+               "unavailable" : value);
+    }
+    snprintf(path, sizeof(path), "%s/sys/bus/platform/devices/INT33A1:00", root);
+    printf("Intel PMC driver: %s\n", driver(path, target, sizeof(target)));
+    glob_t devices = {0};
+    snprintf(path, sizeof(path), "%s/sys/bus/pci/devices/*", root);
+    if (glob(path, 0, NULL, &devices)) puts("PCI inventory unavailable");
+    for (size_t i = 0; i < devices.gl_pathc; i++) {
+        const char *dev = devices.gl_pathv[i], *bdf = leaf_name(dev);
+        char code[16], vendor[16], runtime[32], control[32], state[32];
+        const char *type = attribute(dev, "class", code, sizeof(code));
+        if (!power_pci_class(type)) continue;
+        printf("pci %s %s driver=%s state=%s runtime=%s control=%s ASPM[L1=%s L1.1=%s L1.2=%s] PCI-PM[L1.1=%s L1.2=%s] clkpm=%s\n",
+               bdf, type, driver(dev, target, sizeof(target)),
+               attribute(dev, "power_state", state, sizeof(state)),
+               attribute(dev, "power/runtime_status", runtime, sizeof(runtime)),
+               attribute(dev, "power/control", control, sizeof(control)),
+               link_setting(dev, "link/l1_aspm"),
+               link_setting(dev, "link/l1_1_aspm"), link_setting(dev, "link/l1_2_aspm"),
+               link_setting(dev, "link/l1_1_pcipm"), link_setting(dev, "link/l1_2_pcipm"),
+               link_setting(dev, "link/clkpm"));
+        if (!strncmp(type, "0x0108", 6)) audit_nvme(dev);
+        if (!strncmp(type, "0x03", 4) &&
+            !strcmp(attribute(dev, "vendor", vendor, sizeof(vendor)), "0x10de")) audit_gpu(root, bdf);
+    }
+    globfree(&devices);
+}
+
 int cmd_doctor(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "--help") == 0) {
-        puts("Usage: doctor\nReport CPU power, network hardware, and sleep status.");
+        puts("Usage: doctor [--power-audit]\nReport CPU power, network hardware, and sleep status.\n  --power-audit   Read platform, PCIe, NVIDIA and NVMe power settings only.");
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--power-audit")) {
+        report_power_audit("");
         return 0;
     }
     if (argc != 1) {
-        fputs("Usage: doctor\n", stderr);
+        fputs("Usage: doctor [--power-audit]\n", stderr);
         return 2;
     }
 

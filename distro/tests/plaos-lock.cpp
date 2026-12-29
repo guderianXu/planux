@@ -106,6 +106,33 @@ public:
             assert(lock.m_confirmed && !failures && frames == (i + 1) * 2);
             assert(lock.m_idle.isActive() && lock.m_idle.interval() == 30000);
         }
+        // The peer gets a receipt only after KMS verification. A retained
+        // route that fails once must re-probe without allowing route reuse.
+        for (int mode = 0; mode < 3; ++mode) {
+            int peer[2];
+            assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, peer));
+            assert(lock.request(peer[0]));
+            char result;
+            assert(recv(peer[1], &result, 1, 0) == 1 && result == 'L');
+            assert(send(peer[1], mode == 1 ? "R" : "W", 1, 0) == 1);
+            wait([&] { return lock.m_lease < 0; });
+            assert(lock.forceRebuild() == (mode == 1));
+            if (mode == 2) {
+                lock.retainedPanel();
+                missing = 1;
+                const int previous = probes;
+                lock.seatRestored();
+                assert(lock.forceRebuild() && !lock.m_confirmed && !lock.m_active);
+                assert(probes == previous + 1 && blocked && isolated && !lock.m_restore.isActive());
+                assert(recv(peer[1], &result, 1, 0) == 1 && result == 'A');
+                blanks = 0;
+            }
+            assert(recv(peer[1], &result, 1, 0) < 0 && errno == EAGAIN);
+            lock.seatRestored();
+            assert(recv(peer[1], &result, 1, 0) == 1 && result == (mode ? 'B' : 'K'));
+            assert(lock.locked() && lock.m_confirmed && !lock.forceRebuild());
+            close(peer[1]);
+        }
         // A successful frame on a retired display cannot acknowledge a new
         // sleep request, nor should a late blank hide the restored frame.
         int stale[2];
@@ -238,7 +265,12 @@ public:
         strcpy(addr.sun_path, "run/planux-keychain.sock");
         assert(vault >= 0 && bind(vault, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0);
         assert(listen(vault, 1) == 0);
+        QProcess lifetime;
+        lifetime.start("/bin/cat", QStringList{});
+        assert(lifetime.waitForStarted());
+        lock.m_admin = &lifetime;
         assert(shortcut() && lock.locked() && blocked && protectedOutput);
+        assert(!lock.m_admin && lifetime.waitForFinished(2000) && lifetime.exitCode()==0);
         int peer = accept(vault, nullptr, nullptr);
         char message[2];
         assert(peer >= 0 && recv(peer, message, sizeof(message), MSG_DONTWAIT) == 1 && message[0] == 'L');

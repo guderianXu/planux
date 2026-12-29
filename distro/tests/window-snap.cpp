@@ -1,8 +1,21 @@
 #include "window_snap.h"
+#include "interactive_window_geometry.h"
 #include <cassert>
 
 int main()
 {
+    const QRect target(-1000, 100, 960, 640);
+    for (auto x : {Qt::Edges(), Qt::Edges(Qt::LeftEdge), Qt::Edges(Qt::RightEdge)}) {
+        for (auto y : {Qt::Edges(), Qt::Edges(Qt::TopEdge), Qt::Edges(Qt::BottomEdge)}) {
+            if (!(x | y)) continue;
+            for (QSize buffer : {QSize(880, 540), QSize(1100, 720), target.size()}) {
+                const QRect shown = InteractiveWindowGeometry::committedFrame(target, buffer, x | y);
+                assert(shown.size() == buffer);
+                assert(x == Qt::LeftEdge ? shown.right() == target.right() : shown.left() == target.left());
+                assert(y == Qt::TopEdge ? shown.bottom() == target.bottom() : shown.top() == target.top());
+            }
+        }
+    }
     assert(!WindowSnap::dragged({0, 0}, {0, 0}));
     assert(!WindowSnap::dragged({1, 3}, {0, 0}));
     assert(WindowSnap::dragged({PlanuxFrame::snapDragThreshold, 0}, {0, 0}));

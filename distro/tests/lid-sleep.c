@@ -6,6 +6,10 @@
 #include <assert.h>
 #include <stdarg.h>
 
+#define TEST_SOURCE "/sys/class/wakeup/wakeup7/"
+#define TEST_OTHER "/sys/class/wakeup/wakeup8/"
+#define TEST_GPU "/sys/bus/pci/devices/0000:01:00.0/power/runtime_status"
+static int sample_devices, fail_devices;
 static int closed, cancel_on_arm, fail_count, interrupt_count, fail_state;
 static int cancel_on_mode, interrupt_switch, interrupt_lease, first_alarm_only;
 static int no_alarm, restore, open_after, arms, attempts, alarms;
@@ -25,6 +29,8 @@ static int revoke_on_wake = -1;
 static int delay_ms, reopen_and_close;
 static int check_filter, stop_after, ac_after, unplug_after, reenable_after;
 static const char *first_irq;
+static int fail_history, trace_test, trace_opens, trace_fail_at;
+static const char *pm_fail_after;
 static int wake_writes, fail_wake_at, fail_wake_until, fail_readback_at;
 static unsigned expected_wake[16];
 #define ALL_WAKE (LID_MOUSE | LID_BLUETOOTH | LID_WIFI | LID_ETHERNET)
@@ -51,11 +57,22 @@ static const char *local(const char *path)
     return path + (*path == '/');
 }
 
+#define USB_MOUSE "/sys/bus/usb/devices/3-4"
+#define USB_CONTROL USB_MOUSE "/power/control"
+static int control_writes, control_fail, control_readback;
 int __real_openat(int, const char *, int, ...);
 int __wrap_openat(int dir, const char *path, int flags, ...)
 {
     assert(*path != '/' && !strstr(path, ".."));
-    if (dir != AT_FDCWD && (flags & O_WRONLY)) {
+    if (dir != AT_FDCWD && !strcmp(path, "power/control")) {
+        if (flags & O_WRONLY) {
+            if (++control_writes == control_fail) { errno = EACCES; return -1; }
+        } else if (control_readback && control_writes == 1) {
+            control_readback = 0;
+            errno = EIO;
+            return -1;
+        }
+    } else if (dir != AT_FDCWD && (flags & O_WRONLY)) {
         assert(!strcmp(path, "power/wakeup"));
         ++wake_writes;
         if (wake_writes == fail_wake_at ||
@@ -82,6 +99,12 @@ int __wrap_open(const char *path, int flags, ...)
         assert(recv(notify_peer, &byte, 1, MSG_DONTWAIT) == 0);
         notified++;
     }
+    if (!strcmp(path, POWER_LID_TRACE ".new") && ++trace_opens == trace_fail_at) {
+        errno = ENOSPC;
+        return -1;
+    }
+    if (fail_devices && !strcmp(path, POWER_LID_DEVICES ".new")) { errno = ENOSPC; return -1; }
+    if (fail_history && !strcmp(path, LID_HISTORY ".new")) { errno = ENOSPC; return -1; }
     if (!strcmp(local(path), "dev/input/event0")) return dup(input[0]);
     if (fail_count && !strcmp(path, "/sys/power/wakeup_count") && !(flags & O_WRONLY)) {
         errno = EIO;
@@ -211,6 +234,8 @@ ssize_t __wrap_write(int fd, const void *data, size_t n)
         }
         armed = 0;
         assert(!strcmp(data, mode ? "disk\n" : "mem\n"));
+        if (trace_test) contains(POWER_LID_TRACE, " pending start=100 ");
+        if (pm_fail_after) fixture(PM_STATS "fail", pm_fail_after);
         transitions[attempts++] = mode ? mode : 'M';
         if (check_filter) assert_sources(expected_wake[attempts - 1]);
         if (attempts == ac_after) fixture(AC_ONLINE, "1");
@@ -226,6 +251,14 @@ ssize_t __wrap_write(int fd, const void *data, size_t n)
         if (system_after) fixture(POWER_LPIT_SYSTEM, system_after);
         if (attempts == 1 && next_charge)
             fixture("/sys/class/power_supply/BAT0/capacity", next_charge);
+        if (sample_devices == 2) {
+            assert(!unlink(TEST_GPU));
+        } else if (sample_devices) {
+            fixture(TEST_SOURCE "event_count", attempts == 1 ? "9" : "12");
+            fixture(TEST_SOURCE "wakeup_count", attempts == 1 ? "4" : "5");
+            fixture(TEST_OTHER "wakeup_count", "0"); // reset, not a wrap
+            fixture(TEST_GPU, "active");
+        }
         if (first_irq) fixture("/sys/power/pm_wakeup_irq", attempts == 1 ? first_irq : "9");
         // Slow entry/resume must not count as actual time asleep.
         if (ram_alarm && transitions[attempts - 1] == 'M') asleep += alarm_at - power_uptime();
@@ -547,6 +580,72 @@ static void test_wake_sources(struct lid_watch *lid)
     contains(MOUSE_WAKE, "disabled");
     fixture(MOUSE_WAKE, "enabled");
     assert_sources(0);
+}
+
+static void test_mouse_pm(struct lid_watch *lid)
+{
+    reset(0, "60");
+    fixture(USB_CONTROL, "on");
+    fixture(USB_MOUSE "/removable", "removable");
+    fixture(USB_MOUSE "/power/autosuspend_delay_ms", "2000");
+    fixture(USB_MOUSE "/3-4:1.0/supports_autosuspend", "1");
+    fixture("/proc/cmdline", "planux.lid_usb=1");
+    assert(!power_suspend_later(still_closed, lid) && !control_writes);
+    contains(POWER_LID_USB, "3-4 before=on action=eligible");
+    contains(POWER_LID_USB, "action=composite");
+    fixture("/proc/cmdline", "planux.lid_usb=2");
+    reset(0, "60");
+    open_after = 2;
+    assert(!power_suspend_later(still_closed, lid) && control_writes == 2);
+    contains(USB_CONTROL, "on");
+    contains(POWER_LID_USB, "action=verified-auto restore=verified-on");
+    control_writes = 0;
+    reset(0, "60");
+    fixture(USB_CONTROL, "auto");
+    assert(!power_suspend_later(still_closed, lid) && !control_writes);
+    contains(USB_CONTROL, "auto");
+    fixture(USB_CONTROL, "on");
+    fixture(USB_MOUSE "/power/autosuspend_delay_ms", "-1");
+    reset(0, "60");
+    assert(!power_suspend_later(still_closed, lid) && !control_writes);
+    contains(POWER_LID_USB, "action=delay-disabled");
+    fixture(USB_MOUSE "/power/autosuspend_delay_ms", "2000");
+    reset(0, "60");
+    control_fail = 1;
+    assert(!power_suspend_later(still_closed, lid) && control_writes == 1);
+    contains(POWER_LID_USB, "action=write-failed");
+    reset(0, "60");
+    control_writes = control_fail = 0;
+    control_readback = 1;
+    assert(!power_suspend_later(still_closed, lid) && control_writes == 2);
+    contains(POWER_LID_USB, "action=verify-failed restore=verified-on");
+    reset(0, "60");
+    control_writes = 0;
+    control_fail = 2;
+    cancel_on_arm = 1;
+    assert(!power_suspend_later(still_closed, lid) && control_writes == 3 && !attempts);
+    contains(USB_CONTROL, "on");
+    control_fail = control_writes = 0;
+    reset(0, "60");
+    fixture(AC_ONLINE, "1");
+    assert(!power_suspend_later(still_closed, lid) && !control_writes);
+    contains(POWER_LID_USB, "external power online");
+    fixture(AC_ONLINE, "0");
+    fixture("/proc/cmdline", "quiet planux.hibernate_after=7200");
+    reset(0, "60");
+    struct lid_wake_guard guard = {.usb_mode = 2};
+    prepare_lid_wake(&guard, power_battery());
+    contains(USB_CONTROL, "auto");
+    fixture("spare/power/control", "auto");
+    assert(!rename(USB_MOUSE, "parked") && !rename("spare", USB_MOUSE));
+    release_lid_wake(&guard);
+    contains(USB_CONTROL, "auto");
+    contains("parked/power/control", "on");
+    assert(!rename(USB_MOUSE, "spare") && !rename("parked", USB_MOUSE));
+    assert(control_writes == 2);
+    control_writes = 0;
+    assert(!power_suspend_later(still_closed, lid) && !control_writes);
+    puts("Mouse PM audit, exclusions, retries, cancellation and rollback passed");
 }
 
 static void test_wake_combinations(void)
@@ -1128,11 +1227,52 @@ static void test_nvidia_hybrid(struct lid_watch *lid)
     assert(first_alarm == 400);
     contains(LAST_LID, "disk trigger: battery reserve");
 
+    // No extra alarms: at 75% the first scheduled check is one hour in.
+    fixture("/proc/cmdline", "planux.lid_budget_mwh=499 planux.lid_budget_mwh=20001 -- planux.lid_budget_mwh=500");
+    assert(!power_lid_budget_mwh());
+    fixture("/proc/cmdline", "planux.lid_budget_mwh=500");
+    for (int reached = 0; reached < 2; ++reached) {
+        reset(1, "75");
+        fixture("/sys/class/power_supply/BAT0/energy_now", reached ? "65480000" : "65479999");
+        open_after = 2;
+        duration = -1;
+        assert(power_suspend_later(still_closed, lid) == reached);
+        assert(!strcmp(transitions, reached ? "HD" : "HH"));
+        assert(first_alarm == 3700 && alarms == 2 - reached);
+        if (reached) contains(LAST_LID, "disk trigger: lid energy budget");
+        contains(LID_HISTORY, reached ? "\t500\treached\t" : "\t500\tarmed\t");
+    }
+    reset(1, "75");
+    fixture("/sys/class/power_supply/BAT0/energy_now", "65480000");
+    ac_after = 1;
+    open_after = 2;
+    duration = -1;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "HH"));
+    fixture(AC_ONLINE, "0");
+    contains(LID_HISTORY, "\t500\tpower_changed\t");
+    // An impossible initial gauge must not trigger an early disk save.
+    reset(1, "75");
+    fixture("/sys/class/power_supply/BAT0/energy_full", "65000000");
+    fixture("/sys/class/power_supply/BAT0/energy_now", "65480000");
+    open_after = 2;
+    duration = -1;
+    assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "HH"));
+    contains(LID_HISTORY, "\t500\tno_baseline\t");
+    assert(!unlink("/sys/class/power_supply/BAT0/energy_full"));
+    fixture("/proc/cmdline", "quiet planux.hibernate_after=7200");
+    puts("Lid energy budget, threshold, charger and alarm reuse passed");
+
     // Neither changing the disk mode nor a failed write bypasses the lock,
     // the wakeup count, a late lid open, or driver revalidation.
     reset(1, "75");
     cancel_on_mode = 1;
     assert(!power_suspend_later(still_closed, lid) && !attempts && mode == 'H');
+    char canceled[512];
+    assert(!power_read(LID_HISTORY, canceled, sizeof(canceled)));
+    char *end = strchr(canceled, '\n');
+    assert(end && end >= canceled + 2 && !strncmp(end - 2, "\t\t", 2));
+    *end = 0;
+    assert(strstr(canceled, "sleep canceled"));
     int lease[2];
     reset(1, "75");
     assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, lease));
@@ -1262,6 +1402,105 @@ static void test_deferred_snapshot(struct lid_watch *lid)
     puts("FX507VV timed memory sleep, open veto, alarm, low battery and disk rescue passed");
 }
 
+static void test_device_log(struct lid_watch *lid)
+{
+    char line[2048];
+    assert(power_read(POWER_LID_DEVICES, line, sizeof(line)) < 0);
+    fixture("/proc/cmdline", "quiet -- planux.lid_devices=1");
+    assert(!power_lid_devices_enabled());
+    fixture("/proc/cmdline", "planux.lid_devices=1");
+    fixture(TEST_SOURCE "name", "3-2");
+    fixture(TEST_SOURCE "event_count", "7");
+    fixture(TEST_SOURCE "wakeup_count", "3");
+    fixture(TEST_OTHER "name", "rtc_cmos");
+    fixture(TEST_OTHER "event_count", "6");
+    fixture(TEST_OTHER "wakeup_count", "3");
+    fixture(TEST_GPU, "suspended");
+    reset(0, "60");
+    sample_devices = 1;
+    open_after = 2;
+    duration = 12;
+    first_irq = "143";
+    assert(!power_suspend_later(still_closed, lid) && attempts == 2);
+    assert(!power_read(POWER_LID_DEVICES, line, sizeof(line)));
+    assert(strstr(line, "IRQ 143, handlers: xhci_hcd") && strstr(line, "IRQ 9"));
+    assert(strstr(line, "early wakeup7 3-2 events=+2 wakeups=+1"));
+    assert(strstr(line, "cycle wakeup7 3-2 events=+5 wakeups=+2"));
+    assert(strstr(line, "cycle 0000:01:00.0 runtime=suspended->active"));
+    assert(!strstr(line, "rtc_cmos") && strstr(line, "early rows=1 unavailable=1"));
+    reset(0, "60");
+    sample_devices = 2;
+    assert(!power_suspend_later(still_closed, lid));
+    assert(!power_read(POWER_LID_DEVICES, line, sizeof(line)));
+    assert(strstr(line, "unavailable=1") && !strstr(line, "runtime="));
+    sample_devices = 0;
+    fixture(TEST_GPU, "active");
+    reset(1, "60");
+    restore = 1;
+    assert(power_suspend_later(still_closed, lid) == 1);
+    assert(!power_read(POWER_LID_DEVICES, line, sizeof(line)));
+    assert(strstr(line, "disk-restored") && !strstr(line, "cycle rows="));
+    fail_devices = 1;
+    reset(0, "60");
+    assert(!power_suspend_later(still_closed, lid));
+    contains(POWER_LID_DEVICES, "disk-restored");
+    fail_devices = 0;
+    reset(0, "60");
+    cancel_on_arm = 1;
+    assert(!power_suspend_later(still_closed, lid));
+    assert(!power_read(POWER_LID_DEVICES, line, sizeof(line)));
+    assert(strstr(line, "canceled") && !strstr(line, "events=") && !strstr(line, "IRQ"));
+    fixture("/proc/cmdline", "quiet planux.hibernate_after=7200");
+    puts("Optional lid device snapshots, early vs final wake and counter resets passed");
+}
+
+static void test_trace(struct lid_watch *lid)
+{
+    char line[512];
+    assert(!trace_opens && !power_trace_phase("v1 broken"));
+    fixture("/proc/cmdline", "quiet -- planux.lid_trace=1");
+    assert(!power_lid_trace_enabled());
+    fixture("/proc/cmdline", "planux.lid_trace=1");
+    fixture(POWER_BOOT_ID, "11111111-1111-1111-1111-111111111111");
+    fixture(PM_STATS "fail", "8");
+    fixture(PM_STATS "last_failed_dev", "0000:01:00.0");
+    fixture(PM_STATS "last_failed_step", "resume");
+    fixture(PM_STATS "last_failed_errno", "-5");
+    reset(0, "90");
+    trace_test = 1;
+    pm_fail_after = "9";
+    fail_state = 1;
+    assert(power_suspend_later(still_closed, lid) < 0 && errno == EIO && trace_opens == 2);
+    contains(POWER_LID_TRACE, " failed start=100 errno=5");
+    contains(LID_HISTORY, "PM fail +1 (last step=resume dev=0000:01:00.0 errno=-5)");
+    reset(0, "90");
+    trace_fail_at = 4; // Lose completion, not the return value or the RAM history.
+    assert(!power_suspend_later(still_closed, lid));
+    contains(POWER_LID_TRACE, " pending ");
+    assert(!power_read(LAST_LID, line, sizeof(line)) && !strstr(line, "PM fail"));
+    fixture(POWER_BOOT_ID, "22222222-2222-2222-2222-222222222222");
+    reset(0, "90");
+    pm_fail_after = "0";
+    open_after = 2;
+    duration = 30;
+    assert(!power_suspend_later(still_closed, lid) && attempts == 2 && trace_opens == 6);
+    contains(POWER_LID_INCOMPLETE, "111111111111 pending ");
+    contains(POWER_LID_TRACE, "222222222222 resumed ");
+    assert(!power_read(LAST_LID, line, sizeof(line)) && !strstr(line, "PM fail"));
+    pm_fail_after = NULL;
+    reset(0, "90");
+    closed = 0;
+    assert(!power_suspend_later(still_closed, lid) && !attempts);
+    contains(POWER_LID_TRACE, " canceled ");
+    reset(0, "90");
+    trace_test = 0;
+    trace_fail_at = trace_opens + 1;
+    assert(!power_suspend_later(still_closed, lid) && attempts == 1 && trace_opens == trace_fail_at);
+    contains(POWER_LID_TRACE, " canceled ");
+    fixture("/proc/cmdline", "quiet planux.hibernate_after=7200");
+    puts("Lid checkpoints, simulated boot change, PM failure deltas and storage failure passed");
+}
+
 static void test_hardware_sleep(struct lid_watch *lid)
 {
     const struct {
@@ -1318,23 +1557,101 @@ static void test_hardware_sleep(struct lid_watch *lid)
     assert(!power_read(LAST_WAKE, line, sizeof(line)) && !strstr(line, "LPIT"));
     fixture(POWER_LPIT_SYSTEM, "0");
     cpu_after = system_after = "42";
-    // No stale s2idle reading on firmware sleep or a hybrid transition.
+    // Only the hybrid RAM path can compare s2idle counters across this call.
     fixture(HW_MAX, "90000000");
-    for (int hybrid = 0; hybrid <= 1; ++hybrid) {
+    for (int path = 0; path < 3; ++path) {
+        int hybrid = path != 0;
         reset(hybrid, "90");
+        restore = path == 2;
+        fixture(POWER_LPIT_CPU, "10");
+        fixture(POWER_LPIT_SYSTEM, "0");
         fixture("/sys/power/mem_sleep", hybrid ? "[s2idle] deep" : "s2idle [deep]");
         fixture(HW_TOTAL, "20");
         hw_after = "430";
         duration = 20;
-        assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, hybrid ? "H" : "M"));
-        assert(!power_read(LAST_WAKE, line, sizeof(line)) && !strstr(line, "hardware sleep"));
-        assert(!strstr(line, "LPIT"));
+        assert(power_suspend_later(still_closed, lid) == restore);
+        assert(!strcmp(transitions, hybrid ? "H" : "M"));
+        assert(!power_read(LAST_WAKE, line, sizeof(line)));
+        if (hybrid && !restore) {
+            assert(strstr(line, "hardware sleep reported 410 us"));
+            assert(strstr(line, "LPIT CPU 32 us") && strstr(line, "LPIT system 42 us"));
+        } else assert(!strstr(line, "hardware sleep") && !strstr(line, "LPIT"));
     }
     cpu_after = system_after = NULL;
     assert(!unlink(POWER_LPIT_CPU) && !unlink(POWER_LPIT_SYSTEM));
     hw_after = NULL;
     assert(!unlink(HW_TOTAL) && !unlink(HW_MAX));
     puts("Per-suspend hardware counter, reset, unsupported and stale readings passed");
+}
+
+static void test_display_recovery(void)
+{
+    unsigned long keys[BIT_ARRAY(KEY_MAX)] = {0};
+    const int chord[] = {KEY_LEFTSHIFT, KEY_RIGHTCTRL, KEY_LEFTALT, KEY_B};
+    for (size_t i = 0; i < sizeof(chord) / sizeof(*chord); i++) {
+        assert(!recovery_chord(keys));
+        keys[chord[i] / BIT_WIDTH] |= 1UL << (chord[i] % BIT_WIDTH);
+    }
+    assert(recovery_chord(keys));
+    keys[KEY_LEFTMETA / BIT_WIDTH] |= 1UL << (KEY_LEFTMETA % BIT_WIDTH);
+    assert(!recovery_chord(keys));
+    for (int mode = 0; mode < 4; ++mode) {
+        int peer[2];
+        assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, peer));
+        watch_display(peer[0], mode != 0);
+        char packet;
+        if (mode) {
+            assert(recv(peer[1], &packet, 1, 0) < 0 && errno == EAGAIN);
+            if (mode == 3) {
+                display_started -= LOCK_TIMEOUT_MS;
+                check_display(0);
+                contains("/dev/kmsg", "stage=lock-timeout");
+            } else {
+                assert(send(peer[1], mode == 1 ? "L" : "X", 1, 0) == 1);
+                check_display(POLLIN);
+            }
+        }
+        if (mode < 2) {
+            assert(recv(peer[1], &packet, 1, 0) == 1 && packet == (mode ? 'R' : 'W'));
+            assert(send(peer[1], mode ? "B" : "K", 1, 0) == 1);
+            check_display(POLLIN);
+            contains("/dev/kmsg", "panel stage=readback");
+        }
+        assert(display_peer.fd < 0);
+        close(peer[1]);
+    }
+    for (int mode = 0; mode < 6; ++mode) {
+        int peer[2];
+        assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, peer));
+        watch_display(peer[0], mode == 5);
+        char packet;
+        if (mode == 5) {
+            assert(send(peer[1], "L", 1, 0) == 1);
+            check_display(POLLIN);
+            assert(recv(peer[1], &packet, 1, 0) == 1 && packet == 'R');
+        } else {
+            assert(recv(peer[1], &packet, 1, 0) == 1 && packet == 'W');
+            display_started -= 100;
+            long long start = display_started;
+            assert(send(peer[1], "A", 1, 0) == 1);
+            check_display(POLLIN);
+            assert(display_peer.fd >= 0 && display_started == start);
+            contains("/dev/kmsg", "<3>planux-powerd: display stage=retained-frame-failed");
+        }
+        if (mode == 1) {
+            display_started -= LOCK_TIMEOUT_MS;
+            check_display(0);
+            contains("/dev/kmsg", "<3>planux-powerd: display stage=rebuild-timeout");
+        } else {
+            const char *reply = mode == 0 ? "B" : mode == 2 ? "A" : mode == 3 ? "F" : "K";
+            assert(send(peer[1], reply, 1, 0) == 1);
+            check_display(POLLIN);
+            contains("/dev/kmsg", mode ? "<3>planux-powerd: display stage=readback-failed" : "panel stage=readback");
+        }
+        assert(display_peer.fd < 0);
+        close(peer[1]);
+    }
+    puts("Emergency chord, lock receipt, rebuild progress, rejection and deadline passed");
 }
 
 static void test_direct_hibernate(void)
@@ -1371,8 +1688,29 @@ int main(void)
     struct lid_watch *lid = &switch_watch;
     lid->fd = pipes[0];
     event_writer = pipes[1];
+    // Never inherit a night of AC inactivity on unplug. A charger also
+    // vetoes an already queued automatic request, even during battery drain.
+    reset(1, "90");
+    fixture(BAT_STATUS, "Discharging");
+    fixture(AC_ONLINE, "1");
+    assert(!idle_deadline(power_battery(), 0, 100, 7200));
+    fixture("/dev/kmsg", "");
+    assert(!automatic_hibernate(HIBERNATE_IDLE) && !attempts);
+    contains("/dev/kmsg", "hibernate canceled reason=idle ac=1");
+    assert(!automatic_hibernate(HIBERNATE_LOW) && !attempts);
+    fixture(AC_ONLINE, "0");
+    assert(idle_deadline(power_battery(), 30000, 100, 7200) == 37200);
+    assert(idle_deadline(power_battery(), 30000, 30100, 7200) == 37300);
+    assert(!idle_deadline((struct battery){0}, 0, 100, 7200));
+    assert(!automatic_hibernate(HIBERNATE_IDLE) && !strcmp(transitions, "D"));
+    contains("/dev/kmsg", "hibernate request reason=idle ac=0");
+    reset(1, "1");
+    assert(!automatic_hibernate(HIBERNATE_LOW) && !strcmp(transitions, "D"));
+    contains("/dev/kmsg", "hibernate request reason=critical ac=0");
+    test_display_recovery();
     test_lid(lid);
     test_wake_sources(lid);
+    test_mouse_pm(lid);
     test_wake_combinations();
     test_closed_wakes(lid);
     test_resume(lid);
@@ -1381,6 +1719,8 @@ int main(void)
     test_direct_hibernate();
     test_deferred_snapshot(lid);
     test_hardware_sleep(lid);
+    test_device_log(lid);
+    test_trace(lid);
     reset(0, "90");
     duration = 20;
     assert(!power_suspend_later(still_closed, lid) && !strcmp(transitions, "M") && !alarms);
@@ -1395,6 +1735,21 @@ int main(void)
     duration = 600;
     assert(!power_suspend_later(still_closed, lid));
     contains(LAST_LID, "battery drop 20000 uWh (~119 mW over lid interval)");
+    char history[HISTORY_ROWS * HISTORY_ROW_SIZE + 1];
+    assert(!power_read(LID_HISTORY, history, sizeof(history)));
+    unsigned rows = 1;
+    for (char *c = history; *c; ++c) if (*c == '\n') rows++;
+    assert(rows == HISTORY_ROWS);
+    *strchr(history, '\n') = 0;
+    assert(strstr(history, "~119 mW") && strstr(history, "memory [s2idle] deep"));
+    fail_history = 1;
+    reset(0, "90");
+    duration = 10;
+    assert(!power_suspend_later(still_closed, lid));
+    contains(LAST_LID, "suspended 10000 ms");
+    contains(LID_HISTORY, "~119 mW");
+    fail_history = 0;
+    puts("Paired lid history, bounded retention and ENOSPC isolation passed");
     // The simulated gauge always wakes at 64980000 uWh. Full-scale
     // plateaus and counter corrections must never look like zero watts.
     const char *gauge[][2] = {

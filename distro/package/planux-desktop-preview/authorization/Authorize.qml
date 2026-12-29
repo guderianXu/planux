@@ -19,7 +19,7 @@ ApplicationWindow {
     readonly property color muted: dark ? "#bfc6d5" : "#536073"
     color: dark ? "#23252a" : "#f8f9fc"
     function finish(accept) {
-        if (approved || (accept && !password.length)) return
+        if (approved || (accept && !reviewOnly && !password.length)) return
         approved=accept
         Qt.exit(accept ? 0 : 1)
     }
@@ -70,21 +70,21 @@ ApplicationWindow {
             }
         }
         TextField {
-            id: password; objectName: "password"; Layout.fillWidth: true; Layout.preferredHeight: 40
+            id: password; visible: !reviewOnly; objectName: "password"; Layout.fillWidth: true; Layout.preferredHeight: 40
             placeholderText: "输入当前账户的密码"; placeholderTextColor: auth.muted
             color: auth.ink; echoMode: TextInput.Password; passwordMaskDelay: 0
             inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-            maximumLength: 255; leftPadding: 12; focus: true
+            maximumLength: 255; leftPadding: 12; focus: !reviewOnly
             background: Rectangle { radius: 8; color: auth.dark ? "#16191f" : "#ffffff"; border.color: password.activeFocus ? "#4185f5" : "#858b95" }
             onAccepted: auth.finish(true)
         }
-        Label { text: "若未设置登录密码，请先由系统管理员初始化。"; color: auth.muted; font.pixelSize: 12 }
+        Label { visible: !reviewOnly; text: "若未设置登录密码，请先由系统管理员初始化。"; color: auth.muted; font.pixelSize: 12 }
         RowLayout {
             Layout.fillWidth: true; spacing: 10
             Item { Layout.fillWidth: true }
             Button { text: "取消"; Layout.preferredWidth: 88; onClicked: auth.finish(false) }
             Button {
-                id: confirm; text: "授权"; Layout.preferredWidth: 94; enabled: password.length>0
+                id: confirm; text: reviewOnly ? "批准一次" : "授权"; Layout.preferredWidth: 94; enabled: reviewOnly || password.length>0
                 contentItem: Label { text: confirm.text; color: "white"; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 background: Rectangle { radius: 7; color: confirm.enabled ? (confirm.down ? "#1f4ab0" : "#3169de") : "#8795af" }
                 onClicked: auth.finish(true)

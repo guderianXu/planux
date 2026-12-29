@@ -58,7 +58,34 @@ struct lid_watch {
     int firmware_open;
 };
 
-enum sleep_request { SUSPEND_SESSION, SUSPEND_LID, HIBERNATE_SESSION };
+enum sleep_request { SUSPEND_SESSION, SUSPEND_LID, HIBERNATE_SESSION, HIBERNATE_IDLE, HIBERNATE_LOW };
+
+static int on_battery(struct battery b)
+{
+    return b.present && b.discharging && !b.external_power;
+}
+
+// Keep the CPU idle clock independent of the battery-only sleep timer.
+static time_t idle_deadline(struct battery b, time_t unplugged, time_t activity, unsigned delay)
+{
+    if (!on_battery(b)) return 0;
+    return (unplugged > activity ? unplugged : activity) + delay;
+}
+
+static int automatic_hibernate(enum sleep_request request)
+{
+    // The adapter may have been connected while the desktop was locking.
+    struct battery b = power_battery();
+    int allowed = request == HIBERNATE_LOW ? b.critical : on_battery(b);
+    int fd = open("/dev/kmsg", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd >= 0) {
+        dprintf(fd, "<5>planux-powerd: hibernate %s reason=%s ac=%d discharging=%d capacity=%d\n",
+                allowed ? "request" : "canceled", request == HIBERNATE_LOW ? "critical" : "idle",
+                b.external_power, b.discharging, b.capacity);
+        close(fd);
+    }
+    return allowed ? power_hibernate() : 0;
+}
 static volatile sig_atomic_t stopping, wake_requested;
 
 static int trusted_compositor(int fd)
@@ -188,7 +215,7 @@ static int wait_lock(int fd, struct lid_watch *lid)
     return -1;
 }
 
-static int request_lock(struct lid_watch *lid, int *greeter)
+static int connect_lock(struct lid_watch *lid, int *greeter)
 {
     struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = DESKTOP_LOCK_SOCKET};
     *greeter = 0;
@@ -211,12 +238,121 @@ static int request_lock(struct lid_watch *lid, int *greeter)
     } else if (!(*greeter ? sleep_peer_is(fd, 0, GREETER_BROKER) : trusted_compositor(fd))) {
         error = EACCES;
     } else {
-        if (wait_lock(fd, lid) >= 0) return fd;
-        error = errno;
+        return fd;
     }
     close(fd);
     errno = error;
     return -1;
+}
+
+static int request_lock(struct lid_watch *lid, int *greeter)
+{
+    int fd = connect_lock(lid, greeter);
+    if (fd < 0 || wait_lock(fd, lid) >= 0) return fd;
+    int error = errno;
+    close(fd);
+    errno = error;
+    return -1;
+}
+
+// The lock socket is already peer-checked in both directions. The optional
+// post-lease receipt is diagnostic only: it can never authorize sleep/unlock.
+static struct pollfd display_peer = {.fd = -1, .events = POLLIN};
+static long long display_started;
+static enum { WAIT_LOCK, WAIT_FRAME, WAIT_REBUILD } display_phase;
+
+static void display_log(const char *stage, long long elapsed, int error)
+{
+    int fd = open("/dev/kmsg", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return;
+    dprintf(fd, "<%d>planux-powerd: display stage=%s elapsed_ms=%lld errno=%d\n",
+            error ? 3 : 5, stage, elapsed, error);
+    close(fd);
+}
+
+static void panel_snapshot(const char *stage)
+{
+    int fd = open("/dev/kmsg", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return;
+    char restores[24] = "?", level[16] = "?", actual[16] = "?", power[16] = "?";
+    power_read("/sys/power/hibernate_restore_count", restores, sizeof(restores));
+    power_read("/sys/class/backlight/nvidia_0/brightness", level, sizeof(level));
+    power_read("/sys/class/backlight/nvidia_0/actual_brightness", actual, sizeof(actual));
+    power_read("/sys/class/backlight/nvidia_0/bl_power", power, sizeof(power));
+    glob_t panels = {0};
+    char status[24] = "?", enabled[16] = "?", dpms[16] = "?";
+    if (!glob("/sys/class/drm/card*-eDP-*", 0, NULL, &panels) && panels.gl_pathc == 1) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), "%s/status", panels.gl_pathv[0]);
+        power_read(path, status, sizeof(status));
+        snprintf(path, sizeof(path), "%s/enabled", panels.gl_pathv[0]);
+        power_read(path, enabled, sizeof(enabled));
+        snprintf(path, sizeof(path), "%s/dpms", panels.gl_pathv[0]);
+        power_read(path, dpms, sizeof(dpms));
+    }
+    globfree(&panels);
+    dprintf(fd, "<5>planux-powerd: panel stage=%s restores=%s edp=%s output=%s dpms=%s nvidia_0=%s actual=%s bl_power=%s\n",
+            stage, restores, status, enabled, dpms, level, actual, power);
+    close(fd);
+}
+
+static void finish_display(const char *stage, int error)
+{
+    display_log(stage, awake_ms() - display_started, error);
+    close(display_peer.fd);
+    display_peer.fd = -1;
+}
+
+static void watch_display(int fd, int emergency)
+{
+    if (display_peer.fd >= 0) finish_display("superseded", 0);
+    display_peer.fd = fd;
+    display_started = awake_ms();
+    display_phase = emergency ? WAIT_LOCK : WAIT_FRAME;
+    if (!emergency && send(fd, "W", 1, MSG_NOSIGNAL) != 1) finish_display("no-receipt", errno);
+}
+
+static int display_timeout(void)
+{
+    long long remaining = LOCK_TIMEOUT_MS - (awake_ms() - display_started);
+    return remaining > 0 ? (int)remaining : 0;
+}
+
+static void check_display(short events)
+{
+    if (display_peer.fd < 0) return;
+    if (!display_timeout()) {
+        const char *stage = display_phase == WAIT_LOCK ? "lock-timeout" :
+                            display_phase == WAIT_REBUILD ? "rebuild-timeout" : "readback-timeout";
+        finish_display(stage, ETIMEDOUT);
+        return;
+    }
+    if (!events) return;
+    char packet[2];
+    int fd = display_peer.fd;
+    ssize_t n = recv(fd, packet, sizeof(packet), MSG_DONTWAIT);
+    if (n < 0 && (errno == EINTR || errno == EAGAIN)) return;
+    if (n != 1) {
+        finish_display("no-receipt", n < 0 ? errno : n ? EPROTO : ECONNRESET);
+    } else if (display_phase == WAIT_LOCK) {
+        if (packet[0] != 'L') {
+            finish_display("lock-rejected", EPROTO);
+            return;
+        }
+        if (send(fd, "R", 1, MSG_NOSIGNAL) != 1) {
+            finish_display("rebuild-send-failed", errno);
+            return;
+        }
+        display_phase = WAIT_REBUILD;
+        display_log("rebuild-requested", awake_ms() - display_started, 0);
+    } else if (packet[0] == 'A' && display_phase == WAIT_FRAME) {
+        // Keep the original deadline. Only B may complete a rebuild.
+        display_phase = WAIT_REBUILD;
+        display_log("retained-frame-failed", awake_ms() - display_started, EIO);
+    } else if ((packet[0] == 'K' && display_phase == WAIT_FRAME) || packet[0] == 'B') {
+        finish_display(packet[0] == 'B' ? "rebuilt-verified" : "lock-verified", 0);
+        panel_snapshot("readback");
+    } else finish_display("readback-failed", packet[0] == 'F' ? EIO : EPROTO);
 }
 
 static int sleep_with_lock(int required, enum sleep_request request, struct lid_watch *lid)
@@ -242,18 +378,25 @@ static int sleep_with_lock(int required, enum sleep_request request, struct lid_
         fprintf(stderr, "Planux: login broker holding desktop startup for lid sleep\n");
     } else if (lease >= 0)
         fprintf(stderr, "Planux: all active displays presented the lock screen\n");
+    static const char *const stages[] = {"manual-sleep", "lid", "manual-hibernate", "idle", "critical"};
+    display_log(stages[request], 0, 0);
+    if (!lid) panel_snapshot("locked");
     power_set_sleep_lease(lease);
     int result;
     switch (request) {
         case SUSPEND_LID:
             result = power_suspend_by(still_closed, lid, lid->save_deadline, lid->ac_check);
             break;
+        case HIBERNATE_IDLE:
+        case HIBERNATE_LOW: result = automatic_hibernate(request); break;
         case HIBERNATE_SESSION: result = power_hibernate(); break;
         default: result = power_suspend(); break;
     }
     int error = errno;
     power_set_sleep_lease(-1);
-    if (lease >= 0) close(lease);
+    if (lease >= 0 && !lid && !greeter) watch_display(lease, 0);
+    else if (lease >= 0) close(lease);
+    display_log("sleep-return", 0, result < 0 ? error : 0);
     errno = error;
     return result;
 }
@@ -375,9 +518,18 @@ static void retry_lid(struct input_device *input, long long now_ms)
     if (input->failures + 1 < sizeof(delays) / sizeof(delays[0])) input->failures++;
 }
 
-static void collect_input(struct pollfd *polls, struct input_device *inputs,
+static int recovery_chord(const unsigned long *keys)
+{
+    return has_bit(keys, KEY_B) && (has_bit(keys, KEY_LEFTCTRL) || has_bit(keys, KEY_RIGHTCTRL)) &&
+           (has_bit(keys, KEY_LEFTSHIFT) || has_bit(keys, KEY_RIGHTSHIFT)) &&
+           has_bit(keys, KEY_LEFTALT) && !has_bit(keys, KEY_RIGHTALT) &&
+           !has_bit(keys, KEY_LEFTMETA) && !has_bit(keys, KEY_RIGHTMETA);
+}
+
+static int collect_input(struct pollfd *polls, struct input_device *inputs,
                           time_t *last_activity)
 {
+    int recover = 0;
     for (int i = 0; i < MAX_INPUTS; i++) {
         if (polls[i].fd < 0) continue;
         if (polls[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
@@ -388,6 +540,11 @@ static void collect_input(struct pollfd *polls, struct input_device *inputs,
         if (!(polls[i].revents & POLLIN)) continue;
         struct input_event event;
         while (read(polls[i].fd, &event, sizeof(event)) == sizeof(event)) {
+            if (inputs[i].activity && event.type == EV_KEY && event.code == KEY_B && event.value == 1) {
+                unsigned long keys[BIT_ARRAY(KEY_MAX)] = {0};
+                if (ioctl(polls[i].fd, EVIOCGKEY(sizeof(keys)), keys) >= 0 && recovery_chord(keys))
+                    recover = 1;
+            }
             if (inputs[i].lid && ((event.type == EV_SW && event.code == SW_LID && !event.value) ||
                 (event.type == EV_SYN && event.code == SYN_DROPPED))) lid_opened(&inputs[i]);
             if ((inputs[i].activity &&
@@ -397,6 +554,7 @@ static void collect_input(struct pollfd *polls, struct input_device *inputs,
             }
         }
     }
+    return recover;
 }
 
 static void placement_signal(int sig)
@@ -411,7 +569,15 @@ int main(int argc, char **argv)
                       strcmp(argv[1], "--hibernate-session") == 0)) {
         enum sleep_request request = strcmp(argv[1], "--hibernate-session") == 0 ?
                                      HIBERNATE_SESSION : SUSPEND_SESSION;
-        if (sleep_with_lock(1, request, NULL) < 0) {
+        int result = sleep_with_lock(1, request, NULL);
+        int error = errno;
+        while (display_peer.fd >= 0) {
+            int ready = poll(&display_peer, 1, display_timeout());
+            if (ready < 0 && errno != EINTR) break;
+            check_display(ready > 0 ? display_peer.revents : 0);
+        }
+        if (result < 0) {
+            errno = error;
             perror("Planux: desktop sleep");
             return 1;
         }
@@ -433,10 +599,12 @@ int main(int argc, char **argv)
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGUSR1, &action, NULL);
     struct idle_group group = {0};
-    struct pollfd polls[MAX_INPUTS];
+    long long next_recovery = 0;
+    struct pollfd polls[MAX_INPUTS + 1];
     struct input_device inputs[MAX_INPUTS] = {0};
     for (int i = 0; i < MAX_INPUTS; i++) polls[i].fd = -1;
     const unsigned int delay = power_delay();
+    time_t unplugged = 0;
     time_t next_check = 0, next_load = 0, retry_at = 0, last_activity = awake_time();
     long long hold_until = 0;
     int critical_handled = 0, activity_present = 0;
@@ -452,7 +620,9 @@ int main(int argc, char **argv)
         if (rescan) {
             scan_inputs(polls, inputs);
             if (!placement_only) {
-                battery = power_battery();
+                struct battery fresh = power_battery();
+                if (on_battery(fresh) && !on_battery(battery)) unplugged = now;
+                battery = fresh;
                 // Avoid querying swap extents on every pointer/input event.
                 // Actual disk transitions recheck under the sleep lock.
                 can_save = power_can_hibernate();
@@ -509,14 +679,15 @@ int main(int argc, char **argv)
                     && idle_matches("/sys/devices/system/cpu/intel_pstate/status", "active"),
                     IDLE_POLICIES);
         int critical = battery.critical && !critical_handled && now >= retry_at;
-        int inactive = activity_present && now - last_activity >= delay && now >= retry_at;
+        time_t deadline = idle_deadline(battery, unplugged, last_activity, delay);
+        int inactive = activity_present && deadline && now >= deadline && now >= retry_at;
         // Do not bypass the guarded lid transition during a retry delay.
         if (lid < 0 && !lid_due && (critical || inactive) && can_save) {
             idle_restore(&group);
             idle_update(&epp, 0, IDLE_POLICIES);
             fprintf(stderr, "Planux: hibernating (%s)\n",
                     critical ? "critical battery" : "inactivity");
-            if (sleep_with_lock(desktop_lock, HIBERNATE_SESSION, NULL) < 0) {
+            if (sleep_with_lock(desktop_lock, critical ? HIBERNATE_LOW : HIBERNATE_IDLE, NULL) < 0) {
                 perror("Planux: hibernate");
                 retry_at = awake_time() + RETRY_SECONDS;
             } else if (battery.critical) {
@@ -559,13 +730,24 @@ int main(int argc, char **argv)
         if (lid_due) {
             long long left = lid_due - awake_ms();
             if (left < timeout) timeout = left > 0 ? (int)left : 0;
-        } else if (activity_present && can_save) {
-            time_t idle_in = last_activity + delay - now;
-            if (idle_in >= 0 && idle_in * 1000 < timeout)
+        } else if (activity_present && can_save && deadline > now) {
+            time_t idle_in = deadline - now;
+            if (idle_in * 1000 < timeout)
                 timeout = (int)(idle_in * 1000);
         }
-        int ready = poll(polls, MAX_INPUTS, timeout);
-        if (ready > 0) collect_input(polls, inputs, &last_activity);
+        // Never block lid or battery handling waiting on a stalled compositor.
+        polls[MAX_INPUTS] = display_peer;
+        if (display_peer.fd >= 0 && timeout > display_timeout()) timeout = display_timeout();
+        int ready = poll(polls, MAX_INPUTS + (display_peer.fd >= 0), timeout);
+        int recover = ready > 0 && collect_input(polls, inputs, &last_activity);
+        if (ready >= 0) check_display(ready ? polls[MAX_INPUTS].revents : 0);
+        if (desktop_lock && recover && !lid_due && display_peer.fd < 0 && awake_ms() >= next_recovery) {
+            next_recovery = awake_ms() + 10000;
+            int greeter;
+            int fd = connect_lock(NULL, &greeter);
+            display_log("recovery-key", 0, fd < 0 ? errno : 0);
+            if (fd >= 0) watch_display(fd, 1);
+        }
         if (ready < 0 && errno != EINTR) {
             perror("Planux: poll input");
             sleep(1);
