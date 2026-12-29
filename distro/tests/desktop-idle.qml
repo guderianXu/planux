@@ -56,7 +56,7 @@ Item {
                     ["com.apple.ActivityMonitor", "monitor"], ["com.apple.systempreferences", "settings"]]) {
                 tile.bundleIdentifier = bundle
                 tryCompare(icon, "status", Image.Ready)
-                compare(icon.source, Qt.resolvedUrl("dock-" + name + ".svg"))
+                compare(icon.source, Qt.resolvedUrl("dock-" + name + ".png"))
                 verify(!badge.visible)
             }
             tile.iconSource = Qt.resolvedUrl("dock-folder.svg")
@@ -65,7 +65,7 @@ Item {
             verify(!backup.visible)
             tile.iconSource = "qrc:/assets/fallback/fallback.svg"
             tryCompare(icon, "status", Image.Ready)
-            compare(icon.source, Qt.resolvedUrl("dock-settings.svg"))
+            compare(icon.source, Qt.resolvedUrl("dock-settings.png"))
             ignoreWarning(/.*Cannot open.*missing-dock-icon.*/)
             tile.iconSource = Qt.resolvedUrl("missing-dock-icon.svg")
             tryCompare(icon, "status", Image.Error)
@@ -91,7 +91,7 @@ Item {
             for (const full of [false, true]) {
                 tile.assetPath = "dock-wave3/trash-" + (full ? "full" : "empty") + ".png"
                 tryCompare(icon, "status", Image.Ready)
-                compare(icon.source, Qt.resolvedUrl(full ? "dock-trash-full.svg" : "dock-trash.svg"))
+                compare(icon.source, Qt.resolvedUrl(full ? "dock-trash-full.png" : "dock-trash.png"))
                 // Managed Dock passes its own fallback as an explicit icon source.
                 tile.iconSource = tile.builtinArtwork
                 host.assetProvider = ({[tile.assetPath]: Qt.resolvedUrl("dock-folder.svg")})
