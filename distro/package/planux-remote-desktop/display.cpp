@@ -109,6 +109,7 @@ class Display : public QObject {
     QTimer watchdog;
     Qt::MouseButtons buttons;
     QPointF pos;
+    bool hasPointerPosition = false;
     QSize size;
     bool waiting = false;
     xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
@@ -253,9 +254,15 @@ class Display : public QObject {
             QKeyEvent e(f&0x8000?QEvent::KeyRelease:QEvent::KeyPress,0,mods(),QString(QChar(ushort(x))));
             sendKey(e);
         } else if(kind=='M' && !locked && size.isValid()) {
-            pos=QPointF(qMin(int(x),size.width()-1)*double(window->width())/size.width(),
-                        qMin(int(y),size.height()-1)*double(window->height())/size.height());
-            if(f & 0x600) {
+            const bool wheel = f & 0x600;
+            // RDP wheel packets need not carry pointer coordinates. Route them
+            // to the last move/button position, not to the packet's dummy (0,0).
+            if (!wheel || !hasPointerPosition) {
+                pos=QPointF(qMin(int(x),size.width()-1)*double(window->width())/size.width(),
+                            qMin(int(y),size.height()-1)*double(window->height())/size.height());
+                hasPointerPosition = !wheel;
+            }
+            if (wheel) {
                 int d=int(f&511)-(f&256?512:0);
                 QWheelEvent e(pos,window->mapToGlobal(pos),{},f&1024?QPoint(d,0):QPoint(0,d),buttons,mods(),Qt::NoScrollPhase,false);
                 QCoreApplication::sendEvent(window,&e);
@@ -286,6 +293,7 @@ public:
                         for(auto btn:{Qt::LeftButton,Qt::MiddleButton,Qt::RightButton}) if(buttons & btn) mouse(btn,false);
                     }
                     if (login && greeterLayout && size.isValid()) greeterLayout({});
+                    hasPointerPosition = false;
                     buttons={}; held.clear(); size={}; waiting=false;
                     xkb_state_unref(keys); keys=nullptr;
                     stream=nullptr; s->deleteLater();
