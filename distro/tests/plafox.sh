@@ -22,6 +22,11 @@ check:
 MAKE
 test -x "$dest/bin/plafox"
 test -x "$dest/lib/plafox/plafox"
+index=$dest/lib/plafox/gtk-wayland.immodules
+cmp "$pkg/gtk-wayland.immodules" "$index"
+grep -Fxq '"/usr/lib/gtk-3.0/3.0.0/immodules/im-wayland.so"' "$index"
+grep -Fxq '"wayland" "Wayland" "gtk30" "/usr/share/locale" ""' "$index"
+grep -Fq 'GTK_IM_MODULE_FILE=/usr/lib/plafox/gtk-wayland.immodules' "$dest/bin/plafox"
 python3 - "$src/board/x86_64/overlay-desktop/usr/lib/plafox/distribution/policies.json" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:

@@ -16,6 +16,8 @@ static int no_alarm, restore, open_after, arms, attempts, alarms;
 static int skip_restore, ram_alarm;
 static int lose_driver_on_arm, fail_mode, revoke_on_mode = -1;
 static const char *next_charge, *hw_after, *cpu_after, *system_after;
+#define CPU0_TIME "/sys/devices/system/cpu/cpu0/cpuidle/state3/s2idle/time"
+static const char *idle_after;
 #define HW_TOTAL "/sys/power/suspend_stats/total_hw_sleep"
 #define HW_MAX "/sys/power/suspend_stats/max_hw_sleep"
 static time_t awake, asleep, duration, alarm_at, first_alarm;
@@ -246,6 +248,7 @@ ssize_t __wrap_write(int fd, const void *data, size_t n)
         if (attempts == reenable_after) fixture(WIFI_WAKE, "enabled");
         mode = 0;
         if (attempts == fail_state) { errno = EIO; return -1; }
+        if (idle_after) fixture(CPU0_TIME, idle_after);
         if (hw_after) fixture(HW_TOTAL, hw_after);
         if (cpu_after) fixture(POWER_LPIT_CPU, cpu_after);
         if (system_after) fixture(POWER_LPIT_SYSTEM, system_after);
@@ -1529,6 +1532,20 @@ static void test_hardware_sleep(struct lid_watch *lid)
         if (cases[i].expected) assert(strstr(line, cases[i].expected));
         else assert(!strstr(line, "hardware sleep"));
     }
+    // CPU software accounting is not a substitute for zero hardware residency.
+    fixture(HW_MAX, "90000000");
+    fixture(HW_TOTAL, "0");
+    hw_after = "0";
+    idle_after = "19000000";
+    for (int reset_counter = 0; reset_counter < 2; ++reset_counter) {
+        reset(0, "90");
+        duration = 20;
+        fixture(CPU0_TIME, reset_counter ? "20000000" : "1000000");
+        assert(!power_suspend_later(still_closed, lid));
+        assert(!power_read(LAST_WAKE, line, sizeof(line)) && strstr(line, "hardware sleep reported 0 us"));
+        if (reset_counter) assert(!strstr(line, "CPU0"));
+        else assert(strstr(line, "CPU0 s2idle software 18000000 us"));
+    }
     // Report each firmware counter independently. A zero delta is valid,
     // whereas a reset, missing value or malformed number is not.
     hw_after = NULL;
@@ -1566,6 +1583,7 @@ static void test_hardware_sleep(struct lid_watch *lid)
         fixture(POWER_LPIT_CPU, "10");
         fixture(POWER_LPIT_SYSTEM, "0");
         fixture("/sys/power/mem_sleep", hybrid ? "[s2idle] deep" : "s2idle [deep]");
+        fixture(CPU0_TIME, "0");
         fixture(HW_TOTAL, "20");
         hw_after = "430";
         duration = 20;
@@ -1573,10 +1591,34 @@ static void test_hardware_sleep(struct lid_watch *lid)
         assert(!strcmp(transitions, hybrid ? "H" : "M"));
         assert(!power_read(LAST_WAKE, line, sizeof(line)));
         if (hybrid && !restore) {
+            assert(strstr(line, "CPU0 s2idle software 19000000 us"));
             assert(strstr(line, "hardware sleep reported 410 us"));
             assert(strstr(line, "LPIT CPU 32 us") && strstr(line, "LPIT system 42 us"));
-        } else assert(!strstr(line, "hardware sleep") && !strstr(line, "LPIT"));
+        } else assert(!strstr(line, "hardware sleep") && !strstr(line, "LPIT") && !strstr(line, "CPU0"));
     }
+    // A 0.3 Wh drop over 606 s is about 1.78 W. No extra alarm.
+    for (int scenario = 0; scenario < 10; ++scenario) {
+        reset(1, "90");
+        fixture("/proc/cmdline", scenario == 1 ? "quiet" : "planux.lid_zero_mw=1000");
+        fixture(HW_MAX, "3600000000");
+        fixture(HW_TOTAL, "10");
+        fixture(POWER_LPIT_SYSTEM, "10");
+        hw_after = scenario == 2 ? "11" : "10";
+        system_after = scenario == 3 ? "11" : scenario == 4 ? "bad" : scenario == 9 ? "0" : "10";
+        fixture("/sys/class/power_supply/BAT0/energy_now", scenario == 5 ? "65000000" : "65280000");
+        duration = scenario == 6 ? 599 : 600;
+        open_after = scenario == 7 ? 1 : 2;
+        ac_after = scenario == 8 ? 1 : 0;
+        int rc = power_suspend_later(still_closed, lid);
+        if (!scenario) {
+            assert(rc == 1 && !strcmp(transitions, "HD") && alarms == 1);
+            contains(LAST_LID, "disk trigger: zero HW/LPIT system");
+        } else assert(!rc && !strcmp(transitions, scenario == 7 ? "H" : "HH"));
+        fixture(AC_ONLINE, "0");
+    }
+    fixture("/proc/cmdline", "quiet planux.hibernate_after=7200");
+    idle_after = NULL;
+    assert(!unlink(CPU0_TIME));
     cpu_after = system_after = NULL;
     assert(!unlink(POWER_LPIT_CPU) && !unlink(POWER_LPIT_SYSTEM));
     hw_after = NULL;

@@ -6,6 +6,11 @@ Use the shared Plaos controls and menu model when the application can use them.
 For other toolkits, prefer the session theme or a supported window and menu
 protocol. Adapt self-drawn controls at the integration boundary when necessary.
 
+## 项目依赖管理
+
+- 项目依赖统一存放在仓库根目录的 `deps/` 下。新增或更新依赖时，只允许在该目录中下载、解压和存放依赖，构建和测试也只能使用该目录中的项目依赖。
+- 依赖升级成功后，立即清理被替换的旧版本及其压缩包、解压目录和缓存，不保留冗余副本。
+
 ## Pla 系列软件：直接修改源码再编译
 
 - 适用于所有 Pla 系列项目（包括 PlaAgent、PlaCode、PlaDesk、PlaFox、PlaOS 等），也适用于 `3rdparty/` 下的独立仓库和子模块。先确认实际源码目录、版本和已有改动，直接在对应项目的正式源码中修改。

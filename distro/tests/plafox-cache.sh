@@ -53,6 +53,8 @@ finish_build() {
 check planux-plafox-dirclean
 finish_build
 check
+echo changed >> "$pkg/gtk-wayland.immodules"
+check planux-plafox-clean-for-reinstall
 echo changed >> "$pkg/planux-prefs.js"
 check planux-plafox-clean-for-reinstall
 echo second > "$checkout/$css"

@@ -40,8 +40,8 @@ refresh_plafox() {
   build="$output_dir/build/planux-plafox-$version"
   export PLANUX_PLAFOX_SNAPSHOT="$output_dir/planux-plafox-source.tar"
   archive=$PLANUX_PLAFOX_SNAPSHOT
-  install=$(input_digest "$pkg/plafox" "$pkg/plafox.desktop" "$pkg/planux-prefs.js")
-  recipe=$(find "$pkg" -type f ! -name plafox ! -name plafox.desktop ! -name planux-prefs.js \
+  install=$(input_digest "$pkg/plafox" "$pkg/plafox.desktop" "$pkg/planux-prefs.js" "$pkg/gtk-wayland.immodules")
+  recipe=$(find "$pkg" -type f ! -name plafox ! -name plafox.desktop ! -name planux-prefs.js ! -name gtk-wayland.immodules \
     ! -name '*.pyc' -print0 | sort -z | xargs -0 sha256sum | sha256sum)
   toolchain=$(awk '/^BR2_(TOOLCHAIN_|GCC_VERSION|RUST_|TARGET_OPTIMIZATION|PACKAGE_(HOST_RUST|LIBGTK3|ICU))/' "$output_dir/.config")
   recipe=$(printf '%s\n' "$recipe" "$1" "$toolchain" "${PLANUX_PLAFOX_LLVM_DIR:-}" \

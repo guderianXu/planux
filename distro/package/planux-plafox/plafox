@@ -1,2 +1,10 @@
 #!/bin/dash
+# Minimal Planux installs ship the module without GTK's generated index.
+if [ -n "${WAYLAND_DISPLAY:-}" ] && [ "${GDK_BACKEND:-wayland}" != x11 ] &&
+   [ "${PLANUX_APP_DISPLAY:-auto}" != xwayland ] && [ "${MOZ_ENABLE_WAYLAND:-1}" != 0 ] &&
+   [ "${GTK_IM_MODULE:-wayland}" = wayland ] && [ -z "${GTK_IM_MODULE_FILE:-}" ] &&
+   [ ! -r /usr/lib/gtk-3.0/3.0.0/immodules.cache ] &&
+   [ -r /usr/lib/gtk-3.0/3.0.0/immodules/im-wayland.so ]; then
+    export GTK_IM_MODULE_FILE=/usr/lib/plafox/gtk-wayland.immodules
+fi
 exec /usr/libexec/planux-app-run plafox /usr/lib/plafox/plafox "$@"

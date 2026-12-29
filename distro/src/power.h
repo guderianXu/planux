@@ -2,6 +2,7 @@
 #define PLANUX_POWER_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <time.h>
 
 /* Cumulative ACPI LPIT values. The firmware chooses the underlying counters. */
@@ -17,6 +18,13 @@ int power_lid_devices_enabled(void);
 #define POWER_BOOT_ID "/proc/sys/kernel/random/boot_id"
 int power_lid_trace_enabled(void);
 const char *power_trace_phase(const char *row);
+
+/* CPU0 software idle accounting, never a platform residency estimate. */
+struct power_idle_sample {
+    unsigned mask;
+    uint64_t time_us[16];
+};
+void power_sample_cpu0(const char *root, struct power_idle_sample *sample);
 
 struct battery {
     int present;
@@ -42,6 +50,7 @@ struct battery power_battery(void);
 time_t power_uptime(void);
 unsigned int power_delay(void);
 unsigned int power_lid_budget_mwh(void);
+unsigned power_lid_zero_mw(void);
 int power_suspend(void);
 int power_hibernate(void);
 /* A positive timeout lets late firmware events cancel a retry immediately. */

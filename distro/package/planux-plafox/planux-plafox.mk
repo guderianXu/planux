@@ -62,6 +62,8 @@ define PLANUX_PLAFOX_INSTALL_TARGET_CMDS
 	$(INSTALL) -d $(TARGET_DIR)/usr/lib/plafox
 	cp -a $(@D)/obj/dist/plafox/. $(TARGET_DIR)/usr/lib/plafox/
 	$(INSTALL) -D -m 0755 $(PLANUX_PLAFOX_PKGDIR)/plafox $(TARGET_DIR)/usr/bin/plafox
+	$(INSTALL) -D -m 0644 $(PLANUX_PLAFOX_PKGDIR)/gtk-wayland.immodules \
+		$(TARGET_DIR)/usr/lib/plafox/gtk-wayland.immodules
 	ln -sf plafox $(TARGET_DIR)/usr/bin/firefox
 	$(INSTALL) -D -m 0644 $(PLANUX_PLAFOX_PKGDIR)/plafox.desktop \
 		$(TARGET_DIR)/usr/share/applications/plafox.desktop

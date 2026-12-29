@@ -436,6 +436,7 @@ struct wake_report {
     uint64_t hw_before, hw_max;
     uint64_t cpu_before, system_before;
     int cpu_valid, system_valid;
+    struct power_idle_sample idle;
 };
 
 // Read the cumulative counter around a single memory suspend. A previous
@@ -448,6 +449,35 @@ static int hardware_counter(const char *path, uint64_t *out)
         return 0;
     *out = parsed;
     return 1;
+}
+
+// Compare one CPU, not the sum of concurrent intervals on all CPUs.
+void power_sample_cpu0(const char *root, struct power_idle_sample *sample)
+{
+    char path[PATH_MAX];
+    *sample = (struct power_idle_sample){0};
+    for (unsigned i = 0; i < sizeof(sample->time_us) / sizeof(sample->time_us[0]); i++) {
+        int n = snprintf(path, sizeof(path), "%s/sys/devices/system/cpu/cpu0/cpuidle/state%u/s2idle/time", root, i);
+        if (n < 0 || (size_t)n >= sizeof(path)) return;
+        if (hardware_counter(path, &sample->time_us[i])) sample->mask |= 1u << i;
+    }
+}
+
+static void cpu0_delta(const struct wake_report *wake, char *dst, size_t size)
+{
+    if (!wake->idle.mask || wake->duration <= 0) return;
+    struct power_idle_sample after;
+    power_sample_cpu0("", &after);
+    if (wake->idle.mask != after.mask) return;
+    uint64_t total = 0;
+    for (unsigned i = 0; i < sizeof(after.time_us) / sizeof(after.time_us[0]); ++i) {
+        if (after.time_us[i] < wake->idle.time_us[i]) return;
+        uint64_t delta = after.time_us[i] - wake->idle.time_us[i];
+        if (delta > UINT64_MAX - total) return;
+        total += delta;
+    }
+    if (total / 1000 <= (uint64_t)wake->duration + 1)
+        snprintf(dst, size, ", CPU0 s2idle software %llu us", (unsigned long long)total);
 }
 
 static int64_t awake_us(void)
@@ -473,6 +503,8 @@ static void record_wake(const struct wake_report *wake, int64_t notified_us, cha
     if (!wake->kind) return;
     char irq[32] = "", line[512], dispatch[64] = "", hardware[80] = "";
     char cpu[56] = "", system[56] = "";
+    char idle[56] = "";
+    cpu0_delta(wake, idle, sizeof(idle));
     idle_delta(cpu, sizeof(cpu), "CPU", POWER_LPIT_CPU, wake->cpu_valid, wake->cpu_before);
     idle_delta(system, sizeof(system), "system", POWER_LPIT_SYSTEM, wake->system_valid, wake->system_before);
     uint64_t after;
@@ -485,10 +517,10 @@ static void record_wake(const struct wake_report *wake, int64_t notified_us, cha
     if (notified_us >= wake->returned_us)
         snprintf(dispatch, sizeof(dispatch), ", lock notified +%lld us",
                  (long long)(notified_us - wake->returned_us));
-    snprintf(line, sizeof(line), "uptime %llds: %s%s%s, suspended %lld ms, IRQ %s, entry+resume %lld ms%s%s%s%s\n",
+    snprintf(line, sizeof(line), "uptime %llds: %s%s%s, suspended %lld ms, IRQ %s, entry+resume %lld ms%s%s%s%s%s\n",
              (long long)wake->uptime, wake->kind, wake->modes[0] ? " " : "", wake->modes,
              (long long)(wake->duration > 0 ? wake->duration : 0), irq[0] ? irq : "unavailable",
-             (long long)(wake->active_us / 1000), dispatch, hardware, cpu, system);
+             (long long)(wake->active_us / 1000), dispatch, hardware, cpu, system, idle);
     if (capture) strcpy(capture, line);
     record_status(LAST_WAKE, LAST_WAKE ".new", line);
 }
@@ -529,6 +561,7 @@ static int enter_sleep(enum sleep_target target, struct wake_report *report,
     if ((target == MEMORY || (target == HYBRID && report)) && strstr(wake.modes, "[s2idle]")) {
         if (hardware_counter("/sys/power/suspend_stats/total_hw_sleep", &wake.hw_before))
             hardware_counter("/sys/power/suspend_stats/max_hw_sleep", &wake.hw_max);
+        power_sample_cpu0("", &wake.idle);
         wake.cpu_valid = hardware_counter(POWER_LPIT_CPU, &wake.cpu_before);
         wake.system_valid = hardware_counter(POWER_LPIT_SYSTEM, &wake.system_before);
     }
@@ -601,6 +634,7 @@ static int suspend_once(enum sleep_target target, power_lid_check lid_closed, vo
             // Firmware counters across a boot are not comparable, even if
             // the new reading happens to be larger than the old one.
             report->hw_max = 0;
+            report->idle.mask = 0;
             report->cpu_valid = report->system_valid = 0;
             return RESTORED_FROM_DISK;
         }
@@ -728,6 +762,11 @@ static void lid_pm_failure(struct lid_report *lid)
              (unsigned long long)(after - lid->failures_before),
              *step ? step : "?", *dev ? dev : "?", *code ? code : "?");
     history_field(lid->pm_failure);
+}
+
+unsigned power_lid_zero_mw(void)
+{
+    return sleep_setting("planux.lid_zero_mw=", 0, 10000, 0);
 }
 
 unsigned power_lid_usb_mode(void)
@@ -917,6 +956,23 @@ static void lid_resumed(int restored, const struct lid_report *lid)
     finish_lid(lid, message, 0);
 }
 
+// The gauge baseline belongs to the whole lid interval. Use it only for
+// a single clean attempt, never across retries or a disk restore.
+static double zero_residency_drain(const struct wake_report *wake, const struct lid_report *cycle,
+                                const struct energy_sample *sample, unsigned limit)
+{
+    time_t elapsed = power_uptime() - cycle->start;
+    uint64_t hw, system;
+    if (elapsed < 600 || !sample->source[0] || strcmp(sample->source, cycle->initial.source) ||
+        sample->uwh >= cycle->initial.uwh || !wake->system_valid || !wake->hw_max ||
+        (uint64_t)wake->duration > wake->hw_max / 1000) return 0;
+    double mw = (cycle->initial.uwh - sample->uwh) * 3.6 / elapsed;
+    if (mw <= limit || !hardware_counter("/sys/power/suspend_stats/total_hw_sleep", &hw) ||
+        hw != wake->hw_before || !hardware_counter(POWER_LPIT_SYSTEM, &system) ||
+        system != wake->system_before) return 0;
+    return mw;
+}
+
 int power_suspend_later(power_lid_check lid_closed, void *lid)
 {
     return power_suspend_by(lid_closed, lid, 0, 0);
@@ -956,6 +1012,8 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline, tim
                          !cycle.initial.source[0] ? "no_baseline" : "armed";
     unsigned int budget = can_save && cycle.initial.source[0] ? cycle.budget_mwh : 0;
     long previous_uwh = cycle.initial.uwh;
+    unsigned zero_limit = can_save && cycle.initial.source[0] ? power_lid_zero_mw() : 0;
+    char zero_reason[80];
     int spent = 0;
     struct wake_report report = {0};
     if (lid_closed) {
@@ -1070,7 +1128,11 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline, tim
             // Reuse existing wakes. Never wake just to poll the gauge, or
             // carry a budget across a charger change or missing reading.
             struct energy_sample sample;
-            battery = read_battery(budget ? &sample : NULL);
+            int check_zero = zero_limit && !disk && slept == WOKE_EARLY &&
+                             report.duration >= 600000 && cycle.wakes == 1 &&
+                             cycle.requests[MEMORY] + cycle.requests[HYBRID] == 1 &&
+                             !cycle.requests[DISK] && !cycle.save_error && !cycle.disk_reason;
+            battery = read_battery(budget || check_zero ? &sample : NULL);
             if (!battery.discharging || battery.external_power) cycle.initial.source[0] = 0;
             if (budget) {
                 if (!sample.source[0] || strcmp(sample.source, cycle.initial.source) ||
@@ -1085,6 +1147,15 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline, tim
                         cycle.budget_state = "reached";
                         spent = 1;
                     }
+                }
+            }
+            if (check_zero && !spent && !battery.lid_reserve && power_uptime() < deadline) {
+                double mw = zero_residency_drain(&report, &cycle, &sample, zero_limit);
+                if (mw) {
+                    snprintf(zero_reason, sizeof(zero_reason),
+                             "zero HW/LPIT system, ~%.1f mW (limit %u)", mw, zero_limit);
+                    cycle.disk_reason = zero_reason;
+                    deadline = power_uptime();
                 }
             }
         }

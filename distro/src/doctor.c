@@ -301,6 +301,7 @@ static void report_sleep(void)
     printf("Lid checkpoint option: %s\n", power_lid_trace_enabled() ? "on" : "off");
     report_checkpoint(POWER_LID_TRACE, "Latest lid checkpoint");
     report_checkpoint(POWER_LID_INCOMPLETE, "Archived incomplete lid cycle");
+    printf("Lid zero-residency drain guard (0=off): %u mW\n", power_lid_zero_mw());
     unsigned usb_mode = power_lid_usb_mode();
     printf("Lid USB runtime PM: %s\n", usb_mode == 2 ? "apply" : usb_mode ? "audit" : "off");
     if (!power_read(POWER_LID_USB, value, sizeof(value))) {
@@ -392,6 +393,8 @@ static void report_power_audit(const char *root)
         {"intel_idle max_cstate (driver index)", "/sys/module/intel_idle/parameters/max_cstate"},
         {"LPIT CPU cumulative us", POWER_LPIT_CPU},
         {"LPIT system cumulative us", POWER_LPIT_SYSTEM},
+        {"PMC S0ix failure logging", "/sys/module/intel_pmc_core/parameters/warn_on_s0ix_failures"},
+        {"Hardware sleep cumulative us", "/sys/power/suspend_stats/total_hw_sleep"},
         {"PMC SLP_S0 cumulative us", "/sys/kernel/debug/pmc_core/slp_s0_residency_usec"},
         {"ASPM policy", "/sys/module/pcie_aspm/parameters/policy"},
         {"NVMe default_ps_max_latency_us", "/sys/module/nvme_core/parameters/default_ps_max_latency_us"},
@@ -404,6 +407,12 @@ static void report_power_audit(const char *root)
         printf("%s: %s\n", fields[i][0], power_read(path, value, sizeof(value)) || !*value ?
                "unavailable" : value);
     }
+    struct power_idle_sample idle;
+    power_sample_cpu0(root, &idle);
+    for (unsigned i = 0; i < sizeof(idle.time_us) / sizeof(idle.time_us[0]); ++i)
+        if (idle.mask & (1u << i))
+            printf("CPU0 state%u s2idle software cumulative us (not S0ix): %llu\n",
+                   i, (unsigned long long)idle.time_us[i]);
     snprintf(path, sizeof(path), "%s/sys/bus/platform/devices/INT33A1:00", root);
     printf("Intel PMC driver: %s\n", driver(path, target, sizeof(target)));
     glob_t devices = {0};

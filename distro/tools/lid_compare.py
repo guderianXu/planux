@@ -22,8 +22,8 @@ def check_policy(cmdline):
         if option == '--':
             break
         key, _, value = option.partition('=')
-        if key in ('planux.lid_usb', 'planux.lid_devices', 'planux.lid_trace', 'planux.lid_budget_mwh'):
-            require(value == '0', '对照时请关闭 USB 策略、设备采样、持久追踪和耗电预算')
+        if key in ('planux.lid_zero_mw', 'planux.lid_usb', 'planux.lid_devices', 'planux.lid_trace', 'planux.lid_budget_mwh'):
+            require(value == '0', '对照时请关闭零驻留耗电保护、USB 策略、设备采样、持久追踪和耗电预算')
 
 
 def configuration():
@@ -125,9 +125,71 @@ def compare(rows):
               f'({min(watts)}–{max(watts)}), 进入+恢复中位数 {overhead:g} ms')
 
 
+# Linux intel/pmc/core.c: pmc_core_resume_common emits one header per
+# failed resume callback, not necessarily one per lid cycle.
+PMC_LINE = re.compile(r'^(?:<\d+>)?\[\s*(\d+\.\d+)\]\s+intel_pmc_core (\S+):\s+(.*)$')
+PMC_HEADER = re.compile(r'CPU did not enter (Package C\d+|SLP_S0)!!!(?: \(.*\))?')
+PMC_COUNT = re.compile(r'Prev Package (C\d+) cnt = 0x([\da-f]{1,16}), Current Package \1 cnt = 0x([\da-f]{1,16})')
+PMC_BIT = re.compile(r'(PMC\d+):(.{1,80}?)\s+([01])|SLP_S0_DBG: (.{1,80}?)\s+State: (Yes|No)')
+
+
+def pmc_events(lines):
+    event = None
+    for number, line in enumerate(lines, 1):
+        match = PMC_LINE.fullmatch(line.rstrip())
+        if not match:
+            continue
+        stamp, device, message = match.groups()
+        header = PMC_HEADER.fullmatch(message)
+        # Never attach orphan details to a different device or a later boot.
+        if event and (header or device != event['device'] or not 0 <= float(stamp) - float(event['time']) <= 1):
+            yield event
+            event = None
+        if header:
+            event = dict(line=number, time=stamp, device=device, failed=header[1],
+                         package_delta={}, platform_bits=[])
+        elif event and event['failed'] != 'SLP_S0':
+            count = PMC_COUNT.fullmatch(message)
+            if count:
+                state = count[1]
+                delta = int(count[3], 16) - int(count[2], 16)
+                values = event['package_delta']
+                values[state] = delta if delta >= 0 and state not in values else None
+        elif event:
+            bit = PMC_BIT.fullmatch(message)
+            if bit:
+                event['platform_bits'].append([bit[1] or 'SLP_S0_DBG', bit[2] or bit[4], bit[3] or bit[5]])
+    if event:
+        yield event
+
+
+def report_pmc(path, as_json):
+    found = False
+    with path.open(encoding='utf-8', errors='replace') as lines:
+        for event in pmc_events(lines):
+            found = True
+            if as_json:
+                print(json.dumps(event))
+                continue
+            print('行 {line} [{time}] {device}: PMC 报告未进入 {failed}'.format(**event))
+            if event['failed'] == 'SLP_S0':
+                print('  平台原始状态（不是阻塞判定）：')
+                for source, name, value in event['platform_bits']:
+                    print(f'  {source} {name}={value}')
+            else:
+                for state, delta in event['package_delta'].items():
+                    print(f'  {state} 原始计数增量：{delta if delta is not None else "不可用"}')
+            if not event['platform_bits'] and not event['package_delta']:
+                print('  未匹配到明细')
+    require(found, '未找到可识别的 Intel PMC 失败记录，不能据此确认进入 S0ix')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
+    pmc = commands.add_parser('pmc', help='离线解析指定的原始 dmesg 日志，逐次显示 Intel PMC 失败记录')
+    pmc.add_argument('log', type=Path)
+    pmc.add_argument('--json', action='store_true', help='输出 JSON Lines')
     commands.add_parser('check')
     logs = commands.add_parser('history', help='本次启动的合盖历史，最新在前')
     logs.add_argument('--json', action='store_true', help='输出 JSON Lines')
@@ -138,6 +200,8 @@ def main():
     commands.add_parser('compare').add_argument('directory', type=Path)
     args = parser.parse_args()
     try:
+        if args.command == 'pmc':
+            return report_pmc(args.log, args.json)
         if args.command == 'history':
             require(HISTORY.exists(), '暂无合盖历史，请确认新版服务已部署且完成过合盖周期')
             for event in history():

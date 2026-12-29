@@ -7,7 +7,7 @@ import unittest
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from lid_compare import check_pair, check_policy, compare, history, sample
+from lid_compare import check_pair, check_policy, compare, history, sample, pmc_events, report_pmc
 
 LID = ('uptime 3001s: resumed, wakes 1, elapsed 1806 s, suspended 1800000 ms, '
        'battery drop 501667 uWh (~1000 mW over lid interval), wake filtered: mouse')
@@ -16,9 +16,38 @@ WAKE = ('uptime 3000s: hybrid [s2idle] deep, suspended 1799999 ms, IRQ 9, '
 
 
 class Compare(unittest.TestCase):
+    def test_pmc_callbacks(self):
+        prefix = '[  34.550123] intel_pmc_core INT33A1:00: '
+        rows = [prefix + msg for msg in (
+            'CPU did not enter Package C10!!! (Package C10 cnt=0x0)',
+            'Prev Package C2 cnt = 0xff, Current Package C2 cnt = 0x101',
+            'Prev Package C6 cnt = 0xff, Current Package C6 cnt = 0x0',
+            'Prev Package C7 cnt = 0xff, Current Package C8 cnt = 0xff',
+            'Prev Package C10 cnt = 0x0, Current Package C10 cnt = 0x0',
+            'CPU did not enter SLP_S0!!! (S0ix cnt=0)',
+            'PMC0:CLK_REQ                     1   ',
+            'SLP_S0_DBG: USB                   State: No')]
+        first, second = pmc_events(rows)
+        self.assertEqual(first['package_delta'], {'C2': 2, 'C6': None, 'C10': 0})
+        self.assertEqual(second['line'], 6)
+        self.assertEqual(second['platform_bits'], [['PMC0', 'CLK_REQ', '1'], ['SLP_S0_DBG', 'USB', 'No']])
+        self.assertEqual(second['package_delta'], {})
+
+    def test_pmc_unrelated(self):
+        header = '[  10.000] intel_pmc_core INT33A1:00: CPU did not enter SLP_S0!!!'
+        for stamp, dev in [('12.000', '00'), ('1.000', '00'), ('10.001', '01')]:
+            detail = f'[{stamp}] intel_pmc_core INT33A1:{dev}: PMC0:CLK_REQ 1'
+            event, = pmc_events([header, detail])
+            self.assertFalse(event['platform_bits'])
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root) / 'kernel'
+            log.write_text(header.replace('intel_pmc_core', 'other'))
+            with self.assertRaisesRegex(ValueError, '不能据此'):
+                report_pmc(log, False)
+
     def test_policy(self):
         check_policy('quiet planux.lid_trace=0 -- planux.lid_trace=1')
-        for option in ('planux.lid_usb=1', 'planux.lid_usb=2', 'planux.lid_devices=1', 'planux.lid_trace=1', 'planux.lid_budget_mwh=500'):
+        for option in ('planux.lid_zero_mw=1000', 'planux.lid_usb=1', 'planux.lid_usb=2', 'planux.lid_devices=1', 'planux.lid_trace=1', 'planux.lid_budget_mwh=500'):
             with self.assertRaises(ValueError):
                 check_policy('quiet ' + option)
 

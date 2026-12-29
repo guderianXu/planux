@@ -22,6 +22,7 @@ mkdir -p sys/class/net/{wifi,lan,other,bridge}/device/power sys/class/net/wifi/d
 mkdir -p sys/class/net/wifi-guest
 ln -s ../wifi/device sys/class/net/wifi-guest/device
 mkdir -p sys/class/power_supply/ADP0 sys/bus/usb/devices/{3-10,3-11}/power
+mkdir -p sys/devices/system/cpu/cpu0/cpuidle/state3/s2idle
 mkdir -p sys/firmware/acpi sys/devices/system/cpu/{cpuidle,intel_pstate,cpufreq/policy0}
 echo balanced > sys/firmware/acpi/platform_profile
 echo active > sys/devices/system/cpu/intel_pstate/status
