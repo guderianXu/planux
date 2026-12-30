@@ -54,6 +54,11 @@ SystemTitleBar 1.0 SystemTitleBar.qml
 SystemResizeHandles 1.0 SystemResizeHandles.qml
 EOF
 export XDG_RUNTIME_DIR="$work" QT_QPA_PLATFORM=minimal QT_QUICK_BACKEND=software
+plaos_host_moc ../src/desktop_input_router.h -o "$work/router-moc.cpp"
+g++ -std=c++20 -fPIC -DQT_FORCE_ASSERTS -I../src "$root/distro/tests/window-controls.cpp" \
+    ../src/desktop_input_router.cpp "$work/router-moc.cpp" \
+    $(pkg-config --cflags --libs Qt6Quick Qt6Test) -o "$work/window-controls"
+QT_QPA_PLATFORM=offscreen timeout 15 "$work/window-controls"
 timeout 10 "$runner" -I "$PWD" "$root/distro/tests/window-style.qml" 2>&1 | tee "$work/log"
 grep -q 'Window frame checks passed' "$work/log"
 timeout 10 "$runner" -I "$PWD" "$root/distro/tests/window-motion.qml" 2>&1 | tee "$work/motion-log"

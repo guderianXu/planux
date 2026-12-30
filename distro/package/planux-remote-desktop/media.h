@@ -2,6 +2,7 @@
 // compositor has verified the seat and the broker's authenticated connection.
 #include <QProcess>
 #include <QRegion>
+#include <QPainter>
 #include <QtEndian>
 #include <QMimeData>
 #include <sys/mman.h>
@@ -56,6 +57,7 @@ class Media final : public QObject {
     bool pair=false;
     qint64 stagedKey=0;
     QSize stagedSize;
+    QSize scaledFrom;
     bool directFailed=false;
     void startFiles() {
         if (workerFd<0) return;
@@ -144,7 +146,43 @@ public:
         image.setOffset({int(slot),0});
         return image;
     }
+    // Scale straight into the sealed single slot. Clip in destination pixels
+    // but always use the full-frame transform: independently scaling patches
+    // changes the fractional sampling origin and leaves seams at tile edges.
+    bool stageScaled(const QImage &image, QSize wire) {
+        if (!storage || pair || image.isNull() || image.format()!=QImage::Format_RGB32 ||
+            wire.isEmpty() || wire.width()>4096 || wire.height()>2160) return false;
+        const auto key=image.cacheKey();
+        QRegion repaint;
+        if (stagedKey && stagedSize==wire && scaledFrom==image.size()) {
+            if (key==stagedKey) return true;
+            const QRegion dirty=frameChanges ? frameChanges(stagedKey,key) : QRegion();
+            if (!dirty.isEmpty() && image.rect().contains(dirty.boundingRect())) {
+                const auto scale=QTransform::fromScale(double(wire.width())/image.width(),
+                                                       double(wire.height())/image.height());
+                // The Qt CPU bilinear kernel rounds its horizontal fixed-point
+                // origin at the start of each span. Keep full scanlines so
+                // patches match the original pass exactly, including on SIMD.
+                for (const auto &r : dirty) {
+                    const QRect rows=scale.mapRect(QRectF(r.adjusted(0,-1,0,1))).toAlignedRect();
+                    repaint |= QRect(0,rows.y(),wire.width(),rows.height());
+                }
+            }
+        }
+        QImage dst(pixels(),wire.width(),wire.height(),wire.width()*4,QImage::Format_RGB32);
+        QPainter painter(&dst);
+        if (!painter.isActive()) return false;
+        if (!repaint.isEmpty()) painter.setClipRegion(repaint);
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.drawImage(dst.rect(),image);
+        stagedKey=key;
+        stagedSize=wire;
+        scaledFrom=image.size();
+        return true;
+    }
     char stage(const QImage &image) {
+        if (scaledFrom.isValid()) { stagedKey=0; scaledFrom={}; }
         if (!storage || image.isNull() || size_t(image.sizeInBytes())>frameCapacity) return 0;
         // Only the sealed single-slot transport has a read-only peer. A
         // repeated immutable RGB snapshot is already staged there. Still send

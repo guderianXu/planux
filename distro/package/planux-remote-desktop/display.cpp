@@ -45,6 +45,14 @@ extern "C" Q_DECL_EXPORT void planux_remote_lock_v2(QObject *owner, std::functio
     lockScreen={owner,std::move(locked),std::move(render),std::move(input),std::move(activity)};
 }
 
+// Optional compositor layout policy. Called on the GUI thread only for the
+// private offscreen desktop, never for the greeter or physical-seat takeover.
+static std::function<QSize(QSize)> remoteLayout;
+extern "C" Q_DECL_EXPORT void planux_remote_layout_v1(decltype(remoteLayout) layout)
+{
+    remoteLayout=std::move(layout);
+}
+
 class RemoteDisplay : public QObject {
     std::unique_ptr<Media> media;
     QPointer<QQuickWindow> window;
@@ -109,6 +117,7 @@ class RemoteDisplay : public QObject {
     QTimer watchdog;
     Qt::MouseButtons buttons;
     QPointF pos;
+    QPoint wirePos;
     bool hasPointerPosition = false;
     QSize size;
     bool waiting = false;
@@ -182,7 +191,14 @@ class RemoteDisplay : public QObject {
             self->waiting = false;
             if (self->locked || !self->allowed() || image.isNull()) { guard->abort(); return; }
             if (self->exclusive && image.size()!=self->size) { guard->abort(); return; }
-            if (image.size()!=self->size) image=image.scaled(self->size);
+            if (image.size()!=self->size) {
+                if (remoteLayout && !self->login && self->media && self->media->stageScaled(image,self->size)) {
+                    if (guard->write("B",1)!=1) guard->abort();
+                    return;
+                }
+                image=image.scaled(self->size,Qt::IgnoreAspectRatio,
+                    remoteLayout && !self->login ? Qt::SmoothTransformation : Qt::FastTransformation);
+            }
             const char marker=self->media ? self->media->stage(image) : 0;
             if (marker) {
                 if (guard->write(&marker,1)!=1) guard->abort();
@@ -234,8 +250,11 @@ class RemoteDisplay : public QObject {
             if(exclusive && size!=QSize(x,y) && !resizeOutput(QSize(x,y))) return false;
             if(login && greeterLayout && size!=QSize(x,y)) greeterLayout(QSize(x,y));
             size=QSize(x,y);
-            if (!login && QGuiApplication::platformName()==QStringLiteral("offscreen") &&
-                window->size()!=size) window->resize(size);
+            if (!login && !exclusive && !locked && QGuiApplication::platformName()==QStringLiteral("offscreen")) {
+                const QSize logical=remoteLayout ? remoteLayout(size) : size;
+                if (logical.isEmpty()) return false;
+                if (window->size()!=logical) window->resize(logical);
+            }
             waiting=true;
             frame(s);
             return true;
@@ -258,10 +277,12 @@ class RemoteDisplay : public QObject {
             // RDP wheel packets need not carry pointer coordinates. Route them
             // to the last move/button position, not to the packet's dummy (0,0).
             if (!wheel || !hasPointerPosition) {
-                pos=QPointF(qMin(int(x),size.width()-1)*double(window->width())/size.width(),
-                            qMin(int(y),size.height()-1)*double(window->height())/size.height());
+                wirePos=QPoint(int(x),int(y));
                 hasPointerPosition = !wheel;
             }
+            // Reproject even a stationary pointer when the desktop scale changes.
+            pos=QPointF(qMin(wirePos.x(),size.width()-1)*double(window->width())/size.width(),
+                        qMin(wirePos.y(),size.height()-1)*double(window->height())/size.height());
             if (wheel) {
                 int d=int(f&511)-(f&256?512:0);
                 QWheelEvent e(pos,window->mapToGlobal(pos),{},f&1024?QPoint(d,0):QPoint(0,d),buttons,mods(),Qt::NoScrollPhase,false);

@@ -8,6 +8,7 @@
 #include "../package/planux-remote-desktop/display.cpp"
 #include "../../3rdparty/plaos/linux-desktop/compositor/software_output_capture.h"
 #include "../../3rdparty/plaos/linux-desktop/compositor/surface_damage.h"
+#include "../../3rdparty/plaos/linux-desktop/compositor/remote_output_layout.h"
 
 // Exercise the compositor/bridge boundary with real offscreen backing pixels
 // and the same sealed one-slot transport as a private software session.
@@ -187,6 +188,45 @@ static void softwareFrames()
     planux_remote_changes_v1({});
     QImage padded(original.constBits(),641,481,original.bytesPerLine(),original.format());
     verify(padded);
+    using namespace RemoteOutputLayout;
+    assert(logical({2560,1600},125)==QSize(2048,1280));
+    assert(logical({2560,1600},150)==QSize(1707,1067));
+    assert(logical({2560,1600},200)==QSize(1280,800));
+    assert(options({800,600})==QVariantList{100});
+    assert(!logical({1920,1080},200).isValid());
+    assert(!logical({1920,1080},0).isValid());
+    assert(!logical({1920,1080},111).isValid());
+    // Compare the scaled SHM slot against independent full redraws including
+    // bilinear neighbours. Use both a non-integral ratio and a mode switch.
+    QImage pattern(811,609,QImage::Format_RGB32);
+    for (int y=0;y<pattern.height();++y) for (int x=0;x<pattern.width();++x)
+        pattern.setPixel(x,y,qRgb(x%256,y%256,(x+y)%256));
+    auto checkScaled=[&](QSize wire) {
+        QImage reference(wire,QImage::Format_RGB32);
+        QPainter painter(&reference);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.drawImage(reference.rect(),pattern);
+        painter.end();
+        assert(media.stageScaled(pattern,wire));
+        QByteArray pixels(reference.sizeInBytes(),Qt::Uninitialized);
+        assert(pread(fds[1],pixels.data(),pixels.size(),0)==pixels.size());
+        assert(!memcmp(pixels.constData(),reference.constBits(),pixels.size()));
+    };
+    checkScaled({1217,914});
+    const auto old=pattern.cacheKey();
+    pattern.setPixel(331,201,qRgb(255,255,255));
+    pattern.setPixel(810,608,qRgb(0,0,0));
+    planux_remote_changes_v1([&](qint64 from,qint64 to) {
+        assert(from==old && to==pattern.cacheKey());
+        return QRegion(QRect(331,201,1,1))+QRect(810,608,1,1);
+    });
+    checkScaled({1217,914});
+    checkScaled({1217,914});
+    checkScaled({1622,1218});
+    planux_remote_changes_v1({});
+    verify(pattern);
+    puts("RDP scale options, fractional damage, mode change and native restore passed");
     output.reset();
     assert(output.snapshot().cacheKey()!=resized.cacheKey());
     for (int fd : {fds[0],fds[1],transport[0],transport[1]}) close(fd);
@@ -197,6 +237,15 @@ class ScrollTarget : public QQuickItem {
 public:
     using QQuickItem::QQuickItem;
     QList<QPoint> deltas;
+    QList<bool> pointerAlt;
+    void mousePressEvent(QMouseEvent *event) override {
+        pointerAlt.append(event->modifiers().testFlag(Qt::AltModifier));
+        event->accept();
+    }
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        pointerAlt.append(event->modifiers().testFlag(Qt::AltModifier));
+        event->accept();
+    }
     void wheelEvent(QWheelEvent *event) override {
         assert(event->position() == QPointF(20, 30));
         deltas.append(event->angleDelta());
@@ -223,6 +272,11 @@ int main(int argc, char **argv)
     registry.setProperty("ordinaryAccessAllowed", true);
     for (int i = 0; i < 3; ++i) {
         QLocalSocket peer;
+        // An offscreen desktop changes logical size without changing RDP mode.
+        if (i==1) planux_remote_layout_v1([](QSize pixels) {
+            return RemoteOutputLayout::logical(pixels, 150);
+        });
+        else planux_remote_layout_v1({});
         bool requested = false;
         auto display = std::make_unique<RemoteDisplay>(&window, &registry, [&](auto) {
             requested = true;
@@ -230,7 +284,7 @@ int main(int argc, char **argv)
         });
         peer.connectToServer(runtime.filePath("planux-rdp.sock"));
         assert(peer.waitForConnected(1000));
-        peer.write("F 640 480\n");
+        peer.write(i==1 ? "F 1536 960\n" : "F 640 480\n");
         peer.flush();
         QElapsedTimer elapsed;
         elapsed.start();
@@ -239,8 +293,9 @@ int main(int argc, char **argv)
         assert(requested);
         // Move into the page, then scroll with unused RDP coordinates.
         target.deltas.clear();
-        peer.write("M 2048 120 130\n"   // move
-                   "M 632 0 0\n"        // vertical +120
+        assert(window.size()==(i==1 ? QSize(1024,640) : QSize(640,480)));
+        peer.write(i==1 ? "M 2048 180 195\n" : "M 2048 120 130\n");
+        peer.write("M 632 0 0\n"        // vertical +120
                    "M 904 0 0\n"        // vertical -120
                    "M 1054 0 0\n");     // horizontal +30
         peer.flush();
@@ -248,6 +303,19 @@ int main(int argc, char **argv)
         while (target.deltas.size() < 3 && elapsed.elapsed() < 1000)
             QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
         assert((target.deltas == QList<QPoint>{{0,120}, {0,-120}, {30,0}}));
+        target.forceActiveFocus();
+        // RDP mouse packets don't contain Alt. Preserve the keyboard state at
+        // button-down even when the user releases Alt before the mouse button.
+        target.setAcceptedMouseButtons(Qt::LeftButton);
+        target.pointerAlt.clear();
+        const QByteArray xy = i == 1 ? "180 195\n" : "120 130\n";
+        const QByteArray down = "M 36864 " + xy, up = "M 4096 " + xy;
+        peer.write("K 0 56 0\n" + down + up + down + "K 32768 56 0\n" + up + down + up);
+        peer.flush();
+        elapsed.restart();
+        while (target.pointerAlt.size() < 6 && elapsed.elapsed() < 1000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        assert((target.pointerAlt == QList<bool>{true, true, true, false, false, false}));
         // The login compositor exits while the client is still attached.
         // Its socket must close without re-entering already destroyed input state.
         display.reset();
