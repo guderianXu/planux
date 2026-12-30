@@ -1,9 +1,197 @@
 // Run in a private user namespace. The real broker is UID 0 in the peer's namespace.
 #include <QElapsedTimer>
 #include <QQuickItem>
+#include <QQuickPaintedItem>
+#include <QPainter>
 #include <QTemporaryDir>
 #include <cassert>
 #include "../package/planux-remote-desktop/display.cpp"
+#include "../../3rdparty/plaos/linux-desktop/compositor/software_output_capture.h"
+#include "../../3rdparty/plaos/linux-desktop/compositor/surface_damage.h"
+
+// Exercise the compositor/bridge boundary with real offscreen backing pixels
+// and the same sealed one-slot transport as a private software session.
+static void softwareFrames()
+{
+    QQuickWindow window;
+    window.setColor(QColor(24,25,26));
+    window.resize(800,600);
+    std::optional<QRect> damage;
+    SoftwareOutputCapture output(&window,[&]{return damage;});
+    assert(output.snapshot().isNull());
+    int paints=0;
+    QObject::connect(&window,&QQuickWindow::beforeRendering,[&]{++paints;});
+    auto waitForPaint=[&](int previous) {
+        QElapsedTimer timer;
+        timer.start();
+        while (previous==paints && timer.elapsed()<1500)
+            QCoreApplication::processEvents(QEventLoop::AllEvents,10);
+        assert(previous<paints);
+    };
+    window.show();
+    waitForPaint(0);
+    const int initial=paints;
+    QImage first=output.snapshot();
+    assert(first.size()==window.size() && first.pixelColor(0,0)==window.color());
+    assert(output.snapshot().cacheKey()==first.cacheKey() && paints==initial);
+    int transport[2];
+    assert(!socketpair(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0,transport));
+    Media media(nullptr,false,[]{return true;});
+    assert(media.start(transport[0],true,false,false));
+    char tag=0;
+    iovec io{&tag,1};
+    alignas(cmsghdr) char control[CMSG_SPACE(2*sizeof(int))];
+    msghdr msg{};
+    msg.msg_iov=&io; msg.msg_iovlen=1;
+    msg.msg_control=control; msg.msg_controllen=sizeof control;
+    assert(recvmsg(transport[1],&msg,0)==1 && tag=='B');
+    auto *header=CMSG_FIRSTHDR(&msg);
+    assert(header && header->cmsg_type==SCM_RIGHTS && header->cmsg_len==CMSG_LEN(2*sizeof(int)));
+    int fds[2];
+    memcpy(fds,CMSG_DATA(header),sizeof fds);
+    auto verify=[&](const QImage &frame) {
+        assert(media.stage(frame)=='B');
+        auto packed=frame.copy();
+        QByteArray pixels(packed.sizeInBytes(),Qt::Uninitialized);
+        assert(pread(fds[1],pixels.data(),pixels.size(),0)==pixels.size());
+        assert(!memcmp(pixels.constData(),packed.constBits(),pixels.size()));
+    };
+    verify(first);
+    verify(output.snapshot());
+    auto caret=first;
+    caret.setPixelColor(63,63,Qt::white);
+    caret.setPixelColor(63,64,Qt::white);
+    verify(caret);
+    verify(first);
+    // Two repaints before the next poll must update both locations without
+    // modifying a single pixel outside the accumulated damage.
+    class Caret final : public QQuickPaintedItem {
+    public:
+        using QQuickPaintedItem::QQuickPaintedItem;
+        void paint(QPainter *p) override { p->fillRect(boundingRect(),Qt::white); }
+    } cursor(window.contentItem()), other(window.contentItem());
+    auto original=first.copy();
+    const auto key=first.cacheKey();
+    const auto *address=first.constBits();
+    first={};
+    damage=QRect(62,60,4,9);
+    cursor.setPosition(damage->topLeft());
+    cursor.setSize(damage->size());
+    waitForPaint(initial);
+    int last=paints;
+    damage=QRect(62,71,4,9);
+    other.setPosition(damage->topLeft());
+    other.setSize(damage->size());
+    waitForPaint(last);
+    auto partial=output.snapshot();
+    assert(partial.constBits()==address && partial.cacheKey()!=key);
+    assert(partial.pixelColor(63,63)==Qt::white && partial.pixelColor(63,79)==Qt::white);
+    auto expected=original.copy();
+    {
+        QPainter paint(&expected);
+        paint.fillRect(QRect(62,60,4,9),Qt::white);
+        paint.fillRect(QRect(62,71,4,9),Qt::white);
+    }
+    assert(partial==expected);
+    verify(partial);
+    // Holding a snapshot forces a fresh allocation. The old pixels must stay valid.
+    last=paints;
+    damage=QRect(62,60,4,20);
+    cursor.setVisible(false);
+    other.setVisible(false);
+    waitForPaint(last);
+    assert(output.snapshot()==original && partial.pixelColor(63,63)==Qt::white);
+    verify(output.snapshot());
+    damage.reset();
+    last=paints;
+    window.setColor(Qt::darkBlue);
+    waitForPaint(last);
+    auto changed=output.snapshot();
+    assert(changed.cacheKey()!=first.cacheKey() && changed.pixelColor(0,0)==window.color());
+    assert(changed==window.grabWindow());
+    verify(changed);
+    const int beforeResize=paints;
+    window.resize(641,481);
+    waitForPaint(beforeResize);
+    auto resized=output.snapshot();
+    assert(resized.size()==window.size() && resized==window.grabWindow());
+    verify(resized);
+    // Use a controlled RGB store with real Qt swap notifications. Only an
+    // exact predecessor can consume partial-copy hints; never keep the image
+    // alive past delivery and force a deep copy at the next paint.
+    QImage store=resized.copy();
+    std::optional<QRegion> painted;
+    int reads=0;
+    SoftwareOutputCapture borrowed(&window,[&]{return painted;},[&]{++reads; return store;});
+    planux_remote_changes_v1([&](qint64 a,qint64 b){return borrowed.changes(a,b);});
+    auto present=[&](std::optional<QRegion> pixels) {
+        painted=std::move(pixels);
+        const int prior=paints;
+        window.update();
+        waitForPaint(prior);
+    };
+    present(store.rect());
+    const auto baseline=store.cacheKey();
+    verify(borrowed.snapshot());
+    assert(reads==1 && store.isDetached());
+    const QRect a(1,1,3,6), b(636,475,5,6);
+    // Separate commits can touch opposite corners before one Qt paint.
+    // Apply filtering per rectangle, not over the intervening clean pixels.
+    OutputDamage::Pending commits;
+    commits.add(a,true,true);
+    assert(commits.takeRegion().isEmpty()); // no old pixels on first attach
+    commits.add(a,true,true);
+    commits.add(b,true,true);
+    const auto parts=commits.takeRegion();
+    assert(parts==QRegion(a)+b);
+    const auto mapped=OutputDamage::rasterFootprint(parts,store.size(),QTransform::fromTranslate(.5,.5));
+    assert(mapped==QRegion(QRect(0,0,6,9))+QRect(635,474,8,9));
+    assert(!mapped.contains(store.rect().center()));
+    assert(OutputDamage::rasterFootprint(parts,store.size(),QTransform::fromScale(2,2)).isEmpty());
+    commits.add(a,true,true);
+    commits.add(b,false,true);
+    assert(commits.takeRegion().isEmpty());
+    for (int i=0;i<40;++i) commits.add(QRect(3*i,i,1,1),true,true);
+    assert(commits.takeRegion()==QRegion(QRect(0,0,118,40)));
+    commits.add(parts,true); // GPU consumers still take a single bounding box
+    assert(commits.take()==parts.boundingRect());
+    auto change=[&](QRect rect,Qt::GlobalColor color) {
+        QPainter painter(&store);
+        painter.fillRect(rect,color);
+        painter.end();
+        present(rect);
+    };
+    change(a,Qt::red);
+    change(b,Qt::blue);
+    auto latest=borrowed.snapshot();
+    assert(latest.constBits()==store.constBits());
+    assert(borrowed.changes(baseline,latest.cacheKey())==parts);
+    verify(latest);
+    verify(borrowed.snapshot());
+    change(a,Qt::green);
+    auto missed=borrowed.snapshot();
+    change(b,Qt::green);
+    auto next=borrowed.snapshot();
+    assert(latest.pixelColor(1,1)==Qt::red && next.pixelColor(1,1)==Qt::green);
+    assert(borrowed.changes(latest.cacheKey(),next.cacheKey()).isEmpty());
+    assert(borrowed.changes(missed.cacheKey(),next.cacheKey())==QRegion(b));
+    verify(next); // must include both changes even with a skipped frame
+    store.fill(Qt::yellow);
+    present(std::nullopt);
+    change(a,Qt::red);
+    auto unknown=borrowed.snapshot();
+    assert(borrowed.changes(next.cacheKey(),unknown.cacheKey()).isEmpty());
+    verify(unknown);
+    borrowed.reset();
+    assert(borrowed.changes(missed.cacheKey(),next.cacheKey()).isEmpty());
+    planux_remote_changes_v1({});
+    QImage padded(original.constBits(),641,481,original.bytesPerLine(),original.format());
+    verify(padded);
+    output.reset();
+    assert(output.snapshot().cacheKey()!=resized.cacheKey());
+    for (int fd : {fds[0],fds[1],transport[0],transport[1]}) close(fd);
+    puts("RDP idle sampling without redraw, RGB, caret, resize, borrowed frames, disjoint damage and padded rows passed");
+}
 
 class ScrollTarget : public QQuickItem {
 public:
@@ -22,7 +210,11 @@ int main(int argc, char **argv)
     assert(runtime.isValid() && getuid() == 0);
     qputenv("XDG_RUNTIME_DIR", runtime.path().toUtf8());
     qputenv("QT_QPA_PLATFORM", "offscreen");
+    qputenv("QT_QUICK_BACKEND", "software");
+    qputenv("QSG_RENDER_LOOP", "basic");
+    qputenv("QT_SCALE_FACTOR", "1");
     QGuiApplication app(argc, argv);
+    softwareFrames();
     QQuickWindow window;
     ScrollTarget target(window.contentItem());
     target.setPosition({100, 100});
@@ -32,7 +224,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < 3; ++i) {
         QLocalSocket peer;
         bool requested = false;
-        auto display = std::make_unique<Display>(&window, &registry, [&](auto) {
+        auto display = std::make_unique<RemoteDisplay>(&window, &registry, [&](auto) {
             requested = true;
             return true;
         });

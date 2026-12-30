@@ -29,14 +29,19 @@ fi
 
 cd qml
 mkdir -p PlaosDesktop/WindowControls
+cp shared/WindowShadow.qml PlaosDesktop/WindowControls/
 python3 "$root/distro/window-style/generate.py" qml > PlaosDesktop/WindowControls/WindowStyle.qml
 cat > PlaosDesktop/WindowControls/qmldir <<'EOF'
 module PlaosDesktop.WindowControls
 singleton WindowStyle 1.0 WindowStyle.qml
+WindowShadow 1.0 WindowShadow.qml
 EOF
 cat > PlaosDesktop/qmldir <<'EOF'
 module PlaosDesktop
 singleton ThemeTokens 1.0 ThemeTokens.qml
+FrostedPane 1.0 FrostedPane.qml
+GlassSurface 1.0 GlassSurface.qml
+PopupGlass 1.0 PopupGlass.qml
 MotionPopup 1.0 MotionPopup.qml
 ApplicationHealth 1.0 ApplicationHealth.qml
 EOF

@@ -17,6 +17,13 @@ if [[ ${1:-} == --with-channels ]]; then
         "$root/tests/remote-channels.c" -lfreerdp-server3 \
         $(pkg-config --cflags --libs freerdp3 winpr3 libcrypto) -pthread -o "$test_bin"
     "$test_bin"
+    if pkg-config --exists openh264 libswscale libavutil; then
+        "${CC:-cc}" -std=gnu11 -Wall -Wextra -Werror -Wno-deprecated-declarations \
+            -DPLANUX_RDP_AVC "$root/tests/remote-channels.c" -lfreerdp-server3 \
+            $(pkg-config --cflags --libs freerdp3 winpr3 libcrypto openh264 libswscale libavutil) \
+            -pthread -o "$test_bin"
+        "$test_bin"
+    fi
     "${CXX:-c++}" -std=c++17 -fPIC -Wall -Wextra -Werror "$root/tests/remote-clipboard.cpp" \
         $(pkg-config --cflags --libs Qt6Gui) -o "$test_bin"
     "$test_bin"

@@ -32,6 +32,7 @@ cat > "$qml/WindowControls/qmldir" <<'EOF'
 module PlaosDesktop.WindowControls
 singleton WindowStyle 1.0 WindowStyle.qml
 WindowControls 1.0 WindowControls.qml
+WindowShadow 1.0 WindowShadow.qml
 EOF
 cat > "$qml/qmldir" <<'EOF'
 module PlaosDesktop

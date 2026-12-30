@@ -32,6 +32,9 @@ WindowFrame 1.0 WindowFrame.qml
 AppWindow 1.0 AppWindow.qml
 MotionPopup 1.0 MotionPopup.qml
 SystemMenu 1.0 SystemMenu.qml
+FrostedPane 1.0 FrostedPane.qml
+BrightnessOsd 1.0 BrightnessOsd.qml
+DockStackPreview 1.0 DockStackPreview.qml
 GlassSurface 1.0 GlassSurface.qml
 PopupGlass 1.0 PopupGlass.qml
 GlassDialog 1.0 GlassDialog.qml
@@ -59,7 +62,7 @@ timeout 10 "$runner" -I "$PWD" "$root/distro/tests/launcher-overlay.qml" 2>&1 | 
 grep -q 'Launcher overlay checks passed' "$work/launcher-log"
 bash "$root/distro/tests/live-battery.sh" "$PWD/PlaosDesktop" "${QML_TEST_RUNNER:-$(dirname "$runner")/qmltestrunner}"
 timeout 20 "${QML_TEST_RUNNER:-$(dirname "$runner")/qmltestrunner}" -import "$PWD" -input "$root/distro/tests/tst_frame_resize.qml" -o -,txt
-timeout 20 "${QML_TEST_RUNNER:-$(dirname "$runner")/qmltestrunner}" -import "$PWD" -input "$root/distro/tests/tst_glass_dialog.qml" -o -,txt
+QT_QPA_PLATFORM=offscreen timeout 20 "${QML_TEST_RUNNER:-$(dirname "$runner")/qmltestrunner}" -import "$PWD" -input "$root/distro/tests/tst_glass_dialog.qml" -o -,txt
 timeout 20 "${QML_TEST_RUNNER:-$(dirname "$runner")/qmltestrunner}" -import "$PWD" -input "$root/distro/tests/tst_launcher.qml" -o -,txt
 timeout 20 "${QML_TEST_RUNNER:-$(dirname "$runner")/qmltestrunner}" -import "$PWD" -input "$root/distro/tests/tst_input_sources.qml" -o -,txt
 timeout 20 "${QML_TEST_RUNNER:-$(dirname "$runner")/qmltestrunner}" -import "$PWD" -input "$root/distro/tests/tst_system_menu.qml" -o -,txt

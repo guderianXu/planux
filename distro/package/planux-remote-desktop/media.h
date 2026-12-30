@@ -1,6 +1,7 @@
 // Private to display.cpp. The peer only receives this socket after the
 // compositor has verified the seat and the broker's authenticated connection.
 #include <QProcess>
+#include <QRegion>
 #include <QtEndian>
 #include <QMimeData>
 #include <sys/mman.h>
@@ -11,6 +12,16 @@ static QPointer<QObject> clipOwner;
 static std::function<void(const Formats &)> publish;
 static std::function<void(const Formats &)> copySelection;
 static std::function<bool(QImage,std::function<void(QImage)>)> directCapture;
+
+static std::function<QRegion(qint64,qint64)> frameChanges;
+
+// Optional, compositor GUI thread only. A non-empty result is the union of
+// actual output damage from the staged RGB cache key to the delivered key.
+// An absent provider, any missed frame or unknown region requires a full copy.
+extern "C" Q_DECL_EXPORT void planux_remote_changes_v1(decltype(frameChanges) fn)
+{
+    frameChanges=std::move(fn);
+}
 
 extern "C" Q_DECL_EXPORT void planux_remote_direct_v1(decltype(directCapture) fn)
 {
@@ -43,6 +54,8 @@ class Media final : public QObject {
     std::shared_ptr<void> storage;
     unsigned slot=0;
     bool pair=false;
+    qint64 stagedKey=0;
+    QSize stagedSize;
     bool directFailed=false;
     void startFiles() {
         if (workerFd<0) return;
@@ -133,11 +146,44 @@ public:
     }
     char stage(const QImage &image) {
         if (!storage || image.isNull() || size_t(image.sizeInBytes())>frameCapacity) return 0;
+        // Only the sealed single-slot transport has a read-only peer. A
+        // repeated immutable RGB snapshot is already staged there. Still send
+        // the normal marker: the peer may need a refresh or AVC refinement.
+        const auto key = !pair && image.format()==QImage::Format_RGB32
+                         && image.bytesPerLine()==image.width()*4 ? image.cacheKey() : 0;
+        if (key && stagedKey && stagedSize==image.size()) {
+            if (key==stagedKey) return 'B';
+            const auto dirty=frameChanges ? frameChanges(stagedKey,key) : QRegion();
+            if (!dirty.isEmpty() && image.rect().contains(dirty.boundingRect())) {
+                qsizetype bytes=0;
+                for (const auto &rect : dirty) bytes+=qsizetype(rect.width())*rect.height()*4;
+                if (bytes<=image.sizeInBytes()/2) {
+                    for (const auto &rect : dirty) {
+                        const auto width=qsizetype(rect.width())*4;
+                        for (int y=rect.top();y<=rect.bottom();++y) {
+                            const auto offset=y*image.bytesPerLine()+4*rect.x();
+                            memcpy(pixels()+offset,image.constBits()+offset,width);
+                        }
+                    }
+                    stagedKey=key;
+                    return 'B';
+                }
+            }
+        }
+        stagedKey=0;
         const bool direct=image.constBits()==pixels();
         if (!direct) {
             QImage converted=image.convertToFormat(QImage::Format_RGB32);
-            if (converted.isNull()) return 0;
-            memcpy(pixels(),converted.constBits(),converted.sizeInBytes());
+            if (converted.isNull() || size_t(converted.sizeInBytes())>frameCapacity) return 0;
+            if (converted.bytesPerLine()==converted.width()*4) {
+                memcpy(pixels(),converted.constBits(),converted.sizeInBytes());
+            } else {
+                const qsizetype row=converted.width()*4;
+                for (int y=0;y<converted.height();++y)
+                    memcpy(pixels()+y*row,converted.constScanLine(y),row);
+            }
+            stagedKey=key;
+            stagedSize=image.size();
         }
         if (!pair) return 'B';
         char mark=char((direct?'D':'P')+slot);

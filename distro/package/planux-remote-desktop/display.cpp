@@ -45,7 +45,7 @@ extern "C" Q_DECL_EXPORT void planux_remote_lock_v2(QObject *owner, std::functio
     lockScreen={owner,std::move(locked),std::move(render),std::move(input),std::move(activity)};
 }
 
-class Display : public QObject {
+class RemoteDisplay : public QObject {
     std::unique_ptr<Media> media;
     QPointer<QQuickWindow> window;
     QObject *registry;
@@ -78,7 +78,7 @@ class Display : public QObject {
         original=window->size();
         physicalDisplays=qApp->property("planuxDisplays");
         physicalOutputs=qApp->property("planuxOutputs");
-        QPointer<Display> self(this);
+        QPointer<RemoteDisplay> self(this);
         if (!seat.begin([self]{ if (self) self->restore(); })) return false;
         exclusive=true;
         if (!resizeOutput(requested)) { seat.end(); return false; }
@@ -176,7 +176,7 @@ class Display : public QObject {
             return;
         }
         QPointer<QLocalSocket> guard(s);
-        QPointer<Display> self(this);
+        QPointer<RemoteDisplay> self(this);
         auto complete=[self,guard](QImage image) {
             if (!self || !guard || guard != self->stream) return;
             self->waiting = false;
@@ -271,7 +271,7 @@ class Display : public QObject {
         return true;
     }
 public:
-    Display(QQuickWindow *w,QObject *r,Capture cb,bool greeter=false,Output out={},Output layout={}):QObject(r),window(w),registry(r),capture(std::move(cb)),greeterLayout(std::move(layout)),redirect(std::move(out)),login(greeter) {
+    RemoteDisplay(QQuickWindow *w,QObject *r,Capture cb,bool greeter=false,Output out={},Output layout={}):QObject(r),window(w),registry(r),capture(std::move(cb)),greeterLayout(std::move(layout)),redirect(std::move(out)),login(greeter) {
         if(!map) return;
         server.setSocketOptions(QLocalServer::UserAccessOption);
         connect(&watchdog,&QTimer::timeout,this,[this]{ if(stream && (!redirect || exclusive) && !allowed()) stream->abort(); });
@@ -315,7 +315,7 @@ public:
         QLocalServer::removeServer(path);
         if(!server.listen(path)) qWarning()<<"Remote display:"<<server.errorString();
     }
-    ~Display() override {
+    ~RemoteDisplay() override {
         // Accepted sockets are children of server. Its destructor can emit
         // disconnected after the keyboard state and watchdog are gone.
         // A retiring compositor must not dispatch synthetic input or layout
@@ -331,17 +331,17 @@ public:
     }
 };
 extern "C" Q_DECL_EXPORT void planux_remote_attach_v2(QQuickWindow *w,QObject *r,Capture cb,Output out) {
-    new Display(w,r,cb);
-    if (seat.owner) new Display(w,r,std::move(cb),false,std::move(out));
+    new RemoteDisplay(w,r,cb);
+    if (seat.owner) new RemoteDisplay(w,r,std::move(cb),false,std::move(out));
 }
 
 // V2 uses the single greeter surface before it is scaled to the panel.
 // An empty layout releases the remote size on disconnect.
 extern "C" Q_DECL_EXPORT void planux_remote_greeter_v2(QQuickWindow *w,Capture capture,Output layout) {
-    new Display(w,w,std::move(capture),true,{},std::move(layout));
+    new RemoteDisplay(w,w,std::move(capture),true,{},std::move(layout));
 }
 extern "C" Q_DECL_EXPORT void planux_remote_greeter_v1(QQuickWindow *w) {
-    new Display(w,w,[w](auto done) {
+    new RemoteDisplay(w,w,[w](auto done) {
         done(w->grabWindow());
         return true;
     },true);

@@ -33,7 +33,7 @@ static struct {
     atomic_bool negotiated, audio, suspendAck;
     UINT32 dispId, serial;
     bool dynamic, initialized, surface, audioStarted, avc;
-    unsigned sent, blocks, imported, exported;
+    unsigned sent, blocks, imported, exported, softwareFrames, rgbRestores;
     int fd;
     const BYTE *pixels;
     bool pair,secureScreen;
@@ -134,17 +134,111 @@ static bool gfx_surface(void)
     return true;
 }
 
+// A single SHM slot stays owned by the reader until the next F request.
+// Both software codecs can read it in place. Paired slots keep their own pipeline.
+static bool borrowed_frame(void)
+{
+    return ch.surface && ch.pixels && !ch.pair;
+}
+
+// Limit temporary compressed data to 32 strips. Worker threads never touch
+// the transport; the peer writes commands in scan order after joining them.
+enum { STRIP_BATCH=32, PLANAR_HELPERS=3 };
+static BITMAP_PLANAR_CONTEXT *helper_codec[PLANAR_HELPERS];
+struct strip_batch {
+    RDPGFX_SURFACE_COMMAND commands[STRIP_BATCH];
+    const BYTE *pixels;
+    UINT32 stride, count;
+    atomic_uint next;
+};
+struct strip_worker {
+    struct strip_batch *batch;
+    BITMAP_PLANAR_CONTEXT *codec;
+};
+
+static void *compress_strips(void *arg)
+{
+    struct strip_worker *worker=arg;
+    struct strip_batch *b=worker->batch;
+    for (;;) {
+        unsigned i=atomic_fetch_add(&b->next,1);
+        if (i>=b->count) return NULL;
+        RDPGFX_SURFACE_COMMAND *cmd=&b->commands[i];
+        const BYTE *src=b->pixels+cmd->top*b->stride+cmd->left*4;
+        cmd->data=freerdp_bitmap_compress_planar(worker->codec,src,PIXEL_FORMAT_BGRX32,
+            cmd->width,cmd->height,b->stride,NULL,&cmd->length);
+        // Planar RLE can fail on very narrow right-edge fragments. GFX
+        // also accepts tightly packed uncompressed pixels on this surface.
+        if (!cmd->data) {
+            cmd->codecId=RDPGFX_CODECID_UNCOMPRESSED;
+            cmd->length=cmd->width*cmd->height*4;
+            cmd->data=malloc(cmd->length);
+            if (cmd->data) for (UINT32 row=0;row<cmd->height;row++)
+                memcpy(cmd->data+row*cmd->width*4,src+row*b->stride,cmd->width*4);
+        }
+    }
+}
+
+static bool send_strips(struct strip_batch *b)
+{
+    pthread_t threads[PLANAR_HELPERS];
+    struct strip_worker workers[PLANAR_HELPERS];
+    unsigned launched=0;
+    atomic_store(&b->next,0);
+    // Avoid thread setup for text, cursors and other small patches.
+    if (borrowed_frame() && b->count>=8) {
+        long cpus=sysconf(_SC_NPROCESSORS_ONLN);
+        while (launched<PLANAR_HELPERS && (long)launched+1<cpus) {
+            BITMAP_PLANAR_CONTEXT **codec=&helper_codec[launched];
+            if (!*codec) {
+                *codec=freerdp_bitmap_planar_context_new(PLANAR_FORMAT_HEADER_RLE|PLANAR_FORMAT_HEADER_NA,1024,64);
+                if (!*codec) break;
+                freerdp_planar_topdown_image(*codec,TRUE);
+            }
+            workers[launched]=(struct strip_worker){b,*codec};
+            if (pthread_create(&threads[launched],NULL,compress_strips,&workers[launched])) break;
+            ++launched;
+        }
+    }
+    struct strip_worker main_worker={b,session.codec};
+    compress_strips(&main_worker);
+    for (unsigned i=0;i<launched;i++) pthread_join(threads[i],NULL);
+    bool ok=true;
+    for (unsigned i=0;i<b->count;i++) {
+        RDPGFX_SURFACE_COMMAND *cmd=&b->commands[i];
+        if (ok) {
+            ok=cmd->data && !ch.gfx->SurfaceCommand(ch.gfx,cmd);
+            if (ok) ++session.tiles;
+        }
+        free(cmd->data);
+    }
+    b->count=0;
+    return ok;
+}
+
+static void free_planar_helpers(void)
+{
+    for (unsigned i=0;i<PLANAR_HELPERS;i++) {
+        if (helper_codec[i]) freerdp_bitmap_planar_context_free(helper_codec[i]);
+        helper_codec[i]=NULL;
+    }
+}
+
 // Coalesce horizontal runs of changed tiles into strips. The client presents
 // all strips together at EndFrame. Do not emit empty frames while idle.
 static bool graphics_frame(void)
 {
+    const UINT32 stride=session.width*4;
+    const bool shared=borrowed_frame();
+    const BYTE *pixels=shared ? ch.pixels : session.frame;
 #ifdef PLANUX_RDP_AVC
     video.skipped=false;
+    const UINT64 now=GetTickCount64();
     // The greeter and native lock have no media socket. Their text and
     // still backgrounds should never pass through a lossy 4:2:0 keyframe.
-    if (!ch.secureScreen && ch.avc && !video.disabled && (ch.pair || large_update())) {
+    if (!ch.secureScreen && ch.avc && !video.disabled) {
         RECTANGLE_16 rect={.right=session.width,.bottom=session.height};
-        RDPGFX_H264_QUANT_QUALITY quality={.qp=23,.qualityVal=90};
+        RDPGFX_H264_QUANT_QUALITY quality={.qp=shared ? MOTION_QP : 23,.qualityVal=90};
         RDPGFX_AVC420_BITMAP_STREAM stream={.meta={.numRegionRects=1,.regionRects=&rect,.quantQualityVals=&quality}};
 #ifdef PLANUX_RDP_INTEL
         if (ch.pair && !intel.failed &&
@@ -156,7 +250,14 @@ static bool graphics_frame(void)
             session.full=true;
         }
 #endif
-        if (stream.length || (large_update() && video_encode(&stream))) {
+        // A lossless tile on a decoded 4:2:0 background has a visible color
+        // boundary. Keep even small changes in AVC until the RGB handoff,
+        // but never let a blinking caret or a spinner postpone that handoff.
+        const bool broad=!stream.length && large_update(pixels);
+        const bool tail=shared && now<video.refineDue;
+        if (tail && !broad && !memcmp(pixels,session.last,session.bytes)) return true;
+        const bool software=broad || tail;
+        if (stream.length || (software && video_encode(pixels,shared,&stream))) {
             RDPGFX_SURFACE_COMMAND cmd={.surfaceId=1,.format=PIXEL_FORMAT_BGRX32,
                 .codecId=RDPGFX_CODECID_AVC420,.right=session.width,.bottom=session.height,
                 .width=session.width,.height=session.height,.extra=&stream};
@@ -167,20 +268,35 @@ static bool graphics_frame(void)
                     (UINT32)t.wSecond<<10 | t.wMilliseconds};
             RDPGFX_END_FRAME_PDU end={.frameId=ch.serial};
             if (ch.gfx->SurfaceFrameCommand(ch.gfx,&cmd,&begin,&end)) return false;
+            if (software) ++ch.softwareFrames;
+            if (shared) {
+                // No slot swap in present() for borrowed frames. Advance
+                // the RGB comparison baseline only after successful send.
+                memcpy(session.last,pixels,session.bytes);
+                if (broad) video.refineDue=now+REFINE_DELAY_MS;
+            }
             ++ch.sent;
             return true;
         }
         if (video.skipped) return true;
-        if (large_update()) {
+        if (software) {
             video.disabled=true;
             fprintf(stderr,"RDP using lossless fallback for this layout\n");
         }
     }
+    // Present the entire latest RGB capture in ONE StartFrame/EndFrame.
+    // The peer already enforces the ACK budget. A second, smaller limit
+    // here starves the refresh during continuous small updates on a WAN.
+    const bool restore=shared && video.refineDue;
+    if (restore) session.full=true;
 #endif
-    const UINT32 stride=session.width*4;
+    struct strip_batch batch={.pixels=shared ? session.last : session.frame,.stride=stride};
     bool started=false;
     for (UINT32 y=0;y<session.height;y+=64) {
         UINT32 h=MIN(64,session.height-y);
+        // Most rows of tiles never change on a desktop. Compare them in
+        // memory order rather than walking one cache line per scanline.
+        if (!session.full && !memcmp(pixels+y*stride,session.last+y*stride,h*stride)) continue;
         for (UINT32 x=0;x<session.width;) {
             UINT32 left=x;
             while (x<session.width && x-left<1024) {
@@ -188,7 +304,7 @@ static bool graphics_frame(void)
                 bool dirty=session.full;
                 for (UINT32 row=0;!dirty && row<h;row++) {
                     size_t off=(y+row)*stride+4*x;
-                    dirty=memcmp(session.frame+off,session.last+off,4*w)!=0;
+                    dirty=memcmp(pixels+off,session.last+off,4*w)!=0;
                 }
                 if (!dirty) break;
                 x+=w;
@@ -207,18 +323,29 @@ static bool graphics_frame(void)
             RDPGFX_SURFACE_COMMAND cmd={.surfaceId=1,.format=PIXEL_FORMAT_BGRX32,
                 .codecId=RDPGFX_CODECID_PLANAR,.left=left,.top=y,.right=x,.bottom=y+h,
                 .width=w,.height=h};
-            cmd.data=freerdp_bitmap_compress_planar(session.codec,session.frame+y*stride+left*4,
-                PIXEL_FORMAT_BGRX32,w,h,stride,NULL,&cmd.length);
-            if (!cmd.data) return false;
-            UINT rc=ch.gfx->SurfaceCommand(ch.gfx,&cmd);
-            free(cmd.data);
-            if (rc) return false;
-            ++session.tiles;
+            const size_t offset=y*stride+left*4;
+            if (shared) {
+                // Snapshot only dirty strips. Encode the snapshot so the
+                // comparison baseline exactly matches the transmitted bytes.
+                for (UINT32 row=0;row<h;row++) {
+                    size_t off=offset+row*stride;
+                    memcpy(session.last+off,pixels+off,4*w);
+                }
+            }
+            batch.commands[batch.count++]=cmd;
+            if ((!shared || batch.count==STRIP_BATCH) && !send_strips(&batch)) return false;
         }
     }
+    if (batch.count && !send_strips(&batch)) return false;
     if (started) {
         RDPGFX_END_FRAME_PDU end={.frameId=ch.serial};
         if (ch.gfx->EndFrame(ch.gfx,&end)) return false;
+#ifdef PLANUX_RDP_AVC
+        if (restore) {
+            video.refineDue=0;
+            ++ch.rgbRestores;
+        }
+#endif
         ch.sent++;
     }
     return true;
@@ -403,6 +530,9 @@ static bool media_pump(void)
 
 static void frame_release(void)
 {
+#ifdef PLANUX_RDP_AVC
+    video_reset();
+#endif
 #ifdef PLANUX_RDP_INTEL
     intel_reset();
 #endif
@@ -601,8 +731,7 @@ static void channels_free(void)
     fprintf(stderr,"RDP Intel frames=%u direct=%u\n",intel.frames,ch.direct);
 #endif
 #ifdef PLANUX_RDP_AVC
-    fprintf(stderr,"RDP AVC frames=%u\n",video.frames);
-    video_reset();
+    fprintf(stderr,"RDP AVC frames=%u\n",ch.softwareFrames);
 #endif
     frame_release();
     media_close();

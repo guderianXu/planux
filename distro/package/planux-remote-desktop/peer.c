@@ -216,8 +216,10 @@ static BOOL present(rdpContext *ctx)
         // comparison baseline until the encoder actually produces output.
         if (video.skipped) return TRUE;
 #endif
-        BYTE *old=session.last;
-        session.last=session.frame; session.frame=old;
+        if (!borrowed_frame()) {
+            BYTE *old=session.last;
+            session.last=session.frame; session.frame=old;
+        }
         session.full=false;
         ++session.frames;
         return TRUE;
@@ -262,6 +264,34 @@ static BOOL present(rdpContext *ctx)
     session.full = false;
     ++session.frames;
     return TRUE;
+}
+
+// Track ACK latency on the peer thread only. Target ~30 Hz on WANs,
+// keeping the traditional two-frame window on LANs and during stalls.
+struct frame_pacing {
+    struct { UINT32 id; UINT64 time; } sent[8];
+    UINT32 observed;
+    unsigned latency;
+};
+
+static unsigned frame_budget(struct frame_pacing *p, UINT32 ack, UINT64 now)
+{
+    if (ack!=p->observed) {
+        p->observed=ack;
+        const unsigned i=ack%8;
+        if (p->sent[i].id==ack && p->sent[i].time && now>=p->sent[i].time) {
+            UINT64 sample=now-p->sent[i].time;
+            if (sample>=200) p->latency=0;
+            else p->latency=p->latency ? (3*p->latency+sample)/4 : sample;
+        }
+    }
+    return p->latency>=100 ? 4 : p->latency>=67 ? 3 : 2;
+}
+
+static UINT64 idle_deadline(UINT64 next, UINT64 now, UINT64 sent, UINT64 inputTime)
+{
+    if (now-sent<500 || now-inputTime<500) return next;
+    return now+(now-sent<2000 ? 50 : 100);
 }
 
 static bool request_frame(UINT64 now,UINT64 *next,UINT64 *deadline,UINT64 *started)
@@ -322,6 +352,7 @@ static BOOL serve(freerdp_peer *p)
     UINT64 next = 0, deadline = 0, first=0, lastSent=0;
     UINT64 started=0, initial=0, captureMs=0, encodeMs=0, readyMs=0;
     UINT64 sampleStart=0;
+    struct frame_pacing pacing={0};
     unsigned sampleAck=0;
     unsigned recentEvents=0;
     UINT64 lastInput=0;
@@ -337,15 +368,17 @@ static BOOL serve(freerdp_peer *p)
         DWORD displayIndex=n;
         // While flow-controlled, leave the completed readback in its slot.
         // Poll only the transport so a readable frame cannot spin this loop.
+        unsigned budget=ch.pair ? 4 : borrowed_frame() ?
+            frame_budget(&pacing,atomic_load(&ch.ack),GetTickCount64()) : 2;
         bool canRead=!ch.surface || atomic_load(&ch.suspendAck) ||
-                     ch.serial-atomic_load(&ch.ack)<(ch.pair?4u:2u);
+                     ch.serial-atomic_load(&ch.ack)<budget;
         if (session.displayReady && (session.suppressed || (session.waiting && canRead)))
             handles[n++]=session.displayReady;
         DWORD timeout=session.display<0 ? 500 : (session.waiting || session.suppressed) ? 10 : 3;
         if (ch.surface && !session.waiting && !session.resizing && !session.suppressed &&
-            (atomic_load(&ch.suspendAck) || ch.serial-atomic_load(&ch.ack)<(ch.pair?4u:2u))) {
+            (atomic_load(&ch.suspendAck) || ch.serial-atomic_load(&ch.ack)<budget)) {
             UINT64 current=GetTickCount64();
-            timeout=next>current ? MIN(3u,next-current) : 0;
+            timeout=next>current ? MIN(10u,next-current) : 0;
         }
         DWORD rc=WaitForMultipleObjects(n,handles,FALSE,timeout);
         if (rc==WAIT_FAILED || (rc<displayIndex && !p->CheckFileDescriptor(p))) break;
@@ -376,14 +409,16 @@ static BOOL serve(freerdp_peer *p)
         if (next>now+17 && (session.full || now==lastInput)) next=now;
         if (readyMs && (!sampleStart || now-sampleStart>=5000)) {
             unsigned ack=atomic_load(&ch.ack);
-            if (sampleStart && ack!=sampleAck) fprintf(stderr,"RDP interval ms=%llu acked=%u\n",
-                (unsigned long long)(now-sampleStart),ack-sampleAck);
+            if (sampleStart && ack!=sampleAck) {
+                fprintf(stderr,"RDP interval ms=%llu acked=%u avc_total=%u rgb_restores=%u\n",
+                    (unsigned long long)(now-sampleStart),ack-sampleAck,ch.softwareFrames,ch.rgbRestores);
+            }
             sampleStart=now; sampleAck=ack;
         }
         // Leave time for DVC negotiation before committing a large bitmap.
         if (!ch.surface && now-first<(ch.gfx ? 1200u : 350u)) continue;
         if (!session.suppressed && ch.surface && !atomic_load(&ch.suspendAck) &&
-            ch.serial-atomic_load(&ch.ack)>=(ch.pair?4u:2u) && now-lastSent<350) continue;
+            ch.serial-atomic_load(&ch.ack)>=budget && now-lastSent<350) continue;
         if (!session.waiting && now >= next) {
             if (!request_frame(now,&next,&deadline,&started)) {
                 if (handoff()) continue;
@@ -411,6 +446,7 @@ static BOOL serve(freerdp_peer *p)
 #ifdef PLANUX_RDP_INTEL
                     if (!ch.pair || !ch.surface || !ch.avc || intel.failed || !intel.ready)
 #endif
+                    if (!borrowed_frame())
                         memcpy(session.frame,ch.pixels+ch.slot*FRAME_MAX,session.bytes);
                     session.filled=session.bytes;
                 } else session.filled+=got;
@@ -450,9 +486,8 @@ static BOOL serve(freerdp_peer *p)
                     if (next+14<due) next=due-14;
                 }
 #endif
-                // The next capture writes the other slot, or we already
-                // have a private copy for the single-buffer fallback.
-                if (ch.pixels && ch.surface && before+(ch.pair?7:0)>=next && !session.full &&
+                // Do not release a borrowed software slot until present finishes.
+                if (ch.pixels && !borrowed_frame() && ch.surface && before+(ch.pair?7:0)>=next && !session.full &&
                     !atomic_load(&ch.layout) &&
                     !request_frame(before,&next,&deadline,&started)) {
                     if (handoff()) continue;
@@ -464,7 +499,14 @@ static BOOL serve(freerdp_peer *p)
                 encodeMs+=after-before;
                 if (!initial) initial=after-first;
                 if (!readyMs && atomic_load(&ch.ack)) readyMs=after-first;
-                if (ch.sent!=previous) lastSent=after;
+                if (ch.sent!=previous) {
+                    lastSent=after;
+                    unsigned index=ch.serial%8;
+                    pacing.sent[index].id=ch.serial;
+                    pacing.sent[index].time=after;
+                } else if (borrowed_frame() && !session.waiting) {
+                    next=idle_deadline(next,after,lastSent,lastInput);
+                }
                 // A protected screen has no shared buffer. Avoid copying
                 // the entire login image at 60 Hz while waiting for input.
                 if (ch.secureScreen && after-lastInput>500 && !session.waiting)
@@ -500,6 +542,7 @@ int main(int argc, char **argv)
     if (!p) return 1;
     BOOL ok = serve(p);
     channels_free();
+    free_planar_helpers();
     if (session.displayReady) CloseHandle(session.displayReady);
     if (session.display>=0) close(session.display);
     free(session.frame); free(session.last);
