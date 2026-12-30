@@ -8,6 +8,7 @@
 #include <QKeyEvent>
 #include <QImage>
 #include <QCoreApplication>
+#include <QFile>
 #include <xkbcommon/xkbcommon.h>
 #include <sys/socket.h>
 #include <functional>
@@ -294,7 +295,6 @@ class RemoteDisplay : public QObject {
 public:
     RemoteDisplay(QQuickWindow *w,QObject *r,Capture cb,bool greeter=false,Output out={},Output layout={}):QObject(r),window(w),registry(r),capture(std::move(cb)),greeterLayout(std::move(layout)),redirect(std::move(out)),login(greeter) {
         if(!map) return;
-        server.setSocketOptions(QLocalServer::UserAccessOption);
         connect(&watchdog,&QTimer::timeout,this,[this]{ if(stream && (!redirect || exclusive) && !allowed()) stream->abort(); });
         connect(&server,&QLocalServer::newConnection,this,[this]{
             while(auto *s=server.nextPendingConnection()) {
@@ -333,8 +333,24 @@ public:
         });
         const auto path=qEnvironmentVariable("XDG_RUNTIME_DIR")+
             (redirect ? "/planux-takeover.sock" : "/planux-rdp.sock");
-        QLocalServer::removeServer(path);
-        if(!server.listen(path)) qWarning()<<"Remote display:"<<server.errorString();
+        const bool independent = !login && !redirect
+            && QGuiApplication::platformName()==QStringLiteral("offscreen");
+        if (independent) {
+            // The private compositor already holds the runtime lease and
+            // verified stale sockets. Bind directly: Qt's UserAccessOption
+            // publishes by rename, which could replace a competing listener.
+            if (!server.listen(path) || !QFile::setPermissions(path, QFile::ReadOwner
+                    | QFile::WriteOwner | QFile::ExeOwner)) {
+                qCritical()<<"Cannot publish private RDP display:"<<server.errorString();
+                server.close();
+                // Do not leave the broker waiting for a live but unreachable desktop.
+                QTimer::singleShot(0, this, [] { QCoreApplication::exit(4); });
+            }
+        } else {
+            server.setSocketOptions(QLocalServer::UserAccessOption);
+            QLocalServer::removeServer(path);
+            if (!server.listen(path)) qWarning()<<"Remote display:"<<server.errorString();
+        }
     }
     ~RemoteDisplay() override {
         // Accepted sockets are children of server. Its destructor can emit

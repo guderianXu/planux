@@ -1,5 +1,6 @@
 // Run in a private user namespace. The real broker is UID 0 in the peer's namespace.
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QQuickItem>
 #include <QQuickPaintedItem>
 #include <QPainter>
@@ -9,6 +10,69 @@
 #include "../../3rdparty/plaos/linux-desktop/compositor/software_output_capture.h"
 #include "../../3rdparty/plaos/linux-desktop/compositor/surface_damage.h"
 #include "../../3rdparty/plaos/linux-desktop/compositor/remote_output_layout.h"
+#include "../../3rdparty/plaos/linux-desktop/compositor/remote_session_runtime.h"
+
+// Use real Linux socket nodes in the test's private XDG runtime. Closing a
+// bound fd without unlinking it leaves the same files as a killed compositor.
+static void remoteRestart(const QTemporaryDir &runtime)
+{
+    const QString control = runtime.filePath("control.sock");
+    const QString display = runtime.filePath("planux-rdp.sock");
+    auto leaveSocket = [](const QString &path) {
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        const auto name = QFile::encodeName(path);
+        assert(size_t(name.size()) < sizeof(address.sun_path));
+        memcpy(address.sun_path, name.constData(), name.size());
+        const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        assert(fd >= 0 && !bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)));
+        assert(!listen(fd, 1));
+        close(fd);
+    };
+    leaveSocket(control);
+    {
+        QLocalServer live;
+        assert(live.listen(display));
+        RemoteSessionRuntime refused;
+        assert(!refused.acquire(control));
+        assert(QFile::exists(control) && QFile::exists(display));
+    }
+    leaveSocket(display);
+    {
+        RemoteSessionRuntime owner, duplicate;
+        assert(owner.acquire(control));
+        assert(!QFile::exists(control) && !QFile::exists(display));
+        assert(!duplicate.acquire(control));
+        auto *stop = owner.terminationRequest();
+        bool notified = false;
+        QObject::connect(stop, &QSocketNotifier::activated, stop, [&] {
+            stop->setEnabled(false);
+            notified = true;
+        });
+        assert(!::raise(SIGTERM));
+        QCoreApplication::processEvents();
+        assert(notified);
+    }
+    for (const auto &name : {control, display}) {
+        QFile marker(name);
+        assert(marker.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        marker.close();
+        assert(!RemoteSessionRuntime().acquire(control));
+        assert(marker.remove());
+        assert(QFile::link(runtime.filePath("absent"), name));
+        assert(!RemoteSessionRuntime().acquire(control));
+        assert(QFileInfo(name).isSymLink() && marker.remove());
+    }
+    leaveSocket(control);
+    {
+        RemoteSessionRuntime custom;
+        assert(custom.acquire(runtime.filePath("other.sock")));
+        assert(QFile::exists(control));
+    }
+    assert(RemoteSessionRuntime().acquire(control));
+    assert(!QFile::exists(control));
+    puts("RDP restart: stale pair, live listener, lease, SIGTERM, files, links and custom control passed");
+}
 
 // Exercise the compositor/bridge boundary with real offscreen backing pixels
 // and the same sealed one-slot transport as a private software session.
@@ -263,6 +327,7 @@ int main(int argc, char **argv)
     qputenv("QSG_RENDER_LOOP", "basic");
     qputenv("QT_SCALE_FACTOR", "1");
     QGuiApplication app(argc, argv);
+    remoteRestart(runtime);
     softwareFrames();
     QQuickWindow window;
     ScrollTarget target(window.contentItem());
