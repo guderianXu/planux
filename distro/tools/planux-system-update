@@ -382,7 +382,7 @@ def snapshot_state(slot, source, meta):
     add_login(tmp / 'etc', additions)
     # Existing files and intentional removals win. Do not import credentials,
     # sudoers, PAM, SSH keys or proxy subscriptions from installation media.
-    for rel in ('inputrc', 'plaagent/skills/plaos-computer-use'):
+    for rel in ('inputrc', 'plaagent/skills/computer-use'):
         src, dest = defaults / rel, tmp / 'etc' / rel
         if not src.exists() or os.path.lexists(dest):
             continue

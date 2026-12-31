@@ -75,7 +75,7 @@
 | [FinderMenuContext.qml](../3rdparty/plaos/linux-desktop/qml/PlaosDesktop/FinderMenuContext.qml)、[Placode 扩展](../3rdparty/placode/extensions) | 访达按当前选择发布命令。Placode 使用内置扩展注册编辑器操作，避免修改编辑器内核。 |
 | [Dock.qml](../3rdparty/plaos/linux-desktop/qml/PlaosDesktop/Dock.qml)、[TopBar.qml](../3rdparty/plaos/linux-desktop/qml/PlaosDesktop/TopBar.qml)、[应用生命周期](application-lifecycle.md) | Shell 订阅同一状态模型，按应用身份关联。后台服务不冒充窗口，不更改 ApplicationModel 对运行、退出、无响应的判断。 |
 | [通知服务](../3rdparty/plaos/linux-desktop/src/linux_adapters/notification_service.cpp)、[截图接入](../3rdparty/plaos/linux-desktop/compositor/wsl_clipboard.h) | 复用 Notify、替换 ID、ActionInvoked 和已有截图结果。截图在进入剪贴板前取得当前结果，不读取用户之后复制的内容。 |
-| [桌面控制约定](../distro/package/planux-desktop-preview/computer/skills/plaos-computer-use/SKILL.md) | 首版沿用临时 Plafox 和便笺、单服务最多三个工作区的约束。编号只在当前连接有效。工作区不继承主浏览器登录态。 |
+| [桌面控制约定](../distro/package/planux-desktop-preview/computer/skills/computer-use/SKILL.md) | 首版沿用临时 Plafox 和便笺、单服务最多三个工作区的约束。编号只在当前连接有效。工作区不继承主浏览器登录态。 |
 
 ## 数据流与权限
 

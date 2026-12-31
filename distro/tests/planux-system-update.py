@@ -631,7 +631,7 @@ class Slots(unittest.TestCase):
 
     def test_reject_symlink_import(self):
         (self.root / 'etc/plaagent').symlink_to(self.root / 'var')
-        (self.system / 'etc/plaagent/skills/plaos-computer-use').mkdir(parents=True)
+        (self.system / 'etc/plaagent/skills/computer-use').mkdir(parents=True)
         with self.assertRaises(ValueError):
             self.state()
         self.assertFalse((self.root / 'var/skills').exists())

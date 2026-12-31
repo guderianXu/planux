@@ -6,18 +6,18 @@ PlaAgent 桌面版在每轮回复结束、失败或被中断时，自动关闭�
 
 项目预览在独立 Wayland 座席上提供相对鼠标和指针约束协议。状态返回 `pointerLocked=true` 时，`plaos_move` 以画面中心为原点计算单次移动量，重复同一坐标可继续转向。点击、滚轮不会转动视角。解锁后恢复绝对坐标。暂停、接管或丢失输入焦点时释放旧的指针约束，不锁定主桌面鼠标。
 
-桌面包内置 [`$plaos-computer-use`](skills/plaos-computer-use/SKILL.md)，供所有用户的 PlaAgent 自动匹配或手动指定。
+桌面包内置 [`$computer-use`](skills/computer-use/SKILL.md)，供所有用户的 PlaAgent 自动匹配或手动指定。
 在 Wayland 会话中，PlaAgent 检测到本地服务后默认开启桌面控制。
 在右上角的桌面菜单中选择“关闭控制”后，客户端会记住选择，直到你再次选择“启用控制”。
 切换会重启连接并关闭临时工作区。
-例如“用 $plaos-computer-use 在后台打开 Plafox，访问 about:about 并检查页面标题”。
+例如“用 $computer-use 在后台打开 Plafox，访问 about:about 并检查页面标题”。
 
 在 Planux 的 Wayland 桌面终端运行 `plaagent-computer`，可先试一句
 “使用 plaos 工具在临时 Plafox 工作区打开 about:about，截图并告诉我页面内容”。
 也可以要求它打开临时便笺。普通 `plaagent-cli` 不会启用这些工具。启动器只为本次运行传入
 MCP 配置，不修改用户的 PlaAgent 配置或登录信息。
 
-在 PlaAgent 本地可写项目里可以说“用 $plaos-computer-use 打开 build/myapp，点击设置并截图验证”。`plaos_open_project` 只接收相对可执行文件路径。核心在工具参数之外绑定选中的项目，服务验证文件并把已经打开的 ELF 描述符传给预览进程。当前不支持额外启动参数、脚本或指向项目外的链接。程序以项目根目录为工作目录，使用临时 HOME。窗口隔离不会限制程序对其他文件或网络的访问。
+在 PlaAgent 本地可写项目里可以说“用 $computer-use 打开 build/myapp，点击设置并截图验证”。`plaos_open_project` 只接收相对可执行文件路径。核心在工具参数之外绑定选中的项目，服务验证文件并把已经打开的 ELF 描述符传给预览进程。当前不支持额外启动参数、脚本或指向项目外的链接。程序以项目根目录为工作目录，使用临时 HOME。窗口隔离不会限制程序对其他文件或网络的访问。
 
 本地可写项目的「完全访问」允许启动项目程序、新建临时便笺和临时 Plafox，并在同一对话和项目中操作这些独立小窗、发送截图给模型。接管已有浏览器、共享工作区和管理员命令不在这项自动授权内。「请求批准」仍逐次确认，等待两分钟后超时，未确认的操作不会执行。手动拒绝、超时和客户端异常分别提示。
 

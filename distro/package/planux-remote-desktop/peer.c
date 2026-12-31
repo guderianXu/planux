@@ -18,7 +18,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef PLANUX_RDP_USER_CONFIG
+#define CONFIG PLANUX_RDP_USER_CONFIG
+#else
 #define CONFIG "/etc/planux-rdp/"
+#endif
 #define SAM CONFIG "accounts"
 #define SYSTEM_SAM CONFIG "system-accounts"
 static bool system_login;
@@ -312,6 +316,17 @@ static bool request_frame(UINT64 now,UINT64 *next,UINT64 *deadline,UINT64 *start
     return true;
 }
 
+// FreeRDP 3.33.1 selects HYBRID_EX for mstsc but marks only HYBRID
+// as NLA in the peer Logon callback. Require standard CredSSP so
+// delegated credentials are verified before granting a desktop.
+static BOOL require_standard_nla(rdpSettings *s)
+{
+    return freerdp_settings_set_bool(s, FreeRDP_RdpSecurity, FALSE) &&
+           freerdp_settings_set_bool(s, FreeRDP_TlsSecurity, FALSE) &&
+           freerdp_settings_set_bool(s, FreeRDP_ExtSecurity, FALSE) &&
+           freerdp_settings_set_bool(s, FreeRDP_NlaSecurity, TRUE);
+}
+
 static BOOL serve(freerdp_peer *p)
 {
     if (!freerdp_peer_context_new(p)) return FALSE;
@@ -325,9 +340,7 @@ static BOOL serve(freerdp_peer *p)
         !freerdp_settings_set_pointer_len(s, FreeRDP_RdpServerRsaKey,keyfile,1) ||
         !freerdp_settings_set_pointer_len(s, FreeRDP_RdpServerCertificate,cert,1) ||
         !freerdp_settings_set_string(s, FreeRDP_NtlmSamFile,system_login ? SYSTEM_SAM : SAM) ||
-        !freerdp_settings_set_bool(s, FreeRDP_RdpSecurity,FALSE) ||
-        !freerdp_settings_set_bool(s, FreeRDP_TlsSecurity,FALSE) ||
-        !freerdp_settings_set_bool(s, FreeRDP_NlaSecurity,TRUE) ||
+        !require_standard_nla(s) ||
         // The broker hands us one TCP socket. Never invite mstsc to start
         // a UDP transport or negotiate a message channel we don't service.
         !freerdp_settings_set_bool(s, FreeRDP_SupportMultitransport,FALSE) ||
@@ -536,7 +549,12 @@ int main(int argc, char **argv)
     if (!WTSRegisterWtsApiFunctionTable(FreeRDP_InitWtsApi())) return 1;
     // mstsc can hold the connection open while its user checks the
     // certificate and enters credentials. The broker also limits peers.
+#ifdef PLANUX_RDP_USER_CONFIG
+    // The per-user listener allows two minutes for interactive mstsc prompts.
+    alarm(120);
+#else
     alarm(system_login ? 125 : 40);
+#endif
     session.broker = atoi(argv[2]);
     freerdp_peer *p = freerdp_peer_new(atoi(argv[1]));
     if (!p) return 1;

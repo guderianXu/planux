@@ -3,4 +3,10 @@ set -eu
 export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software PLAOS_SHELL_RENDER_MODE=software
 export PLAOS_SHELL_RENDER_TELEMETRY_JSON="$XDG_RUNTIME_DIR/plaos/shell-render.json"
 unset PLANUX_REMOTE_DESKTOP
+export QT_IM_MODULES='plaos-wayland;wayland;compose' QT_IM_MODULE=plaos-wayland
+export GTK_IM_MODULE=wayland QT_WAYLAND_TEXT_INPUT_PROTOCOL=zwp_text_input_v3
+if [ -n "${PLAOS_BUILD:-}" ]; then
+    export QT_PLUGIN_PATH="$PLAOS_BUILD/plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+    exec "$PLAOS_BUILD/plaos-desktop-shell" "$@"
+fi
 exec /usr/bin/plaos-desktop-shell "$@"

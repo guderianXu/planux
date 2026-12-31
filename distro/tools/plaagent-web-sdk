@@ -1,0 +1,28 @@
+#!/bin/bash
+# Extract Ubuntu's Qt WebEngine SDK without installing a second Qt on the host.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+root=$PWD/deps
+[[ $(dpkg --print-architecture) == amd64 ]]
+if [[ -e $root/webqt ]]; then
+    echo 'deps/webqt already exists; refusing to mix SDK versions' >&2
+    exit 1
+fi
+mkdir -p "$root/tmp"
+work=$(mktemp -d "$root/tmp/webqt.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+export TMPDIR="$work" LC_ALL=C
+# Include the Qt modules even when already installed on the build host.
+runtime=(qt6-wayland qml6-module-qtwebengine libqt6webenginecore6-bin
+         qml6-module-qtquick-layouts qml6-module-qtquick-shapes qml6-module-qtqml-workerscript)
+: >status
+apt-get -o Dir::State::status="$work/status" -o Dir::Cache::pkgcache='' -o Dir::Cache::srcpkgcache='' \
+    --no-install-recommends --print-uris -y install "${runtime[@]}" |
+    awk '/^\x27/{split($2,a,"_");print a[1]}' >packages
+printf '%s\n' qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-webengine-dev >>packages
+# Do not introduce a private dynamic loader or libc into the test process.
+grep -Ev '^(libc6|libgcc-s1|libstdc\+\+6)$' packages | sort -u | xargs -r -n8 -P4 apt-get download
+for deb in *.deb; do dpkg-deb -x "$deb" sdk; done
+test -x sdk/usr/lib/qt6/libexec/QtWebEngineProcess
+mv -T sdk "$root/webqt"

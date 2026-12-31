@@ -24,6 +24,13 @@ static void test_suppress_output(void)
     freerdp_peer *p=freerdp_peer_new(sockets[0]);
     assert(p && freerdp_peer_context_new(p));
     rdpContext *ctx=p->context;
+    // Reproduce the server default that selected HYBRID_EX for Windows.
+    assert(freerdp_settings_set_bool(ctx->settings, FreeRDP_ExtSecurity, TRUE));
+    assert(require_standard_nla(ctx->settings));
+    assert(!freerdp_settings_get_bool(ctx->settings, FreeRDP_ExtSecurity));
+    assert(!freerdp_settings_get_bool(ctx->settings, FreeRDP_RdpSecurity));
+    assert(!freerdp_settings_get_bool(ctx->settings, FreeRDP_TlsSecurity));
+    assert(freerdp_settings_get_bool(ctx->settings, FreeRDP_NlaSecurity));
     assert(freerdp_settings_set_bool(ctx->settings,FreeRDP_SuppressOutput,TRUE));
     rdpTransportIo io=*freerdp_get_io_callbacks(ctx);
     io.WritePdu=count_write;

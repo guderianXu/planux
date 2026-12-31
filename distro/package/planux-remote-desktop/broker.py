@@ -109,6 +109,8 @@ def desktop(account, width, height):
                XDG_SESSION_TYPE='wayland', XDG_CURRENT_DESKTOP='Plaos', GSETTINGS_BACKEND='keyfile')
     command = ['/usr/bin/dbus-run-session', '--', LIB + 'planux-remote-compositor',
                '--width', str(width), '--height', str(height),
+               '--ime-rime', '--ime-helper', '/usr/bin/plaos-desktop-ime-engine',
+               '--ime-state-json', str(run / 'plaos/ime-state.json'),
                '--shell', LIB + 'planux-remote-shell', '--state-json', str(run / 'plaos/state.json')]
     with (RUN / ('desktop-%s.log' % uid)).open('wb') as log:
         proc = subprocess.Popen(command, env=env, stdout=log, stderr=log, **identity(account))

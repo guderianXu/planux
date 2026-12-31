@@ -55,10 +55,10 @@ PLANUX_DESKTOP_PREVIEW_POST_INSTALL_TARGET_HOOKS += PLANUX_DESKTOP_PREVIEW_INSTA
 
 # Share the skill between PlaAgent sessions without changing users' MCP settings.
 define PLANUX_DESKTOP_PREVIEW_INSTALL_COMPUTER_SKILL
-	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/computer/skills/plaos-computer-use/SKILL.md \
-		$(TARGET_DIR)/etc/plaagent/skills/plaos-computer-use/SKILL.md
-	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/computer/skills/plaos-computer-use/agents/openai.yaml \
-		$(TARGET_DIR)/etc/plaagent/skills/plaos-computer-use/agents/openai.yaml
+	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/computer/skills/computer-use/SKILL.md \
+		$(TARGET_DIR)/etc/plaagent/skills/computer-use/SKILL.md
+	$(INSTALL) -D -m 0644 $(BR2_EXTERNAL_PLANUX_PATH)/package/planux-desktop-preview/computer/skills/computer-use/agents/openai.yaml \
+		$(TARGET_DIR)/etc/plaagent/skills/computer-use/agents/openai.yaml
 endef
 PLANUX_DESKTOP_PREVIEW_POST_INSTALL_TARGET_HOOKS += PLANUX_DESKTOP_PREVIEW_INSTALL_COMPUTER_SKILL
 

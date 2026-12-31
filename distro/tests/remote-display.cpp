@@ -301,13 +301,20 @@ class ScrollTarget : public QQuickItem {
 public:
     using QQuickItem::QQuickItem;
     QList<QPoint> deltas;
+    QList<int> presses;
     QList<bool> pointerAlt;
+    QString typed;
     void mousePressEvent(QMouseEvent *event) override {
         pointerAlt.append(event->modifiers().testFlag(Qt::AltModifier));
         event->accept();
     }
     void mouseReleaseEvent(QMouseEvent *event) override {
         pointerAlt.append(event->modifiers().testFlag(Qt::AltModifier));
+        event->accept();
+    }
+    void keyPressEvent(QKeyEvent *event) override {
+        presses.append(event->key());
+        typed += event->text();
         event->accept();
     }
     void wheelEvent(QWheelEvent *event) override {
@@ -320,7 +327,12 @@ public:
 int main(int argc, char **argv)
 {
     QTemporaryDir runtime;
-    assert(runtime.isValid() && getuid() == 0);
+    assert(runtime.isValid());
+#ifdef PLANUX_RDP_USER_SESSION
+    assert(getuid() != 0);
+#else
+    assert(getuid() == 0);
+#endif
     qputenv("XDG_RUNTIME_DIR", runtime.path().toUtf8());
     qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("QT_QUICK_BACKEND", "software");
@@ -369,6 +381,17 @@ int main(int argc, char **argv)
             QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
         assert((target.deltas == QList<QPoint>{{0,120}, {0,-120}, {30,0}}));
         target.forceActiveFocus();
+        target.presses.clear();
+        target.typed.clear();
+        peer.write("K 0 58 0\nK 32768 58 0\n"  // Caps switches input source
+                   "K 0 30 0\nK 32768 30 0\n"  // a remains lowercase
+                   "K 0 42 0\nK 0 30 0\nK 32768 30 0\nK 32768 42 0\n");
+        peer.flush();
+        elapsed.restart();
+        while (target.presses.size() < 4 && elapsed.elapsed() < 1000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        assert((target.presses == QList<int>{Qt::Key_CapsLock, Qt::Key_A, Qt::Key_Shift, Qt::Key_A}));
+        assert(target.typed == QStringLiteral("aA"));
         // RDP mouse packets don't contain Alt. Preserve the keyboard state at
         // button-down even when the user releases Alt before the mouse button.
         target.setAcceptedMouseButtons(Qt::LeftButton);

@@ -93,7 +93,7 @@ with subprocess.Popen(["plaagent-computer", "app-server", "--listen", "stdio://"
                 raise SystemExit("PlaAgent closed before answering " + request["method"])
     server.stdin.close()
 signal.alarm(0)
-name = "plaos-computer-use"
+name = "computer-use"
 matches = [skill for entry in reply["result"]["data"] for skill in entry["skills"]
            if skill["name"] == name and skill["scope"] == "admin"]
 if (len(matches) != 1 or not matches[0]["enabled"]

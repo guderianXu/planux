@@ -151,11 +151,15 @@ class RemoteDisplay : public QObject {
         bool repeat = down && held.contains(code);
         if (!down && !held.contains(code)) return;
         if (down) held.insert(code); else held.remove(code);
-        if (!repeat) xkb_state_update_key(keys,code, down ? XKB_KEY_DOWN : XKB_KEY_UP);
+        // Plaos uses Caps Lock to switch input sources. Match the native
+        // keyboard backend so the RDP keymap cannot also latch uppercase.
+        const bool caps = xkb_state_key_get_one_sym(keys,code) == XKB_KEY_Caps_Lock;
+        if (!repeat && !caps) xkb_state_update_key(keys,code, down ? XKB_KEY_DOWN : XKB_KEY_UP);
         unsigned sym = xkb_state_key_get_one_sym(keys,code);
         char text[64]{};
-        xkb_state_key_get_utf8(keys,code,text,sizeof text);
+        if (!caps) xkb_state_key_get_utf8(keys,code,text,sizeof text);
         static const QHash<unsigned,int> special{
+            {XKB_KEY_Caps_Lock,Qt::Key_CapsLock},
             {XKB_KEY_BackSpace,Qt::Key_Backspace},{XKB_KEY_Tab,Qt::Key_Tab},{XKB_KEY_Return,Qt::Key_Return},
             {XKB_KEY_Escape,Qt::Key_Escape},{XKB_KEY_Delete,Qt::Key_Delete},{XKB_KEY_Insert,Qt::Key_Insert},
             {XKB_KEY_Left,Qt::Key_Left},{XKB_KEY_Right,Qt::Key_Right},{XKB_KEY_Up,Qt::Key_Up},
@@ -299,10 +303,21 @@ public:
         connect(&server,&QLocalServer::newConnection,this,[this]{
             while(auto *s=server.nextPendingConnection()) {
                 if (!stream) locked=!redirect && isLocked();
+                // Only the dedicated unprivileged build serves a private desktop.
+                // System, greeter and takeover sockets still require the root broker.
+                uid_t brokerUid = 0;
+#ifdef PLANUX_RDP_USER_SESSION
+                if (getuid() == 0 || redirect || login || locked) {
+                    s->abort();
+                    s->deleteLater();
+                    continue;
+                }
+                brokerUid = getuid();
+#endif
                 ucred peer{};
                 socklen_t len=sizeof peer;
                 if (stream || (!redirect && !allowed()) || getsockopt(s->socketDescriptor(),SOL_SOCKET,SO_PEERCRED,&peer,&len) ||
-                    peer.uid!=0 || !(keys=xkb_state_new(map))) { s->abort(); s->deleteLater(); continue; }
+                    peer.uid!=brokerUid || !(keys=xkb_state_new(map))) { s->abort(); s->deleteLater(); continue; }
                 stream=s;
                 s->setReadBufferSize(16384);
                 watchdog.start(50);

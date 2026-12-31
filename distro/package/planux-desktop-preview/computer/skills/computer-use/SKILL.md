@@ -1,5 +1,5 @@
 ---
-name: plaos-computer-use
+name: computer-use
 description: 在 Planux 的 Plaos 独立工作区验证刚编译的项目桌面程序、操作 Plafox 或临时便笺。适用于启动项目 GUI、测试窗口交互、截图检查结果、后台操作或接续用户交还的工作区。普通网页检索和主桌面已有窗口不适用。
 ---
 

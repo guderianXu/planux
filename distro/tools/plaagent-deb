@@ -1,0 +1,114 @@
+#!/bin/bash
+# Ubuntu amd64, using the repository's private Qt SDK and sysroot.
+set -eo pipefail
+umask 022
+cd "$(dirname "$0")/../.."
+source deps/env.sh
+set -u
+app=$PWD/3rdparty/plaagent
+build=$app/build
+mkdir -p "$build"
+exec 9>"$build/.build.lock"
+flock -x 9
+work=$(mktemp -d "$D/tmp/plaagent-deb.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+python3 distro/window-style/generate.py qml >"$work/WindowStyle.qml"
+if ! cmp -s "$work/WindowStyle.qml" "$build/WindowStyle.qml"; then
+    cp "$work/WindowStyle.qml" "$build/WindowStyle.qml"
+fi
+icu=$D/qt/plaagent-icu/lib
+cmake -S "$app" -B "$build" -GNinja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_BUILD_RPATH="$icu;$QT_ROOT/lib;$L;$L/pulseaudio" \
+    -DCMAKE_EXE_LINKER_FLAGS="-Wl,--disable-new-dtags,--push-state,--no-as-needed -L$L -l:libEGL.so.1 -l:libGL.so.1 -l:libfontconfig.so.1 -l:libpcre2-16.so.0 -Wl,--pop-state" \
+    -DCMAKE_INSTALL_PREFIX=/usr -DPLAAGENT_PLANUX=ON -DPLAAGENT_SYSTEM_CORE=OFF \
+    -DPLAAGENT_COMPUTER_USE=ON -DPLAAGENT_WEB_DIR=/usr/lib/plaagent/libexec/plaagent-web \
+    -DPLAAGENT_FIREFOX=/usr/lib/planux-plaagent-firefox/firefox \
+    -DPLANUX_QT_COMMON_DIR="$PWD/distro/qt-common" -DPLAOS_DIR="$PWD/3rdparty/plaos/linux-desktop" \
+    -Dstyle="$build/WindowStyle.qml" -DCMAKE_LIBRARY_PATH="$L" -DCMAKE_INCLUDE_PATH="$U/include" \
+    -DPKG_CONFIG_USE_CMAKE_PREFIX_PATH=FALSE -DPKG_CONFIG_EXECUTABLE="$D/bin/pkg-config" -DCMAKE_AUTOGEN_PARALLEL=1
+cmake --build "$build" --parallel 3 --target planux-plaagent browser-vulkan-check
+stage=$work/package
+DESTDIR="$stage" cmake --install "$build" >"$work/install.log"
+root=$stage/usr/lib/plaagent
+mkdir -p "$root/fonts" "$stage/DEBIAN"
+mv "$stage/usr/libexec" "$root/"
+install -m755 distro/package/planux-desktop-preview/qt-render/planux-app-run "$root/libexec/"
+for name in plaagent plaagent-cli; do
+    install -m755 "$app/packaging/linux/deb-launch" "$stage/usr/bin/$name"
+done
+printf '[Paths]\nPrefix=..\nPlugins=plugins\nQmlImports=qml\n' >"$root/libexec/qt.conf"
+cp -r "$U/share/fonts/truetype/"{dejavu,wqy} "$root/fonts/"
+echo '<fontconfig><include ignore_missing="yes">/etc/fonts/fonts.conf</include><dir prefix="relative">fonts</dir><cachedir prefix="xdg">fontconfig</cachedir></fontconfig>' >"$root/fonts.conf"
+# The desktop imports the same private WebEngine as the Planux system package.
+# The separate computer-use guest below instead uses Ubuntu's public Qt ABI.
+engine=$PWD/distro/package/planux-webengine
+(
+    cd "$D/downloads/planux-webengine"
+    sha256sum -c <(awk '$1=="sha256" {print $2"  "$3}' "$engine/planux-webengine.hash")
+    mapfile -t wheels < <(awk '$1=="sha256" {print $3}' "$engine/planux-webengine.hash")
+    python3 "$engine/extract.py" "${wheels[@]}" "$root/webengine"
+)
+LC_ALL=C python3 "$app/packaging/linux/runtime.py" "$root" "$QT_ROOT" "$icu" "$L"
+bash "$app/packaging/linux/build-web-guest" "$D/webqt" "$work/guest"
+install -Dm755 "$work/guest/plaagent-web-guest" "$root/libexec/web/plaagent-web-guest"
+version=0.9+$(date -u +%Y%m%d%H%M%S).git$(git -C "$app" rev-parse --short HEAD)
+cat >"$stage/DEBIAN/control" <<CONTROL
+Package: planux-plaagent
+Version: $version
+Section: devel
+Priority: optional
+Architecture: amd64
+Maintainer: Local Planux Build <local@localhost>
+Depends: bubblewrap, python3 (>= 3.10), libc6 (>= 2.43), libstdc++6 (>= 16), libgcc-s1, libatomic1, libnss3, xkb-data, ca-certificates,
+ qt6-wayland, qml6-module-qtwebengine (>= 6.10), libqt6webenginecore6-bin,
+ qml6-module-qtquick-layouts, qml6-module-qtquick-shapes, qml6-module-qtqml-workerscript
+Description: PlaAgent desktop and CLI with private Qt and Wayland Computer Use
+CONTROL
+licenses=$stage/usr/share/licenses/plaagent
+cp -r "$D/src/qtbase-everywhere-src-"*/LICENSES "$licenses/Qt"
+for notice in "$U"/share/doc/{lib*,fonts-*}/copyright; do
+    package=${notice%/*}
+    install -Dm644 "$notice" "$licenses/runtime/${package##*/}/copyright"
+done
+"$CXX" -std=c++17 "$app/tests/wayland-display.cpp" -o "$work/display" $(pkg-config --cflags --libs Qt6WaylandCompositor Qt6Gui)
+"$CXX" -std=c++17 "$app/tests/preview-frame.cpp" -o "$work/preview-frame" $(pkg-config --cflags --libs Qt6Quick Qt6DBus)
+bash "$app/tests/guest-preview.sh"
+dpkg-deb --root-owner-group -Zzstd -z5 --build "$stage" "$work/plaagent.deb"
+dpkg-deb -x "$work/plaagent.deb" "$work/check"
+root=$work/check/usr/lib/plaagent
+bin=$root/libexec
+cmp "$work/guest/plaagent-web-guest" "$bin/web/plaagent-web-guest"
+cmp "$app/firefox/computer/computer.py" "$bin/plaos-computer"
+cmp "$app/firefox/computer/browser-host" "$bin/planux-browser-host"
+for file in plugins/platforms/libqwayland.so plugins/wayland-shell-integration/libxdg-shell.so \
+            lib/libQt6WaylandCompositor.so.6 libexec/plaagent-web/server.py; do
+    test -s "$root/$file" || { echo "Missing $file" >&2; exit 1; }
+done
+mkdir -m700 "$work/home"
+clean=(env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$work/home" XDG_RUNTIME_DIR="$work/home"
+       TMPDIR="$work/home" LD_LIBRARY_PATH="$root/lib" FONTCONFIG_FILE="$root/fonts.conf")
+for program in plaagent plaagent-core plaos-computer-view; do
+    "${clean[@]}" ldd "$bin/$program" >"$work/libs"
+    if grep -E "not found|$QT_ROOT|$U/" "$work/libs"; then exit 1; fi
+done
+# Run the desktop WebPane against the unpacked Qt runtime, not the build RPATH
+# or the guest SDK. The test component is never part of the published DEB.
+cmake --install "$build" --prefix "$root" --component BrowserCheck
+install -m644 "$QT_ROOT/lib/libQt6Test.so.6" "$root/lib/"
+"${clean[@]}" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+    timeout 30 dbus-run-session -- "$bin/browser-vulkan-check" --software
+"${clean[@]}" timeout 20 python3 "$app/tests/wayland-computer.py" "$bin"
+"${clean[@]}" timeout 30 dbus-run-session -- python3 "$app/tests/wayland-notes.py" "$work/display" "$bin/plaos-computer" preview
+"${clean[@]}" QT_PLUGIN_PATH="$root/plugins" QML_IMPORT_PATH="$root/qml" timeout 30 dbus-run-session -- \
+    python3 "$app/tests/wayland-notes.py" "$work/display" "$bin/plaos-computer" frames "$work/preview-frame"
+# A separate test harness gives the extracted distro Qt its apt paths without
+# changing any packaged files or injecting the desktop Qt into WebEngine.
+harness=$work/harness
+mkdir -p "$harness/web"
+cp "$bin"/{plaos-computer,plaos-computer-view} "$harness/"
+install -m755 "$app/tests/guest-sdk-launch" "$harness/web/plaagent-web-guest"
+printf 'sdk=%q\nsyslib=%q\nguest=%q\n' "$D/webqt/usr" "$L" "$bin/web/plaagent-web-guest" >"$harness/web/sdk.env"
+"${clean[@]}" QT_PLUGIN_PATH="$root/plugins" QML_IMPORT_PATH="$root/qml" timeout 30 dbus-run-session -- python3 \
+    "$app/tests/wayland-notes.py" "$work/display" "$harness/plaos-computer" web
+mv -f "$work/plaagent.deb" "$D/plaagent-amd64.deb"
+echo "Published $D/plaagent-amd64.deb ($version)"

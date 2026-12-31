@@ -585,6 +585,53 @@ Qt Quick QML modules and the SVG image plugin. It leaves system images untouched
 
 Planux builds [PlaAgent CLI](docs/plaagent-development.md) from C++20 and Qt. `plaagent-cli` runs the native core. Configure a provider using the [core guide](../3rdparty/plaagent/plaagent-core/README.md).
 
+### Standalone PlaAgent DEB (Ubuntu 26.04 amd64)
+
+With the repository's Ubuntu amd64 SDK prepared under `deps/` (`env.sh`,
+Qt 6.12 including Wayland Compositor, matching Qt Core built with `-DFEATURE_icu=ON
+-DFEATURE_zstd=ON` and `tools/` sysroot), use Ubuntu 26.04 amd64 apt sources with
+universe enabled. For the desktop browser, place the two pinned wheels from
+`package/planux-webengine/planux-webengine.mk` in `deps/downloads/planux-webengine/`.
+The packager checks their hashes and installs only the native modules and resources
+under `lib/plaagent/webengine`, next to the application's `libexec`. The desktop
+browser is independent of the computer-use guest's apt-managed Qt ABI.
+Run `bash distro/tools/plaagent-web-sdk` once to populate `deps/webqt` if missing,
+then `bash distro/tools/plaagent-deb` at the repository root.
+This builds the desktop and bundled Core, not a system image. It replaces
+`deps/plaagent-amd64.deb` only after unpacking the new package, checking the
+private runtime and testing `$computer-use` registration, Notes and the built-in
+WebPane on a private headless Wayland display. The WebPane check resolves apt
+libraries from the extracted SDK and follows a link on a loopback HTTP server. The current SDK requires glibc 2.43; do not install
+this build on Ubuntu 24.04 or lower the dependency without rebuilding the SDK.
+
+On the destination machine, fully exit an older PlaAgent, then run
+`sudo apt install ./plaagent-amd64.deb` from the download directory. Start
+PlaAgent in a Wayland session, configure a vision and tool capable model and
+try `$computer-use 打开临时便笺，输入你好并截图`. Approve the preview locally.
+If desktop control was previously disabled, re-enable it in Settings. The
+package includes the WebPane guest. Apt installs its Qt WebEngine runtime
+separately, so the DEB alone is not an offline installer. Try
+`$computer-use 用内置网页打开 https://example.org 并截图`. This uses a fresh
+in-memory profile, not the existing chat tabs or the default browser. Firefox
+is optional. The guest can read text, inspect visible controls and manage tabs.
+WebPane supports bounded navigation waits, clicks and ordinary field fills by fresh element ID.
+The package checks use `dbus-run-session` and the host test interpreter's
+`python3-dbus` to verify preview ownership and control epochs on a private bus.
+They also exercise sealed shared-memory frames with the unpacked Qt runtime,
+legacy PNG reads and a drag-selection/delete in the isolated Notes guest.
+On the target desktop check that the **电脑操作** tab appears only in the originating
+chat and collapsing it leaves the guest running. Check the AI pointer, **接管**,
+click-to-focus, wheel and keyboard in the scaled picture, and drag-select text.
+A drag is sent on release. Test cancellation with Esc and the edge of the
+picture, **独立窗口** for continuous input and **交还** to resume AI control.
+In Notes and WebPane, focus a guest field and compose Chinese in the local field
+below the preview. Check that candidate selection and **粘贴** do not submit,
+**插入** delivers once, and switching chats discards unsent text. Use ordinary
+text only. Test the session IME separately from the package checks, which use
+an isolated Qt clipboard and verify Unicode commits via text-input-v3, not a
+real desktop input method.
+
+
 ### plaagent desktop client
 
 The desktop and web client live in the private [PlaAgent repository](https://github.com/guderianXu/plaagent).
@@ -704,10 +751,10 @@ profile and loopback Responses API fixture.
 
 ### Plaos Computer Use skill
 
-The desktop package installs [`$plaos-computer-use`](package/planux-desktop-preview/computer/skills/plaos-computer-use/SKILL.md)
+The desktop package installs [`$computer-use`](package/planux-desktop-preview/computer/skills/computer-use/SKILL.md)
 in `/etc/plaagent/skills` for all users. With desktop control enabled in Planux
 PlaAgent or the CLI, ask for a task in a background workspace, or mention
-`$plaos-computer-use` explicitly. The desktop client checks the system skill
+`$computer-use` explicitly. The desktop client checks the system skill
 for the selected project and attaches its path to explicit mentions when enabled.
 Open **桌面控制** to check both the skill and the MCP tools. Use **刷新** after
 updating the installed skill.

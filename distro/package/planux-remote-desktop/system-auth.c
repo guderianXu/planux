@@ -50,7 +50,10 @@ static int check(const char *name, char *secret)
 int main(int argc, char **argv)
 {
     const struct rlimit zero = {0, 0};
-    if (argc != 3 || geteuid() != 0 || setrlimit(RLIMIT_CORE, &zero)) return 1;
+    if (argc != 3 || setrlimit(RLIMIT_CORE, &zero)) return 1;
+#ifndef PLANUX_RDP_SELF_ENROLL
+    if (geteuid() != 0) return 1;
+#endif
     int enroll = !strcmp(argv[1], "--enroll");
     if (!enroll && strcmp(argv[1], "--check")) return 1;
     const char *name = argv[2];
@@ -58,6 +61,12 @@ int main(int argc, char **argv)
         return 1;
     struct passwd *account = getpwnam(name);
     if (!account || !account->pw_uid || !strcmp(name, "planuxrdp")) return 1;
+#ifdef PLANUX_RDP_SELF_ENROLL
+    // Local enrollment only. This build cannot check delegated credentials
+    // or register a different account, even when invoked through sudo.
+    if (!enroll || !isatty(STDIN_FILENO) || getuid() != geteuid() ||
+        account->pw_uid != getuid() || strcmp(account->pw_name, name)) return 1;
+#endif
     char secret[257] = {0};
     char verifier[32] = {0};
     int result = 1;
