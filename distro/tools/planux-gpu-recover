@@ -1,0 +1,263 @@
+#!/usr/bin/python3 -I
+"""FX507VV display recovery. Only --repair may close a live desktop."""
+import ctypes as C
+import errno
+import mmap
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+GPU = Path('/sys/bus/pci/devices/0000:01:00.0')
+MODULES = ('nvidia_uvm', 'nvidia_drm', 'nvidia_modeset', 'nvidia')
+INIT = '/usr/libexec/planux-nvidia-init'
+BOOT_MARKER = Path('/run/planux-nvidia-recovery.attempted')
+DMA_FAILURE = b'nvidia-modeset: ERROR: GPU:0: Failed to initialize DMA.'
+FIFO_FAILURE = b'GPPut < WATCHDOG_GPFIFO_ENTRIES'
+
+
+def read(path):
+    return Path(path).read_text().strip()
+
+
+def require(ok, reason):
+    if not ok:
+        raise RuntimeError(reason)
+
+
+def probe(card):
+    # No modeset or access to another client's buffer.
+    drm = C.CDLL('libdrm.so.2', use_errno=True)
+    fd = os.open('/dev/dri/' + card.name, os.O_RDWR | os.O_CLOEXEC)
+    try:
+        h, pitch, size, offset = C.c_uint32(), C.c_uint32(), C.c_uint64(), C.c_uint64()
+        rc = drm.drmModeCreateDumbBuffer(fd, 128, 128, 32, 0, C.byref(h),
+                                         C.byref(pitch), C.byref(size))
+        require(rc == 0, f'create {card.name}: {rc}')
+        try:
+            require(65536 <= size.value <= 1048576, 'unexpected buffer size')
+            rc = drm.drmModeMapDumbBuffer(fd, h, C.byref(offset))
+            require(rc == 0, f'map {card.name}: {rc}')
+            passed = 0
+            with mmap.mmap(fd, size.value, offset=offset.value) as buf:
+                for value in (0x5a, 0xa5, 0):
+                    pattern = bytes([value]) * 65536
+                    buf[:65536] = pattern
+                    time.sleep(0.025)
+                    data = buf[:65536]
+                    if data == pattern:
+                        passed += 1
+                    else:
+                        words = memoryview(data).cast('I')
+                        bad = sum((w >> 8) == 0xbad0ac for w in words)
+                        ones = sum(w == 0xffffffff for w in words)
+                        print(f'{card.name}: {value:02x} mismatch, ffffffff={ones}, bad0acxx={bad}')
+            print(f'{card.name}: {passed}/3 patterns')
+            return passed
+        finally:
+            drm.drmModeDestroyDumbBuffer(fd, h)
+    finally:
+        os.close(fd)
+
+
+def panel_card():
+    cards = list((GPU / 'drm').glob('card[0-9]*'))
+    require(len(cards) == 1, 'NVIDIA DRM device missing')
+    card = cards[0]
+    require((Path('/sys/class/drm') / card.name / 'device').samefile(GPU),
+            'unexpected DRM mapping')
+    require(any(read(p) == 'connected' for p in card.glob('card*-eDP-*/status')),
+            'no internal panel on RTX 4060')
+    return card
+
+
+def identify():
+    require(read('/sys/class/dmi/id/board_name') == 'FX507VV' and
+            read(GPU / 'vendor') == '0x10de' and read(GPU / 'device') == '0x28e0'
+            and read(GPU / 'subsystem_device') == '0x18ed', 'different hardware')
+    require(list(Path('/sys/bus/pci/drivers/nvidia').glob('????:??:??.?')) ==
+            [Path('/sys/bus/pci/drivers/nvidia') / GPU.name], 'unexpected NVIDIA topology')
+    require('flr' in read(GPU / 'reset_method').split(), 'no function-level reset')
+    return panel_card()
+
+
+def run(*argv, timeout=36):
+    return subprocess.run(argv, check=True, timeout=timeout,
+                          env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C'},
+                          cwd='/', stdin=subprocess.DEVNULL)
+
+
+def wait_until(condition, seconds, error):
+    end = time.monotonic() + seconds
+    while not condition():
+        require(time.monotonic() < end, error)
+        time.sleep(.1)
+
+
+def one_process(name):
+    found = []
+    for f in Path('/proc').glob('[0-9]*/comm'):
+        try:
+            if read(f) == name:
+                found.append(int(f.parent.name))
+        except ProcessLookupError:
+            pass
+        except FileNotFoundError:
+            pass
+    require(len(found) == 1, f'expected exactly one {name} process')
+    return found[0]
+
+
+def session():
+    leader = one_process('planux-session')
+    compositor = one_process('plaos-desktop-c')
+    require(os.getsid(leader) == leader == os.getsid(compositor), 'different session')
+    require(Path(f'/proc/{leader}').stat().st_uid == 0 and
+            Path(f'/proc/{leader}/stat').read_text().split()[3] == '1',
+            'unexpected login supervisor')
+    require(Path(f'/proc/{compositor}/exe').samefile('/usr/bin/plaos-desktop-compositor')
+            and Path(f'/proc/{compositor}').stat().st_uid != 0, 'unexpected compositor')
+    return leader, compositor
+
+
+def reset_gpu():
+    # Refuse to reset the PCI bridge, HDMI function or another device.
+    require(not (GPU / 'driver').exists(), 'GPU still bound')
+    methods = GPU / 'reset_method'
+    original = read(methods)
+    require('flr' in original.split(), 'FLR no longer available')
+    try:
+        methods.write_text('flr\n')
+        require(read(methods) == 'flr', 'could not isolate the reset method')
+        (GPU / 'reset').write_text('1\n')
+        print('RTX 4060 function reset completed')
+    finally:
+        # The kernel advertised "flr bus" at enumeration. Once the HDMI
+        # function has a driver, re-selecting bus may return EINVAL.
+        if original != 'flr':
+            try:
+                methods.write_text(original + '\n')
+            except OSError as exc:
+                if exc.errno != errno.EINVAL or original != 'flr bus':
+                    raise
+                methods.write_text('default\n')
+                require('flr' in read(methods).split(), 'FLR unavailable after reset')
+
+
+def reload_driver():
+    require(read('/sys/module/nvidia_drm/refcnt') == '0' and
+            read('/sys/module/nvidia_uvm/refcnt') == '0', 'GPU clients still running')
+    brightness = Path('/sys/class/backlight/nvidia_0/brightness')
+    level = read(brightness) if brightness.exists() else None
+    vt = [p / 'bind' for p in Path('/sys/class/vtconsole').glob('vtcon*')
+          if 'frame buffer' in read(p / 'name') and read(p / 'bind') == '1']
+    require(not vt or (Path('/sys/class/graphics/fb0/device').samefile(GPU)
+            and len(list(Path('/sys/class/graphics').glob('fb[0-9]*'))) == 1),
+            'unexpected console topology')
+    power = GPU / 'power/control'
+    old_power = read(power)
+    try:
+        power.write_text('on\n')
+        for bind in vt:
+            bind.write_text('0\n')
+        for module in MODULES:
+            if Path('/sys/module', module).is_dir():
+                print('Releasing', module)
+                run('/sbin/rmmod', module)
+        reset_gpu()
+    finally:
+        try:
+            print('Restoring the installed Planux driver')
+            run(INIT, timeout=65)
+        finally:
+            try:
+                for bind in vt:
+                    if bind.exists() and read(bind) == '0':
+                        bind.write_text('1\n')
+            finally:
+                power.write_text(old_power + '\n')
+                if level is not None and brightness.exists():
+                    brightness.write_text(level + '\n')
+
+
+def boot_recovery():
+    # Only coldplug, after the boot splash exits and before seatd/logins.
+    # Never treat a missing device, unmapped buffer or permission error as a hang.
+    require(os.geteuid() == 0, 'boot recovery requires root')
+    if BOOT_MARKER.exists() or not GPU.exists() or not (GPU / 'driver').exists():
+        return
+    if read('/sys/class/dmi/id/board_name') != 'FX507VV':
+        return
+    messages = subprocess.check_output(['/bin/dmesg'], timeout=3)
+    if DMA_FAILURE not in messages or FIFO_FAILURE not in messages:
+        return
+    card = identify()
+    if probe(card) != 0 or probe(card) != 0:
+        return
+    require(read('/proc/sys/kernel/modules_disabled') == '0', 'modules locked')
+    require(not Path('/run/seatd.sock').exists(), 'seat already active')
+    BOOT_MARKER.touch(mode=0o600, exist_ok=False)
+    print('Planux: NVIDIA DMA fault and two failed private scanout probes; recovering once')
+    reload_driver()
+    require(probe(identify()) == 3, 'NVIDIA readback still failing after boot recovery')
+    print('Planux: NVIDIA scanout recovered before login')
+
+
+def recover():
+    require(os.geteuid() == 0, 'sudo required for --repair')
+    require(read('/proc/sys/kernel/modules_disabled') == '0', 'modules locked')
+    require(read('/sys/module/nvidia_uvm/refcnt') == '0', 'CUDA clients still running')
+    leader, compositor = session()
+    require(os.getsid(0) != leader and os.isatty(0), 'use a separate interactive SSH terminal')
+    require(read(f'/proc/{leader}/stat').split()[2] in ('S', 'R'), 'session is not running')
+    owner = os.pidfd_open(leader)
+    desktop = os.pidfd_open(compositor)
+    require(session() == (leader, compositor), 'session changed')
+    # An SSH disconnect must not leave the login supervisor suspended.
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        signal.pidfd_send_signal(owner, signal.SIGSTOP)
+        wait_until(lambda: read(f'/proc/{leader}/stat').split()[2] == 'T',
+                   3, 'login supervisor did not pause')
+        print('Closing the affected Plaos compositor')
+        signal.pidfd_send_signal(desktop, signal.SIGTERM)
+        wait_until(lambda: not Path(f'/proc/{compositor}').exists(),
+                   18, 'compositor still running; no forced termination')
+        wait_until(lambda: read('/sys/module/nvidia_drm/refcnt') == '0',
+                   10, 'DRM still in use; no forced unload')
+        reload_driver()
+        require(probe(identify()) == 3, 'GPU readback still failing after reset')
+        print('NVIDIA buffer readback recovered')
+    finally:
+        signal.pidfd_send_signal(owner, signal.SIGCONT)
+        os.close(owner)
+        os.close(desktop)
+        print('Login supervisor resumed')
+
+
+def main():
+    sys.stdout.reconfigure(line_buffering=True)
+    if sys.argv[1:] == ['--boot']:
+        return boot_recovery()
+    require(sys.argv[1:] in ([], ['--check'], ['--repair']), 'use --check or --repair')
+    card = identify()
+    score = probe(card)
+    if score == 3:
+        print('No change needed')
+        return
+    require(score == 0 and probe(card) == 0, 'inconclusive GPU test')
+    print('NVIDIA scanout readback failed twice')
+    if sys.argv[1:] != ['--repair']:
+        print('No changes made.')
+        sys.exit(2)
+    recover()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        sys.exit(f'GPU recovery stopped: {exc}')

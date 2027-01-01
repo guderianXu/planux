@@ -57,6 +57,11 @@ if [ ! -S /run/udev/control ]; then
         /bin/dash /usr/libexec/planux-wired || echo 'Planux: wired network setup failed.' >&2
         stop_splash
         trap - EXIT
+        # No framebuffer owner or seat yet. Do not retry on logout.
+        if [ -x /usr/libexec/planux-gpu-recover ] && [ -d /sys/module/nvidia_drm ]; then
+            /usr/libexec/planux-gpu-recover --boot ||
+                echo 'Planux: NVIDIA recovery incomplete; continuing to login.' >&2
+        fi
     }
     # Keep device logs off tty1, including the time before the first frame.
     # Limit redirection to coldplug so the session inherits its usual descriptors.

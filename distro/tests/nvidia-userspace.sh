@@ -18,6 +18,8 @@ test ! -e component/usr/lib/libGL.so.1
 test ! -u component/usr/bin/nvidia-modprobe
 test -x component/usr/bin/nvidia-smi
 cmp "$pkg/nvidia-nodes.py" component/usr/libexec/nvidia-nodes.py
+cmp "$src/tools/planux-gpu-recover" component/usr/libexec/planux-gpu-recover
+test -x component/usr/libexec/planux-gpu-recover
 for fw in gsp_{ga,tu}10x ucodes_{ga,tu}10x; do
     cmp "payload/firmware/$fw.bin" "component/lib/firmware/nvidia/$version/$fw.bin"
 done

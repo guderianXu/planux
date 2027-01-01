@@ -73,7 +73,8 @@ echo 'VT ownership, full coverage, scanout recovery, second framebuffer and SIGT
 launcher=$root/distro/board/x86_64/overlay-desktop/usr/bin/desktop-preview
 sed -n '/^if \[ ! -S \/run\/udev\/control \]/,/^fi$/p' "$launcher" |
     sed "s@/usr/libexec/@$tmp/@g; s@/run/udev/control@$tmp/control@g; s@/run/planux-boot.log@$tmp/boot.log@g; s@/etc/planux-wifi@$tmp/no-wifi@g;
-         s@/sys/module/snd_hda_intel/parameters/power_save@$tmp/hda@g; s@/proc/cmdline@$tmp/cmdline@g" > "$tmp/launch"
+         s@/sys/module/snd_hda_intel/parameters/power_save@$tmp/hda@g; s@/proc/cmdline@$tmp/cmdline@g;
+         s@/sys/module/nvidia_drm@$tmp/drm@g" > "$tmp/launch"
 export PATH="$tmp:$PATH"
 cat > planux-boot-splash <<'EOF'
 #!/bin/dash
@@ -94,11 +95,19 @@ fi
 exit 0
 EOF
 printf '%s\n' 'echo network-start >&2' > planux-wired
+mkdir drm
+cat > planux-gpu-recover <<'EOF'
+#!/bin/dash
+[ "$1" = --boot ] || exit 2
+if [ -s playing ] && kill -0 "$(cat playing)" 2>/dev/null; then exit 3; fi
+echo checked >> recovery
+exit "${RECOVERY_STATUS:-0}"
+EOF
 printf '%s\n' '#!/bin/dash' 'exit "${UDEV_STATUS:-0}"' > udevadm
 printf '%s\n' '#!/bin/dash' 'exit 0' > udevd
 chmod +x planux-* udevadm udevd
 check_launch() {
-    rm -f playing concurrent boot.log
+    rm -f playing concurrent boot.log recovery
     local result=0
     EXPECT_SPLASH="$2" UDEV_STATUS="$3" timeout 3 dash -eu launch "$1" >console 2>&1 || result=$?
     [[ $result == "$4" ]]
@@ -112,6 +121,11 @@ check_launch() {
         [[ -f concurrent ]] && ! kill -0 "$(cat playing)" 2>/dev/null || return 1
     else
         [[ ! -e playing ]]
+    fi
+    if [[ ! -S control && $3 == 0 && -d drm ]]; then
+        [[ $(cat recovery) == checked ]]
+    else
+        [[ ! -e recovery ]]
     fi
 }
 echo 0 > hda
@@ -127,6 +141,11 @@ echo 30 > hda
 check_launch plaos yes 0 0
 grep -qx 30 hda
 check_launch plaos yes 7 7
+RECOVERY_STATUS=1 check_launch plaos yes 0 0
+grep -q 'NVIDIA recovery incomplete' boot.log
+rmdir drm
+check_launch plaos yes 0 0
+mkdir drm
 python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("control")'
 check_launch plaos no 7 0
 rm control planux-boot-splash
