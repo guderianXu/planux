@@ -51,8 +51,13 @@ fi
 seatd -u "$account" -l error &
 seat_pid=$!
 menu_pid=
+policy_pid=
 cleanup()
 {
+    if [ -n "$policy_pid" ]; then
+        kill "$policy_pid" 2>/dev/null || :
+        wait "$policy_pid" || :
+    fi
     if [ -n "$menu_pid" ]; then
         kill "$menu_pid" 2>/dev/null || :
         wait "$menu_pid" || :
@@ -71,5 +76,9 @@ menu_pid=$!
 # The menu broker is optional. Its absence must not block the desktop.
 if ! /usr/libexec/planux-start-session --wait-socket /run/planux-desktop/control.sock "$menu_pid" 3000; then
     echo 'Planux: desktop menu control unavailable' >&2
+fi
+if [ "$account" = planux ] && [ ! -f "$media" ] && [ -x /usr/sbin/planux-agent-policy ]; then
+    /usr/sbin/planux-agent-policy --serve </dev/null &
+    policy_pid=$!
 fi
 /usr/libexec/planux-start-session

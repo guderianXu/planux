@@ -23,6 +23,15 @@
 #endif
 // Include suspend time. Do not serve queued requests on resume after expiry.
 static long long deadline;
+// Session launches receive one packet over an inherited private socket.
+// A screen unlock also keeps the channel as a lease until the next lock.
+static int session, leased;
+#ifndef COMPOSITOR_PATH
+#define COMPOSITOR_PATH "/usr/bin/plaos-desktop-compositor"
+#endif
+#ifndef SESSION_ATTACH_MS
+#define SESSION_ATTACH_MS 60000
+#endif
 static long long boot_ms(void)
 {
     struct timespec now;
@@ -32,7 +41,11 @@ static long long boot_ms(void)
 static int expired(void)
 {
     long long now = boot_ms();
-    return now < 0 || now >= deadline;
+    if (leased) {
+        struct pollfd peer = {STDIN_FILENO, POLLIN, 0};
+        if (poll(&peer, 1, 0) != 0) return 1;
+    }
+    return now < 0 || (!leased && now >= deadline);
 }
 
 #ifndef AGENT_PATH
@@ -92,11 +105,74 @@ static int save(unsigned char *data, int n)
     return ok;
 }
 
+// The system prompt has a private, inherited channel. Never pass a secret
+// through argv, environment, desktop IPC or the requesting application.
+#ifndef PROMPT_PATH
+#define PROMPT_PATH "/usr/libexec/planux-keychain-prompt"
+#endif
+static int prompt = -1, listener = -1;
+static int graphical_password(char *password, size_t capacity, int create)
+{
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return 0;
+    signal(SIGCHLD, SIG_IGN);
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(pair[0]);
+        if (dup2(pair[1], 3) < 0 || fcntl(3, F_SETFD, 0)) _exit(1);
+        execl(PROMPT_PATH, "planux-keychain-prompt", create ? "init" : "unlock", (char *)NULL);
+        _exit(1);
+    }
+    close(pair[1]);
+    prompt = pair[0];
+    long long start = boot_ms();
+    if (pid < 0 || start < 0) return 0;
+    for (;;) {
+        long long now = boot_ms();
+        if (now < 0 || now - start >= 120000) return 0;
+        struct pollfd fds[] = {{listener, POLLIN, 0}, {prompt, POLLIN, 0}};
+        int ready = poll(fds, 2, 500);
+        if (ready < 0) return 0;
+        if (fds[0].revents) {
+            // A screen lock during the prompt cancels the pending unlock.
+            int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+            if (fd < 0) return 0;
+            struct pollfd wait = {fd, POLLIN, 0};
+            char op = 0;
+            if (poll(&wait, 1, 500) == 1 && recv(fd, &op, 1, MSG_TRUNC) == 1 && op == 'L') {
+                send(fd, "+", 1, MSG_NOSIGNAL);
+                close(fd);
+                return 0;
+            }
+            close(fd);
+            continue;
+        }
+        if (fds[1].revents) {
+            ssize_t n = recv(prompt, password, capacity, MSG_TRUNC);
+            return n > 0 && n < (ssize_t)capacity && !memchr(password, 0, n);
+        }
+    }
+}
+
+static int session_password(char *password, size_t size)
+{
+    int type;
+    socklen_t len = sizeof(type);
+    if (getsockopt(STDIN_FILENO, SOL_SOCKET, SO_TYPE, &type, &len) || type != SOCK_SEQPACKET) return 0;
+    ssize_t n = recv(STDIN_FILENO, password, size, MSG_TRUNC | MSG_DONTWAIT);
+    // Keep fd 0 reserved for the desktop lifetime socket.
+    return n > 0 && n < (ssize_t)size && !memchr(password, 0, n);
+}
+
 static int derive(int confirm)
 {
     char password[512] = {0};
-    int ok = !EVP_read_pw_string(password, sizeof(password), confirm ? "New keychain passphrase: " : "Keychain passphrase: ", confirm)
-        && strlen(password) >= 12 && strlen(password) < sizeof(password)-1
+    int read_ok = session ? session_password(password, sizeof(password))
+        : listener >= 0 ? graphical_password(password, sizeof(password), confirm)
+        : !EVP_read_pw_string(password, sizeof(password), confirm ? "New keychain passphrase: " : "Keychain passphrase: ", confirm);
+    int ok = read_ok
+        && strlen(password) >= (confirm && !session ? 12u : 1u)
+        && strlen(password) < sizeof(password) - (confirm && !session ? 1u : 0u)
         && EVP_PBE_scrypt(password, strlen(password), disk.salt, sizeof(disk.salt),
                           65536, 8, 1, 96UL << 20, key, sizeof(key)) == 1;
     explicit_bzero(password, sizeof(password));
@@ -141,6 +217,15 @@ static int unlock(int create, int change)
     if (ok && (change || legacy)) ok = save(value, length);
     explicit_bzero(value, sizeof(value));
     return ok;
+}
+
+static int compositor(pid_t pid)
+{
+    char path[64];
+    struct stat expected, actual;
+    snprintf(path, sizeof(path), "/proc/%d/exe", pid);
+    return !stat(path, &actual) && !stat(COMPOSITOR_PATH, &expected) &&
+        actual.st_dev == expected.st_dev && actual.st_ino == expected.st_ino;
 }
 
 static int application(pid_t pid)
@@ -188,7 +273,7 @@ static int operate(int app, unsigned char *packet, int n)
         }
         i += span;
     }
-    if (op == 'G') return -1;
+    if (op == 'G') return -2; // Authenticated collection, absent entry.
     if (op == 'S') {
         if (used + 4 + namesize + size > CAPACITY) return -1;
         header(value + used, app, namesize, size);
@@ -215,14 +300,19 @@ static void handle(int fd)
         stopping = 1;
         explicit_bzero(key, sizeof(key));
         send(fd, "+", 1, MSG_NOSIGNAL);
+    } else if (session && !leased) {
+        // Login is not usable until the native compositor takes ownership.
+        // Its exit or a failed startup must not leave an unlocked collection.
+        if (n == 1 && request[0] == 'T' && compositor(peer.pid) &&
+            dup3(fd, STDIN_FILENO, O_CLOEXEC) == STDIN_FILENO) leased = 1;
     } else if (app && n > 0 && n <= (ssize_t)sizeof(request) && application(peer.pid) == app) {
         const int probe = request[0] == 'P';
         int count = operate(app, request, n);
-        request[0] = count >= 0 ? '+' : '-';
+        request[0] = count >= 0 ? '+' : count == -2 && app == DESK ? '?' : '-';
         explicit_bzero(value, sizeof(value));
         const long long now = boot_ms();
         const int bytes = count > 0 ? count+1 : 1;
-        if (now < 0 || now >= deadline) stopping = 1;
+        if (expired() || now < 0) stopping = 1;
         else if (send(fd, request, bytes, MSG_NOSIGNAL) == bytes && count >= 0 && !probe)
             deadline = now + KEYCHAIN_IDLE_MS;
     }
@@ -240,11 +330,25 @@ static int lock_service(struct sockaddr_un *addr)
         recv(fd, &ack, 1, 0) != 1 || ack != '+';
 }
 
+static int listen_local(int server, struct sockaddr_un *addr)
+{
+    struct stat st;
+    if (!lstat(addr->sun_path, &st) && S_ISSOCK(st.st_mode) && st.st_uid == getuid())
+        unlink(addr->sun_path);
+    if (bind(server, (struct sockaddr *)addr, sizeof(*addr))) return 0;
+    if (!listen(server, 8)) return 1;
+    unlink(addr->sun_path);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 2 || (strcmp(argv[1], "init") && strcmp(argv[1], "unlock")
+    int gui = argc == 2 && !strcmp(argv[1], "open");
+    leased = argc == 2 && !strcmp(argv[1], "resume");
+    session = leased || (argc == 2 && !strcmp(argv[1], "login"));
+    if (argc != 2 || (!gui && !session && strcmp(argv[1], "init") && strcmp(argv[1], "unlock")
                       && strcmp(argv[1], "passwd") && strcmp(argv[1], "lock"))) {
-        fputs("Usage: planux-keychain init|unlock|passwd|lock (foreground; Ctrl+C to lock)\n", stderr);
+        fputs("Usage: planux-keychain open|init|unlock|passwd|lock (foreground; Ctrl+C to lock)\n", stderr);
         return 1;
     }
     umask(077);
@@ -258,14 +362,22 @@ int main(int argc, char **argv)
     int change = !strcmp(argv[1], "passwd");
     if (chdir(home) || (mkdir(".planux-keychain", 0700) && errno != EEXIST)
         || lstat(".planux-keychain", &st) || !S_ISDIR(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077)
-        || chdir(".planux-keychain") || flock(open(".", O_DIRECTORY | O_RDONLY), LOCK_EX | LOCK_NB)
+        || chdir(".planux-keychain") || flock(open(".", O_DIRECTORY | O_RDONLY | O_CLOEXEC), LOCK_EX | LOCK_NB)
         || mlock(key, sizeof(key)) || mlock(value, sizeof(value))) {
         fputs("Keychain unavailable or already running.\n", stderr);
         return 1;
     }
     int result = 1, server = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    if (server < 0 || !unlock(!strcmp(argv[1], "init"), change)) {
-        fputs("Cannot open keychain. Check mode, passphrase (12+ bytes) and vault integrity.\n", stderr);
+    if (server < 0) goto done;
+    int create = !strcmp(argv[1], "init");
+    if (gui || session) {
+        create = lstat(FILE_NAME, &st) && errno == ENOENT;
+        if (!listen_local(server, &addr)) goto done;
+        if (gui) listener = server;
+    }
+    if (!unlock(create, change)) {
+        if (gui || session) unlink(addr.sun_path);
+        fputs("Cannot open keychain. Check mode, passphrase and vault integrity.\n", stderr);
         goto done;
     }
     if (change) { result = 0; goto done; }
@@ -273,12 +385,15 @@ int main(int argc, char **argv)
     sigaction(SIGINT, &action, NULL);
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGHUP, &action, NULL);
-    if (!lstat(addr.sun_path, &st) && S_ISSOCK(st.st_mode) && st.st_uid == getuid()) unlink(addr.sun_path);
-    if (bind(server, (struct sockaddr *)&addr, sizeof(addr)) || listen(server, 8)) goto done;
+    if (!gui && !session && !listen_local(server, &addr)) goto done;
     const long long start = boot_ms();
     if (start < 0) { unlink(addr.sun_path); goto done; }
-    deadline = start + KEYCHAIN_IDLE_MS;
-    fputs("Keychain unlocked. Ctrl+C to lock.\n", stderr);
+    deadline = start + (session ? SESSION_ATTACH_MS : KEYCHAIN_IDLE_MS);
+    if (gui) {
+        if (send(prompt, "+", 1, MSG_NOSIGNAL) != 1) { unlink(addr.sun_path); goto done; }
+        close(prompt);
+    }
+    if (!session) fputs("Keychain unlocked. Ctrl+C to lock.\n", stderr);
     while (!stopping) {
         if (expired()) { stopping = 1; break; }
         struct pollfd p = {server, POLLIN, 0};

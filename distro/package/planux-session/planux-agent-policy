@@ -1,0 +1,413 @@
+#!/usr/bin/python3 -I
+"""Administrator-enrolled Planux capabilities for the installed desktop agent.
+
+admin-commands is deliberately full root authority, not a command-name sandbox.
+Only installed seat workers may submit it after consuming a GUI review receipt.
+"""
+import contextlib
+import hashlib
+import fcntl
+import time
+import os
+from pathlib import Path
+import pwd
+import re
+import selectors
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+
+ACTIONS = {'admin-commands': None,
+           'deploy-pladesk': None,
+           'update-status': ['/usr/bin/planux-update', 'status'],
+           'system-space': ['/usr/libexec/planux-actions/system-space']}
+CONFIG = Path('/etc')
+OWNER = 0
+SOCKET = '/run/planux-agent-policy.sock'
+AGENT = '/usr/libexec/planux-agent-admin'
+
+
+RECENT = Path('/run/planux-agent-recent')
+
+
+def publish(operation, action, result, gid):
+    # Serialize updates from the session worker and separate settings invocations.
+    with RECENT.with_suffix('.lock').open('ab') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with RECENT.open('rb') as stream:
+                previous = stream.read(4096).splitlines()[:29]
+        except FileNotFoundError:
+            previous = []
+        row = f'{int(time.time())} {operation} {action} {result}'.encode('ascii')
+        with tempfile.NamedTemporaryFile(dir=RECENT.parent, delete=False) as out:
+            try:
+                out.write(b'\n'.join([row, *previous]) + b'\n')
+                out.flush()
+                os.fchown(out.fileno(), -1, gid)
+                os.fchmod(out.fileno(), 0o640)
+                os.replace(out.name, RECENT)
+            finally:
+                Path(out.name).unlink(missing_ok=True)
+
+
+def audit(uid, operation, action, result):
+    try:
+        publish(operation, action, result, pwd.getpwnam('planux').pw_gid)
+    except (OSError, KeyError):
+        pass  # The snapshot and kernel log are independent, best-effort sinks.
+    # Only internal labels, never command text, process output or socket input.
+    try:
+        fd = os.open('/dev/kmsg', os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            os.write(fd, (f'<13>planux-agent-policy: uid={uid} op={operation} '
+                          f'action={action} result={result}\n').encode('ascii'))
+        finally:
+            os.close(fd)
+    except OSError:
+        pass  # Logging is best effort; never block a revocation.
+
+
+def marker(action):
+    if action not in ACTIONS:
+        raise ValueError('unknown action')
+    return CONFIG / ('planux-agent-' + action)
+
+
+def enabled(action, uid):
+    path = marker(action)
+    try:
+        info = path.lstat()
+        return (stat.S_ISREG(info.st_mode) and info.st_uid == OWNER and not info.st_mode & 0o022
+                and info.st_size <= 32 and path.read_bytes() == f'{uid}\n'.encode())
+    except OSError:
+        return False
+
+
+@contextlib.contextmanager
+def configuration_lock():
+    fd = os.open(CONFIG, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def configure(action, uid, grant):
+    path = marker(action)
+    if not grant:
+        path.unlink(missing_ok=True)
+        return
+    with tempfile.NamedTemporaryFile(dir=CONFIG, delete=False) as out:
+        try:
+            out.write(f'{uid}\n'.encode())
+            out.flush()
+            os.fchmod(out.fileno(), 0o644)
+            os.fsync(out.fileno())
+            os.replace(out.name, path)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+
+def grant_diagnostics(uid):
+    # Explicit installation profile, never implicitly expanded with ACTIONS.
+    with configuration_lock():
+        added = []
+        try:
+            for name in ('update-status', 'system-space'):
+                if enabled(name, uid):
+                    continue
+                if os.path.lexists(marker(name)):
+                    raise ValueError('已有异常或其他账户的授权记录：' + name)
+                configure(name, uid, True)
+                added.append(name)
+                if not enabled(name, uid):
+                    raise ValueError('授权回读失败：' + name)
+        except (OSError, ValueError):
+            audit(uid, 'enable', name, 'failed')
+            for item in reversed(added):
+                configure(item, uid, False)
+                audit(uid, 'disable', item, 'ok')
+            raise
+        for name in added:
+            audit(uid, 'enable', name, 'ok')
+
+
+# Desktop review preferences only. Never register these as executable ACTIONS.
+def set_review(uid, scope, proof=None):
+    if not re.fullmatch('[a-f0-9]{64}', scope) or (proof is not None and not re.fullmatch('[a-f0-9]{64}', proof)):
+        raise ValueError('invalid review scope')
+    path = CONFIG / ('planux-review-' + scope)
+    if proof is None:
+        path.unlink(missing_ok=True)
+        return
+    with tempfile.NamedTemporaryFile(dir=CONFIG, delete=False) as out:
+        try:
+            out.write(f'{uid}:{scope}:{proof}\n'.encode('ascii'))
+            out.flush()
+            os.fchmod(out.fileno(), 0o644)
+            os.fsync(out.fileno())
+            os.replace(out.name, path)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+
+def installed(pid, path):
+    st = os.lstat(path)
+    return (stat.S_ISREG(st.st_mode) and st.st_uid == 0 and not st.st_mode & 0o022
+            and os.path.samestat(st, os.stat(f'/proc/{pid}/exe')))
+
+
+def worker(conn, uid):
+    pid, user, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if user != uid or not installed(pid, AGENT):
+        return False
+    # The listener forks the non-dumpable worker; --request clients are not workers.
+    def parent(p):
+        return int(Path(f'/proc/{p}/stat').read_bytes().rsplit(b')', 1)[1].split()[1])
+    listener = parent(pid)
+    return installed(listener, AGENT) and installed(parent(listener), '/usr/bin/plaos-desktop-compositor')
+
+
+# The administrator publishes the payload first and the transition last.
+# No path or digest is accepted from the application or its project.
+STAGE = Path('/etc/planux-pladesk-release')
+TARGET = Path('/usr/libexec/pladesk')
+LIMIT = 128 * 1024 * 1024
+
+
+def trusted(path, directory=False):
+    st = path.lstat()
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    if not kind(st.st_mode) or st.st_uid != OWNER or st.st_mode & 0o6022:
+        raise ValueError('unsafe deployment input')
+    return st
+
+
+def checked_file(path, limit):
+    st = trusted(path)
+    if not 0 < st.st_size <= limit:
+        raise ValueError('invalid file size')
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        if not os.path.samestat(st, os.fstat(fd)):
+            raise ValueError('file changed')
+        data = stream.read(st.st_size + 1)
+        if len(data) != st.st_size:
+            raise ValueError('file changed')
+        return data
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest().encode('ascii')
+
+
+def deploy(uid):
+    trusted(STAGE, True)
+    directory = TARGET.parent
+    trusted(directory, True)
+    with contextlib.ExitStack() as stack:
+        dfd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        stack.callback(os.close, dfd)
+        fcntl.flock(dfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        transition = checked_file(STAGE / 'transition', 130)
+        payload = checked_file(STAGE / 'pladesk', LIMIT)
+        current = checked_file(TARGET, LIMIT)
+        if not payload.startswith(b'\x7fELF\x02\x01') or payload[18:20] != b'\x3e\x00':
+            raise ValueError('expected x86_64 ELF')
+        new = digest(payload)
+        if current == payload and len(transition) == 130 and transition[64:] == b' ' + new + b'\n':
+            return b'PlaDesk already installed\n'
+        if transition != digest(current) + b' ' + new + b'\n':
+            raise ValueError('unapproved transition')
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as out:
+            stack.callback(Path(out.name).unlink, missing_ok=True)
+            out.write(payload)
+            out.flush()
+            os.fchmod(out.fileno(), 0o755)
+            os.fsync(out.fileno())
+        backup = out.name + '.previous'
+        os.link(TARGET, backup, follow_symlinks=False)
+        stack.callback(Path(backup).unlink, missing_ok=True)
+        os.replace(backup, directory / '.pladesk.previous')
+        os.fsync(dfd)
+        if (checked_file(STAGE / 'transition', 130) != transition or
+                digest(checked_file(TARGET, LIMIT)) != transition[:64] or
+                not enabled('deploy-pladesk', uid)):
+            raise ValueError('approval or target changed')
+        os.replace(out.name, TARGET)
+        os.fsync(dfd)
+        return b'PlaDesk installed; restart the application to load it\n'
+
+
+def dispatch(conn, uid):
+    conn.settimeout(2)
+    # A single packet is the whole request. Never execute a truncated prefix.
+    data, _, flags, _ = conn.recvmsg(8192)
+    if flags & socket.MSG_TRUNC:
+        return
+    action, separator, payload = data.partition(b'\n')
+    action = action.decode('ascii')
+    if action not in ACTIONS or not worker(conn, uid):
+        return
+    if not enabled(action, uid):
+        audit(uid, 'run', action, 'denied')
+        return
+    if action == 'admin-commands':
+        if not separator:
+            return
+        run_admin(conn, uid, payload)
+        return
+    if separator:
+        return
+    if action == 'deploy-pladesk':
+        try:
+            message = deploy(uid)
+        except (OSError, ValueError):
+            audit(uid, 'run', action, 'failed')
+            conn.sendall(b'OUnable to verify or install approved PlaDesk release\n')
+            conn.sendall(b'X\x01')
+            return
+        audit(uid, 'run', action, 0)
+        conn.sendall(b'O' + message)
+        conn.sendall(b'X\x00')
+        return
+    try:
+        result = subprocess.run(ACTIONS[action], cwd='/', stdin=subprocess.DEVNULL, timeout=35,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'})
+    except (OSError, subprocess.TimeoutExpired):
+        audit(uid, 'run', action, 'failed')
+        raise
+    audit(uid, 'run', action, result.returncode)
+    for offset in range(0, len(result.stdout), 16384):
+        conn.sendall(b'O' + result.stdout[offset:offset+16384])
+    conn.sendall(b"X" + bytes([result.returncode if result.returncode >= 0 else 126]))
+
+
+def admin_argv(payload):
+    """Decode literal argv accepted by sudo_command, without shell expansion.
+
+    This is a format check, not a sandbox. Authorized programs can execute code.
+    """
+    if not payload.endswith(b'\0') or len(payload) > 4096:
+        raise ValueError('invalid command packet')
+    args = payload[:-1].decode('utf-8').split('\0')
+    if not 1 <= len(args) <= 64 or not re.fullmatch(r'/(?:usr/)?s?bin/[a-zA-Z0-9_+.-]+', args[0]):
+        raise ValueError('invalid executable')
+    if args[0].rsplit('/', 1)[1] in ('.', '..', 'sudo'):
+        raise ValueError('invalid executable')
+    import unicodedata
+    if any(unicodedata.category(c) in ('Cc', 'Cf', 'Zl', 'Zp') for arg in args for c in arg):
+        raise ValueError('invalid argument')
+    return args
+
+
+def run_admin(conn, uid, payload):
+    """Execute one reviewed command under a persistent full-root grant.
+
+    Stream bounded packets. Revocation blocks new commands, not already-started
+    side effects. Disconnect cancels the process group; never retry a command.
+    """
+    args = admin_argv(payload)
+    if not enabled('admin-commands', uid):
+        audit(uid, 'run', 'admin-commands', 'denied')
+        return
+    try:
+        process = subprocess.Popen(args, cwd='/', stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin',
+                                        'HOME': '/root', 'USER': 'root', 'LOGNAME': 'root',
+                                        'LANG': 'C.UTF-8'},
+                                   start_new_session=True, close_fds=True)
+    except OSError:
+        audit(uid, 'run', 'admin-commands', 'failed')
+        conn.sendall(b'OUnable to start administrator command\n')
+        conn.sendall(b'X\x7e')
+        return
+    complete = False
+    try:
+        with process.stdout, selectors.DefaultSelector() as poller:
+            os.set_blocking(process.stdout.fileno(), False)
+            poller.register(process.stdout, selectors.EVENT_READ)
+            poller.register(conn, selectors.EVENT_READ)
+            output_open = True
+            while output_open or process.poll() is None:
+                for key, _ in poller.select(0.25):
+                    if key.fileobj is conn:
+                        return  # EOF, second request, or lost seat cancels this call.
+                    part = os.read(process.stdout.fileno(), 16384)
+                    if part:
+                        conn.sendall(b'O' + part)
+                    else:
+                        output_open = False
+                        poller.unregister(process.stdout)
+            code = process.wait()
+            audit(uid, 'run', 'admin-commands', code)
+            conn.sendall(b'X' + bytes([code if 0 <= code <= 255 else 126]))
+            complete = True
+    finally:
+        if not complete:
+            audit(uid, 'run', 'admin-commands', 'failed')
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+
+
+def serve(account):
+    os.umask(0o077)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as server:
+        Path(SOCKET).unlink(missing_ok=True)
+        server.bind(SOCKET)
+        os.chown(SOCKET, 0, account.pw_gid)
+        os.chmod(SOCKET, 0o660)
+        server.listen(4)
+        while True:
+            conn, _ = server.accept()
+            with conn:
+                try:
+                    dispatch(conn, account.pw_uid)
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    continue
+
+
+def main(args):
+    account = pwd.getpwnam('planux')
+    if args == ['status']:
+        for name in ACTIONS:
+            print(name, 'enabled' if enabled(name, account.pw_uid) else 'disabled')
+        return
+    if os.getuid() != 0 or os.geteuid() != 0 or not account.pw_uid:
+        raise SystemExit('administrator required')
+    if args == ['--serve']:
+        serve(account)
+    elif args == ['grant-diagnostics']:
+        grant_diagnostics(account.pw_uid)
+    elif (len(args) == 3 and args[0] == 'remember-review') or (len(args) == 2 and args[0] == 'forget-review'):
+        set_review(account.pw_uid, *args[1:])
+    elif len(args) == 2 and args[0] in ('enable', 'disable') and args[1] in ACTIONS:
+        try:
+            with configuration_lock():
+                configure(args[1], account.pw_uid, args[0] == 'enable')
+        except OSError:
+            audit(account.pw_uid, args[0], args[1], 'failed')
+            raise
+        audit(account.pw_uid, args[0], args[1], 'ok')
+    else:
+        raise SystemExit('status | grant-diagnostics | enable|disable admin-commands|update-status|system-space|deploy-pladesk')
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

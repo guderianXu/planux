@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Exercise the actual Qt client and encrypted vault in an isolated fake home."""
-import shutil, os, pathlib, pty, select, shlex, socket, subprocess as sp, tempfile, time
+import sys, shutil, os, pathlib, pty, select, shlex, socket, subprocess as sp, tempfile, time
 
 root = pathlib.Path(__file__).resolve().parents[2]
 source = root / 'distro/package/planux-keychain/keychain.c'
 headers = root / '3rdparty/plaagent/src/web'
+desk_test = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None
 with tempfile.TemporaryDirectory() as tmp:
     os.chdir(tmp)
     os.environ.update(HOME=tmp, XDG_RUNTIME_DIR=tmp, XDG_CONFIG_HOME=tmp)
@@ -144,8 +145,50 @@ int main(int argc, char **argv) {
             s.connect('planux-keychain.sock'); s.send(b'L')
         assert server[0].wait(3)==0
     finally: stop(server)
+    if desk_test:
+        # Exercise the native PlaDesk provider, including two separate processes
+        # across lock/unlock. No desktop service or user data is accessible here.
+        sp.run(['gcc', *flags, f'-DDESK_PATH="{desk_test}"', f'-DPROMPT_PATH="{tmp}/prompt"',
+                source, '-lcrypto', '-o', 'server'], check=True)
+        def desk(*tests):
+            sp.run([desk_test, *tests], check=True, timeout=10)
+        desk('unavailableSession')
+        server=start()
+        try:
+            desk('persist')
+            assert b'updated-fixture' not in vault.read_bytes()
+        finally: stop(server)
+        desk('unavailableSession')
+        server=start()
+        try: desk('restored', 'identityBindingAndRemoval', 'agentBinaryPayload')
+        finally: stop(server)
+        # Simulate only the private dialog endpoint, including cancellation on lock.
+        prompt=pathlib.Path('prompt')
+        prompt.write_text("""#!/usr/bin/python3
+import os, socket, sys
+s=socket.socket(fileno=3)
+if os.getenv('WAIT_LOCK'):
+    s.recv(1)
+else:
+    s.send(b'fixture-passphrase')
+    if s.recv(1)==b'+': open(os.path.join(os.environ['HOME'],'opened'),'w').close()
+""")
+        prompt.chmod(0o700)
+        for wait in (True, False):
+            proc=sp.Popen(['./server','open'],env=dict(os.environ,WAIT_LOCK='1' if wait else ''))
+            try:
+                for _ in range(200):
+                    if os.path.exists('planux-keychain.sock' if wait else 'opened'): break
+                    time.sleep(.02)
+                else: raise TimeoutError('prompt')
+                if not wait: desk('identityBindingAndRemoval')
+                sp.run(['./server','lock'],check=True,timeout=3)
+                assert proc.wait(3)==int(wait)
+            finally:
+                if proc.poll() is None: proc.kill(); proc.wait()
+        print('PlaDesk native credential persistence, updates, identity, removal and dialog channel passed')
     # Short test-only deadline; successful probes must not keep the vault open.
-    sp.run(['gcc',*flags,'-DKEYCHAIN_IDLE_MS=1200',f'-DAGENT_PATH="{tmp}/agent"',source,'-lcrypto','-o','server'],check=True)
+    sp.run(['gcc',*flags,'-DKEYCHAIN_IDLE_MS=1200','-DSESSION_ATTACH_MS=1200',f'-DCOMPOSITOR_PATH="{os.path.realpath(sys.executable)}"',f'-DAGENT_PATH="{tmp}/agent"',source,'-lcrypto','-o','server'],check=True)
     server=start()
     try:
         time.sleep(.7)
@@ -159,4 +202,48 @@ int main(int argc, char **argv) {
         assert server[0].wait(.5)==0
         agent('p',1)
     finally: stop(server)
+    # System login and lock-screen resume use a private packet, not a CLI password.
+    def session(mode, secret):
+        parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        parent.sendall(secret)
+        with child:
+            proc = sp.Popen(['./server', mode], stdin=child, stderr=sp.DEVNULL)
+        return proc, parent
+    saved = vault.read_bytes()
+    proc, peer = session('login', b'unrelated')
+    peer.close()
+    assert proc.wait(4) == 1 and vault.read_bytes() == saved
+    vault.unlink()
+    for secret in (b'', b'x'*512, b'a\0b'):
+        proc, peer = session('login', secret)
+        peer.close()
+        assert proc.wait(4) == 1 and not vault.exists()
+    proc, peer = session('login', b'test-login')
+    peer.close()
+    assert proc.wait(4) == 0  # missing compositor: bounded lifetime
+    for mode in ('login', 'resume'):
+        proc, peer = session(mode, b'test-login')
+        try:
+            if mode == 'login': peer.close()
+            for _ in range(200):
+                if os.path.exists('planux-keychain.sock'): break
+                assert proc.poll() is None
+                time.sleep(.02)
+            if mode == 'login':
+                agent('p',1)
+                peer = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                peer.connect('planux-keychain.sock')
+                peer.sendall(b'T')
+            agent('p')
+            if mode == 'login': agent('s')
+            time.sleep(1.5)
+            agent('g')
+            if mode == 'login': sp.run(['./server', 'lock'], check=True, timeout=3)
+            else: peer.close()  # compositor exits without an explicit lock request
+            assert proc.wait(3) == 0
+            agent('p',1)
+        finally:
+            peer.close()
+            if proc.poll() is None: proc.kill(); proc.wait()
+    print('Automatic login, session idle, wrong-password preservation, lock and resume passed')
     print('Planux Keychain: isolation, capacity, idle lock, lifecycle, rotation, integrity and PK01 migration passed')

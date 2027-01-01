@@ -45,6 +45,7 @@ struct input_device {
     long long due_ms;
     time_t save_deadline;
     unsigned failures;
+    struct lid_progress progress;
 };
 
 // One physical close owns a request from lock acquisition through resume.
@@ -54,6 +55,7 @@ struct lid_watch {
     const char *state;
     time_t save_deadline;
     time_t ac_check;
+    struct lid_progress *progress;
     int canceled;
     int firmware_open;
 };
@@ -385,7 +387,8 @@ static int sleep_with_lock(int required, enum sleep_request request, struct lid_
     int result;
     switch (request) {
         case SUSPEND_LID:
-            result = power_suspend_by(still_closed, lid, lid->save_deadline, lid->ac_check);
+            result = power_suspend_tracked(still_closed, lid, lid->save_deadline,
+                                           lid->ac_check, lid->progress);
             break;
         case HIBERNATE_IDLE:
         case HIBERNATE_LOW: result = automatic_hibernate(request); break;
@@ -459,10 +462,11 @@ static void lid_opened(struct input_device *input)
     input->firmware_open = 0;
     input->due_ms = 0;
     input->save_deadline = 0;
+    input->progress = (struct lid_progress){0};
     input->failures = 0;
 }
 
-// Supervised diagnostics may advance one AC check, never a disk save.
+// Supervised diagnostics may advance one AC check; a detected unplug still applies.
 // An unused request expires and cannot affect an unattended later close.
 struct ac_probe {
     unsigned seconds;
@@ -514,6 +518,12 @@ static long long observe_close(struct input_device *input, long long now_ms,
 static void retry_lid(struct input_device *input, long long now_ms)
 {
     static const int delays[] = {2, 5, 15, RETRY_SECONDS};
+    // A real suspend broke the failure streak. Don't leave a closed
+    // machine awake for a minute to renew an expired lock receipt.
+    if (input->progress.long_sleep) {
+        input->failures = 0;
+        input->progress.long_sleep = 0;
+    }
     input->due_ms = now_ms + delays[input->failures] * 1000;
     if (input->failures + 1 < sizeof(delays) / sizeof(delays[0])) input->failures++;
 }
@@ -705,6 +715,7 @@ int main(int argc, char **argv)
                 inputs[lid].save_deadline = power_uptime() + delay;
             struct lid_watch watch = {.fd = polls[lid].fd, .state = inputs[lid].lid_state,
                                       .save_deadline = inputs[lid].save_deadline,
+                                      .progress = &inputs[lid].progress,
                                       .ac_check = consume_ac_probe(&probe)};
             int result = sleep_with_lock(desktop_lock, SUSPEND_LID, &watch);
             if (result < 0)
@@ -712,9 +723,12 @@ int main(int argc, char **argv)
             if (result > 0 && power_battery().critical) critical_handled = 1;
             long long finished = awake_ms();
             last_activity = (time_t)(finished / 1000);
-            if (result < 0 && still_closed(&watch, 0))
+            if (result < 0 && still_closed(&watch, 0)) {
                 retry_lid(&inputs[lid], finished);
-            else {
+                fprintf(stderr, "Planux: closed lid retry in %lld ms, prior AC=%d, capacity=%d%%\n",
+                        inputs[lid].due_ms - finished, inputs[lid].progress.saw_ac,
+                        power_battery().capacity);
+            } else {
                 hold_until = finished + LID_REOPEN_MS;
                 lid_opened(&inputs[lid]);
                 // A disk restore must wait for a new cycle. Reconcile a

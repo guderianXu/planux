@@ -32,13 +32,20 @@ int main(int argc, char **argv) {
     } else {
         QFile command(QString("/proc/%1/cmdline").arg(parent));
         if (!command.open(QIODevice::ReadOnly)) return 1;
-        const auto bytes=command.read(SudoRequest::limit+1);
+        const auto bytes=command.read(5600);
         const auto request=SudoRequest::parse(bytes);
         id=request.action;
         preview=request.command;
         if (bytes==QByteArrayLiteral("/usr/bin/sudo\0-A\0-p\0plaagent-session\0-v\0")) {
             id="PlaAgent · 会话认证";
             detail="本次解锁期间，PlaAgent 将保持管理员认证。每条命令仍需单独批准。锁屏或注销后需重新验证。";
+        } else if (bytes.startsWith(QByteArrayLiteral("/usr/bin/sudo\0-A\0-p\0plaagent-inline:"))
+                   && bytes.endsWith(QByteArrayLiteral("\0-v\0")) && bytes.count('\0')==5) {
+            const auto payload=bytes.split('\0')[3].mid(int(strlen("plaagent-inline:")));
+            preview=SudoRequest::preview(QByteArray::fromBase64(payload,QByteArray::AbortOnBase64DecodingErrors));
+            if (preview.isEmpty()) return 1;
+            id="PlaAgent · 启用应用内审批";
+            detail="本次命令将以 root 执行。验证后，本机已确认完全访问的前台对话可自动执行 root 命令，其他模式仍逐条审批。锁屏或退出后需重新验证。";
         } else if (!id.isEmpty()) {
             QFile description("/usr/share/planux/actions/"+id+".txt");
             if (!description.open(QIODevice::ReadOnly)) return 1;

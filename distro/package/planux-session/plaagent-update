@@ -1,0 +1,211 @@
+#!/usr/bin/python3 -I
+"""Local, administrator-confirmed PlaAgent client update. Never run the candidate."""
+import argparse
+import fcntl
+import hashlib
+from io import BytesIO
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+
+PROGRAM = '/usr/bin/plaagent-update'
+POLICY = '/usr/sbin/planux-agent-policy'
+CLIENT = Path('/usr/libexec/plaagent')
+BACKUP = CLIENT.with_name('.plaagent.previous')
+LIMIT = 128 * 1024 * 1024
+OWNER = 0
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def validate(data):
+    # Compatibility checks, not proof of provenance. Only install trusted builds.
+    if not (64 <= len(data) <= LIMIT and data[:7] == b'\x7fELF\x02\x01\x01'
+            and data[16:18] in (b'\x02\0', b'\x03\0') and data[18:20] == b'>\0'
+            and b'/plaagent-core\0' in data and b'/usr/libexec/plaagent-web\0' in data):
+        raise ValueError('不是兼容的 Planux x86_64 PlaAgent 客户端')
+    return data
+
+
+def read(path, installed=True):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or not 64 <= info.st_size <= LIMIT:
+            raise ValueError('文件类型或大小异常')
+        if installed and (info.st_uid != OWNER or info.st_mode & 0o6022):
+            raise ValueError('已安装文件权限异常')
+        return validate(stream.read(LIMIT + 1))
+
+
+def runtime_status():
+    active = False
+    current = CLIENT.stat()
+    for proc in Path('/proc').glob('[0-9]*'):
+        try:
+            if os.readlink(proc / 'exe') in (str(CLIENT), str(CLIENT) + ' (deleted)'):
+                active = True
+                if not os.path.samestat(current, (proc / "exe").stat()):
+                    return "旧进程仍在运行，完全退出再启动后加载磁盘版本；旧进程的管理员审批可能不可用"
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+    return '运行中（与磁盘版本一致）' if active else '未检测到运行中的客户端'
+
+
+def commit(operation, before, after, stream):
+    # The privileged side never opens any caller-supplied pathname.
+    if operation not in ('install', 'rollback'):
+        raise ValueError('无效操作')
+    directory = CLIENT.parent
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != OWNER or info.st_mode & 0o022:
+            raise ValueError('安装目录权限异常')
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        data = read(BACKUP) if operation == 'rollback' else validate(stream.read(LIMIT + 1))
+        if digest(data) != after or digest(read(CLIENT)) != before or before == after:
+            raise ValueError('版本已变化，请重新检查')
+        with tempfile.TemporaryDirectory(dir=directory) as work:
+            staged = Path(work) / 'client'
+            with staged.open('xb') as out:
+                out.write(data)
+                out.flush()
+                os.fchmod(out.fileno(), 0o755)
+                os.fsync(out.fileno())
+            if digest(read(staged)) != after:
+                raise ValueError('写入校验失败')
+            old = Path(work) / 'old'
+            os.link(CLIENT, old, follow_symlinks=False)
+            if digest(read(old)) != before:
+                raise ValueError('安装版本已变化')
+            # Preserve the previous rollback image even if the final rename fails.
+            saved = Path(work) / 'previous'
+            if BACKUP.exists():
+                os.link(BACKUP, saved, follow_symlinks=False)
+            os.replace(old, BACKUP)
+            try:
+                os.fsync(fd)
+                os.replace(staged, CLIENT)
+            except OSError:
+                if saved.exists():
+                    os.replace(saved, BACKUP)
+                else:
+                    BACKUP.unlink()
+                os.fsync(fd)
+                raise
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def grant_diagnostics(expected):
+    if digest(read(CLIENT)) != expected:
+        raise ValueError('磁盘客户端已变化，未申请长期授权')
+    try:
+        subprocess.run([POLICY, 'grant-diagnostics'], check=True, cwd='/',
+                       stdin=subprocess.DEVNULL, env={'PATH': '/usr/bin:/bin'})
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError('客户端已就绪，但长期授权未确认；请检查策略工具版本及 status') from error
+    print('已核对长期授权：系统更新状态、日志和缓存占用。')
+
+
+def grant_admin(expected):
+    """Enroll full root trust only after verifying the installed client hash."""
+    if digest(read(CLIENT)) != expected:
+        raise ValueError('磁盘客户端已变化，未申请管理员授权')
+    try:
+        subprocess.run([POLICY, 'enable', 'admin-commands'], check=True, cwd='/',
+                       stdin=subprocess.DEVNULL, env={'PATH': '/usr/bin:/bin'})
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError('客户端已就绪，但长期管理员授权未确认；请检查策略工具 status') from error
+    print('已开启 PlaAgent 长期管理员权限；重启和锁屏不撤销，可在系统设置撤销。')
+
+
+def main(args):
+    # Native admin launchers pass literal argv, not stdin. Consume only a
+    # root-staged file, pinned to both hashes displayed during approval.
+    if (args[:1] == ['install-staged'] and args[3:] in ([], ['--grant-diagnostics'], ['--grant-admin'])
+            and len(args) >= 3 and os.geteuid() == 0):
+        candidate = CLIENT.with_name('.plaagent.candidate')
+        data = read(candidate)
+        if digest(data) != args[2]:
+            raise ValueError('暂存文件与核准摘要不一致')
+        if args[1] != args[2]:
+            commit('install', args[1], args[2], BytesIO(data))
+        if digest(read(CLIENT)) != args[2] or (args[1] != args[2] and digest(read(BACKUP)) != args[1]):
+            raise ValueError('安装结果校验失败')
+        if candidate.exists() and digest(read(candidate)) == args[2]:
+            candidate.unlink()
+        print('安装及备份校验通过。客户端:', runtime_status())
+        if args[3:] == ['--grant-diagnostics']:
+            grant_diagnostics(args[2])
+        elif args[3:] == ['--grant-admin']:
+            grant_admin(args[2])
+        return 0
+    if args[:1] == ['apply'] and len(args) == 4 and os.geteuid() == 0:
+        if args[1] in ('install-with-diagnostics', 'install-with-admin'):
+            if args[2] != args[3]:
+                commit('install', args[2], args[3], sys.stdin.buffer)
+            (grant_admin if args[1] == 'install-with-admin' else grant_diagnostics)(args[3])
+        else:
+            commit(*args[1:], sys.stdin.buffer)
+        return 0
+    parser = argparse.ArgumentParser(description='PlaAgent 本地客户端更新（仅安装可信构建）')
+    commands = parser.add_subparsers(dest='action', required=True)
+    commands.add_parser('check').add_argument('file', type=Path, nargs='?')
+    install = commands.add_parser('install')
+    install.add_argument('file', type=Path)
+    grants = install.add_mutually_exclusive_group()
+    grants.add_argument('--grant-diagnostics', action='store_true',
+                         help='一并长期授权本机 PlaAgent 读取系统更新状态、日志和缓存占用')
+    grants.add_argument('--grant-admin', action='store_true',
+                        help='安装时永久授权 PlaAgent 执行任意 root 命令；非诊断权限，可撤销')
+    commands.add_parser('rollback')
+    opts = parser.parse_args(args)
+    if os.geteuid() == 0:
+        raise ValueError('请使用普通用户运行，安装时会自动请求系统认证')
+    before = digest(read(CLIENT))
+    print('已安装 SHA256:', before)
+    print('可回退 SHA256:', digest(read(BACKUP)) if BACKUP.exists() else '无')
+    if opts.action == 'check':
+        print('客户端:', runtime_status())
+        if not opts.file:
+            return 0
+    data = read(BACKUP) if opts.action == 'rollback' else read(opts.file, False)
+    after = digest(data)
+    print('目标 SHA256:', after, flush=True)
+    grant = opts.action == 'install' and (opts.grant_diagnostics or opts.grant_admin)
+    if before == after and not grant:
+        print('文件一致，无需替换')
+        return 0
+    if opts.action == 'check':
+        print('构建不同，请核实来源和版本后再安装')
+        return 0
+    env = dict(os.environ, SUDO_ASKPASS='/usr/libexec/planux-askpass')
+    if grant:
+        print('同时长期授权 PlaAgent 执行任意 root 命令。受限命令确认仅防误操作，不是安全边界。'
+              if opts.grant_admin else '同时长期授权 PlaAgent 读取系统更新状态、日志和缓存占用，可在系统设置撤销。',
+              flush=True)
+    operation = ('install-with-admin' if opts.grant_admin else 'install-with-diagnostics') if grant else opts.action
+    result = subprocess.run(['/usr/bin/sudo', '-A', '-k', '-p', 'plaagent', '--', PROGRAM,
+                             'apply', operation, before, after], env=env,
+                            input=data if opts.action == 'install' and before != after else b'')
+    if result.returncode:
+        return result.returncode
+    if digest(read(CLIENT)) != after or (before != after and digest(read(BACKUP)) != before):
+        raise ValueError('安装结果校验失败，请检查已安装文件和备份')
+    print('已完成并校验。客户端:', runtime_status())
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))

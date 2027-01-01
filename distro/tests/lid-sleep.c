@@ -997,7 +997,9 @@ static void test_ac_relock(struct lid_watch *lid, int probe, int hybrid)
     revoke_on_wake = lease[1];
     first_alarm_only = 1;
     open_after = 0;
-    assert(power_suspend_by(still_closed, lid, device.save_deadline, probe ? awake + 90 : 0) < 0);
+    device.failures = 3; // several overnight re-locks already happened
+    assert(power_suspend_tracked(still_closed, lid, device.save_deadline,
+                                 probe ? awake + 90 : 0, &device.progress) < 0);
     assert(errno == ECANCELED && !strcmp(transitions, hybrid ? "H" : "M") && closed && !mode);
     contains(LAST_LID, "lock confirmation lost");
     power_set_sleep_lease(-1);
@@ -1005,11 +1007,22 @@ static void test_ac_relock(struct lid_watch *lid, int probe, int hybrid)
     close(lease[1]);
     retry_lid(&device, awake_ms());
     assert(device.save_deadline == 7300 && device.due_ms == awake_ms() + 2000);
+    assert(device.progress.saw_ac && !device.progress.long_sleep && device.failures == 1);
     advance_ms(2000);
 
     assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, lease));
     power_set_sleep_lease(lease[0]);
-    if (probe) {
+    if (probe == 2) {
+        // Adapter removed between the expired receipt and its replacement.
+        fixture(AC_ONLINE, "0");
+        fixture(BAT_STATUS, "Discharging");
+        assert(power_suspend_tracked(still_closed, lid, device.save_deadline, 0,
+                                     &device.progress) == 1);
+        assert(!strcmp(transitions, hybrid ? "HD" : "MD") && alarms == 2);
+        contains(LAST_LID, "disk trigger: AC removed while closed");
+        lid_opened(&device);
+        assert(!device.progress.saw_ac && !device.failures);
+    } else if (probe) {
         // 90-second supervised check followed by an ordinary lid open.
         open_after = 2;
         duration = 397;
@@ -1032,6 +1045,7 @@ static void test_ac_relock(struct lid_watch *lid, int probe, int hybrid)
 
 static void test_powered_lid(struct lid_watch *lid)
 {
+    test_ac_relock(lid, 2, 0);
     test_ac_relock(lid, 1, 0);
     test_ac_relock(lid, 0, 0);
     fixture(AC_ONLINE, "1");
@@ -1047,16 +1061,16 @@ static void test_powered_lid(struct lid_watch *lid)
     awake += 600;
     assert(!consume_ac_probe(&probe));
 
-    // The probe only brings one AC check forward. Unplugging during that
-    // check must keep the ordinary two-hour battery deadline intact.
+    // Unplugging during an early check now protects the closed machine.
     reset(1, "100");
     assert(parse_ac_probe(&probe, "--next-ac-check=90"));
     ram_alarm = 1;
     open_after = 2;
     unplug_after = 1;
-    assert(!power_suspend_by(still_closed, lid, awake + 7200, consume_ac_probe(&probe)));
+    assert(power_suspend_by(still_closed, lid, awake + 7200, consume_ac_probe(&probe)) == 1);
     assert(!consume_ac_probe(&probe));
-    assert(!strcmp(transitions, "MM") && first_alarm == 190 && alarm_at == 7300);
+    assert(!strcmp(transitions, "MD") && first_alarm == 190 && alarms == 1);
+    contains(LAST_LID, "disk trigger: AC removed while closed");
     reset(1, "90");
     assert(!power_suspend_by(still_closed, lid, awake + 7200, awake + 90));
     assert(first_alarm == 7300);
@@ -1203,6 +1217,7 @@ static void test_nvidia_hybrid(struct lid_watch *lid)
     duration = 20;
     assert(power_suspend_later(still_closed, lid) == 1 && !strcmp(transitions, "HHD"));
     contains(LAST_LID, "disk trigger: deadline");
+    test_ac_relock(lid, 2, 1);
     test_ac_relock(lid, 1, 1);
     test_ac_relock(lid, 0, 1);
 

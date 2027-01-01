@@ -441,14 +441,10 @@ def main():
             ready, _, _ = select.select(listeners, [], [], 5)
             if not ready:
                 continue
-            client, address = ready[0].accept()
+            client, _ = ready[0].accept()
             now = time.monotonic()
             recent = [t for t in recent if now-t < 60]
-            try:
-                allowed = (CONF / 'allow').read_text().split()
-            except OSError:
-                allowed = []
-            if (not (CONF / 'enabled').exists() or address[0] not in allowed
+            if (not (CONF / 'enabled').exists()
                     or len(recent) >= 24 or not slots.acquire(False)):
                 client.close()
                 continue

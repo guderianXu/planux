@@ -238,40 +238,7 @@ static int wait_for_login(int auth, int listener)
     return -1;
 }
 
-static int serve(int fd, enum greeter_mode mode, int listener)
-{
-    for (;;) {
-        if (listener >= 0 && wait_for_login(fd, listener) < 0) return 1;
-        char packet[GREETER_NAME_MAX + 1 + GREETER_SECRET_MAX + 1];
-        ssize_t size = recv(fd, packet, sizeof(packet) - 1, MSG_TRUNC);
-        if (size <= 0 || (size_t)size >= sizeof(packet)) {
-            explicit_bzero(packet, sizeof(packet));
-            return 1;
-        }
-
-        packet[size] = '\0';
-        char response = attempt(packet, (size_t)size, mode);
-        explicit_bzero(packet, sizeof(packet));
-        if (response == GREETER_ACCEPTED) {
-            if (enable_lock() < 0) {
-                perror("Planux: enable session lock");
-                return 1;
-            }
-            // A closed authentication channel must not trigger the session.
-            return send(fd, &response, sizeof(response), MSG_NOSIGNAL) == sizeof(response) ? 0 : 1;
-        }
-
-        // A committed password must never be overwritten by a setup retry.
-        if (current_mode() != mode)
-            return 1;
-        struct timespec delay = {.tv_sec = 1};
-        nanosleep(&delay, NULL);
-        if (send(fd, &response, sizeof(response), MSG_NOSIGNAL) != sizeof(response))
-            return 1;
-    }
-}
-
-static int prepare_runtime(uid_t uid, gid_t gid)
+static int prepare_runtime(const char *runtime, uid_t uid, gid_t gid)
 {
     if (mkdir(runtime, 0700) < 0 && errno != EEXIST)
         return -1;
@@ -285,6 +252,62 @@ static int prepare_runtime(uid_t uid, gid_t gid)
     close(fd);
     errno = error;
     return result;
+}
+
+// Best effort, only after PAM, account checks and the greeter handoff succeed.
+// Do not inherit the UI channels, privileged groups or renderer environment.
+static void start_keychain(const char *password)
+{
+    const struct passwd *user = desktop_account();
+    if (!user || user->pw_uid != desktop_uid || strcmp(user->pw_name, account) ||
+        access("/usr/bin/planux-keychain", X_OK) ||
+        prepare_runtime("/run/planux-session", desktop_uid, user->pw_gid)) return;
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair)) return;
+    size_t size = strlen(password);
+    if (send(pair[0], password, size, MSG_NOSIGNAL) == (ssize_t)size && fork() == 0) {
+        gid_t gid = user->pw_gid;
+        if (dup2(pair[1], STDIN_FILENO) < 0 || close_range(3, ~0U, 0) ||
+            setgroups(0, NULL) || setresgid(gid, gid, gid) ||
+            setresuid(desktop_uid, desktop_uid, desktop_uid) ||
+            prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(1);
+        char *env[] = {"HOME=/home/planux", "XDG_RUNTIME_DIR=/run/planux-session", NULL};
+        execle("/usr/bin/planux-keychain", "planux-keychain", "login", (char *)NULL, env);
+        _exit(1);
+    }
+    close(pair[0]);
+    close(pair[1]);
+}
+
+static int serve(int fd, enum greeter_mode mode, int listener)
+{
+    for (;;) {
+        if (listener >= 0 && wait_for_login(fd, listener) < 0) return 1;
+        char packet[GREETER_NAME_MAX + 1 + GREETER_SECRET_MAX + 1];
+        ssize_t size = recv(fd, packet, sizeof(packet) - 1, MSG_TRUNC);
+        if (size <= 0 || (size_t)size >= sizeof(packet)) {
+            explicit_bzero(packet, sizeof(packet));
+            return 1;
+        }
+
+        packet[size] = '\0';
+        char response = attempt(packet, (size_t)size, mode);
+        if (response == GREETER_ACCEPTED) {
+            int ok = !enable_lock() && send(fd, &response, sizeof(response), MSG_NOSIGNAL) == sizeof(response);
+            if (ok) start_keychain(mode == GREETER_SETUP ? packet + strlen(packet) + 1 : packet);
+            explicit_bzero(packet, sizeof(packet));
+            return ok ? 0 : 1;
+        }
+        explicit_bzero(packet, sizeof(packet));
+
+        // A committed password must never be overwritten by a setup retry.
+        if (current_mode() != mode)
+            return 1;
+        struct timespec delay = {.tv_sec = 1};
+        nanosleep(&delay, NULL);
+        if (send(fd, &response, sizeof(response), MSG_NOSIGNAL) != sizeof(response))
+            return 1;
+    }
 }
 
 static int connect_wayland(void)
@@ -366,7 +389,7 @@ int main(void)
         return 1;
     uid_t uid = user->pw_uid;
     gid_t gid = user->pw_gid;
-    if (prepare_runtime(uid, gid) < 0) {
+    if (prepare_runtime(runtime, uid, gid) < 0) {
         perror("Planux: prepare graphical login runtime");
         return 1;
     }

@@ -1,7 +1,13 @@
 config BR2_PACKAGE_PLANUX_KEYCHAIN
-	bool "Planux Keychain (experimental)"
-	depends on BR2_PACKAGE_PLANUX_PLAAGENT_DESKTOP
+	bool "Planux Keychain"
 	select BR2_PACKAGE_OPENSSL
+	select BR2_PACKAGE_QT6BASE_WIDGETS
 	help
-	  Opt in to the native PlaAgent credential store. Unlock manually
-	  in a terminal with planux-keychain before launching PlaAgent.
+	  Native encrypted storage unlocked on local graphical login
+	  and screen unlock. Manual recovery: planux-keychain open.
+
+config BR2_PACKAGE_PLANUX_KEYCHAIN_PLAAGENT
+	bool "Use Planux Keychain for PlaAgent cloud credentials"
+	depends on BR2_PACKAGE_PLANUX_KEYCHAIN && BR2_PACKAGE_PLANUX_PLAAGENT_DESKTOP
+	help
+	  Opt in separately. Existing credentials are not migrated.

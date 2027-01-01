@@ -164,6 +164,15 @@ ColumnLayout {
                             Menu {
                                 id: options
                                 MenuItem {
+                                    text: '查看 YAML 原文'
+                                    onTriggered: sourceDialog.showProfile(tile.info.id)
+                                }
+                                MenuItem {
+                                    text: '订阅文件详情'
+                                    onTriggered: details.showProfile(tile.info.id)
+                                }
+                                MenuSeparator {}
+                                MenuItem {
                                     text: '重命名'
                                     enabled: !backend.busy
                                     onTriggered: root.manage(tile.info, false)
@@ -239,6 +248,136 @@ ColumnLayout {
                             text: tile.info.current ? (backend.running ? '代理' : '启动') : '切换'
                             onClicked: backend.running && tile.info.current ? root.openGroups() : backend.useProfile(tile.info.id, false)
                         }
+                    }
+                }
+            }
+        }
+    }
+    Dialog {
+        id: sourceDialog
+        objectName: 'profileSourceDialog'
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(920, parent.width - 32)
+        height: Math.min(720, parent.height - 32)
+        standardButtons: Dialog.Close
+        function showProfile(id: string) {
+            const selected = backend.profiles.find(p => p.id === id)
+            if (!selected) return
+            const result = backend.profileSource(id)
+            title = 'YAML 原文 — ' + selected.name
+            sourceText.text = result.text || ''
+            sourceText.placeholderText = result.error || ''
+            sourceText.cursorPosition = 0
+            sourceScroll.contentItem.contentY = 0
+            sourceScroll.contentItem.contentX = 0
+            open()
+            sourceText.forceActiveFocus()
+        }
+        onClosed: sourceText.clear()
+        Connections {
+            target: backend
+            function onProfilesChanged() { sourceDialog.close() }
+        }
+        background: Rectangle { radius: 12; color: root.theme.surface; border.color: root.theme.line }
+        contentItem: ColumnLayout {
+            Label {
+                text: '只读 · 原文可能包含节点密码和密钥，请勿公开分享。'
+                color: root.theme.muted
+            }
+            ScrollView {
+                id: sourceScroll
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                TextArea {
+                    id: sourceText
+                    objectName: 'profileSourceText'
+                    readOnly: true
+                    selectByMouse: true
+                    textFormat: TextEdit.PlainText
+                    wrapMode: TextEdit.NoWrap
+                    font.family: 'monospace'
+                    color: root.theme.ink
+                    placeholderTextColor: root.theme.muted
+                    background: Rectangle { color: root.theme.surface; border.color: root.theme.line }
+                }
+            }
+        }
+    }
+    Dialog {
+        id: details
+        objectName: 'profileDetails'
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(500, parent.width - 32)
+        height: Math.min(510, parent.height - 32)
+        title: '订阅文件详情'
+        standardButtons: Dialog.Close
+        property string key
+        property var card: ({})
+        property var file: ({})
+        function showProfile(id: string) {
+            const selected = backend.profiles.find(p => p.id === id)
+            if (!selected) return
+            key = id
+            card = selected
+            file = backend.profileDetails(id)
+            open()
+        }
+        Connections {
+            target: backend
+            function onProfilesChanged() { details.close() }
+        }
+        background: Rectangle { radius: 12; color: root.theme.surface; border.color: root.theme.line }
+        contentItem: ScrollView {
+            id: scroll
+            clip: true
+            contentWidth: availableWidth
+            ColumnLayout {
+                width: scroll.availableWidth - 14
+                spacing: 10
+                Repeater {
+                    model: {
+                        const c = details.card, f = details.file
+                        const rows = [['名称', c.name], ['来源', c.remote ? (f.host || '远程订阅') : '本地导入'],
+                                      ['上次更新', c.updated || '暂无记录']]
+                        if (c.remote) {
+                            rows.push(['已用 / 总量', c.total ? root.amount(c.used) + ' / ' + root.amount(c.total) : '未提供'])
+                            if (c.total) rows.push(['剩余流量', root.amount(Math.max(0, c.total - c.used))])
+                            rows.push(['到期日期', c.expiry || '未提供'])
+                        }
+                        if (f.status) rows.push(['文件状态', f.status])
+                        else if (f.path) {
+                            rows.push(['配置统计', f.proxies + ' 个节点 · ' + f['proxy-groups'] + ' 个策略组 · ' + f.rules + ' 条规则'],
+                                      ['节点提供器', String(f['proxy-providers'])])
+                        }
+                        if (f.path) rows.push(['文件大小', root.amount(f.bytes)], ['修改时间', f.modified], ['本地路径', f.path])
+                        return rows
+                    }
+                    delegate: RowLayout {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Label { Layout.preferredWidth: 96; Layout.alignment: Qt.AlignTop; color: root.theme.muted; text: modelData[0] }
+                        Label {
+                            Layout.fillWidth: true
+                            color: root.theme.ink
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WrapAnywhere
+                            text: modelData[1] || '—'
+                        }
+                    }
+                }
+                Action {
+                    text: '在访达中显示'
+                    visible: typeof planuxFinder !== 'undefined' && !!details.file.path
+                    enabled: visible && !planuxFinder.pending
+                    onClicked: {
+                        const path = backend.profileDetails(details.key).path
+                        details.close()
+                        if (path) planuxFinder.reveal(path)
                     }
                 }
             }

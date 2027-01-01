@@ -46,4 +46,6 @@ if "$work/measure" /etc; then exit 1; fi
 if (( EUID != 0 )) && "$work/measure"; then exit 1; fi
 c++ -std=c++17 -Wall -Wextra -Werror -I"$ui" "$distro/tests/system-log-reader.cpp" -o "$work/log-reader"
 (cd "$work" && ./log-reader)
+python3 -I "$distro/tests/agent-policy.py"
+python3 -I "$distro/tests/plaagent-update.py"
 echo "Planux authorization checks passed"

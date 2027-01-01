@@ -56,7 +56,13 @@ int power_hibernate(void);
 /* A positive timeout lets late firmware events cancel a retry immediately. */
 typedef int (*power_lid_check)(void *lid, int timeout_ms);
 int power_suspend_later(power_lid_check lid_closed, void *lid);
-/* Absolute boot times. An earlier AC check never advances the disk deadline. */
+/* One physical close, including retries with a new lock receipt. */
+struct lid_progress {
+    int saw_ac;
+    int long_sleep;
+};
+int power_suspend_tracked(power_lid_check lid_closed, void *lid, time_t deadline,
+                          time_t ac_check, struct lid_progress *progress);
 int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline, time_t ac_check);
 
 #endif

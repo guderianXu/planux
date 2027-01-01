@@ -5,7 +5,7 @@ PLANUX_PLADESK_SITE = $(PLANUX_PLADESK_SOURCE_DIR)
 PLANUX_PLADESK_SITE_METHOD = local
 PLANUX_PLADESK_SUPPORTS_IN_SOURCE_BUILD = NO
 PLANUX_PLADESK_CMAKE_BACKEND = ninja
-PLANUX_PLADESK_DEPENDENCIES = planux-desktop-preview planux-freerdp3 libsecret \
+PLANUX_PLADESK_DEPENDENCIES = planux-desktop-preview planux-freerdp3 planux-keychain \
 	qt6base qt6declarative qt6svg qt6wayland host-wayland wayland wayland-protocols \
 	host-pkgconf openssl ffmpeg libxcb alsa-lib
 PLANUX_PLADESK_CONF_OPTS = -DQT_HOST_PATH=$(HOST_DIR) \

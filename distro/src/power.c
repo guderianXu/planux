@@ -988,6 +988,14 @@ static int powered_lid(int eligible, struct battery battery)
 
 int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline, time_t ac_check)
 {
+    struct lid_progress progress = {0};
+    return power_suspend_tracked(lid_closed, lid, deadline, ac_check, &progress);
+}
+
+int power_suspend_tracked(power_lid_check lid_closed, void *lid, time_t deadline,
+                          time_t ac_check, struct lid_progress *progress)
+{
+    progress->long_sleep = 0;
     int fd = lock_transition();
     if (fd < 0) {
         if (lid_closed) power_lid_status("sleep transition unavailable", errno);
@@ -1024,6 +1032,14 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline, tim
         time_t now = power_uptime();
         int reserve = lid_closed ? battery.lid_reserve : battery.critical;
         int keep_memory = powered_lid(nvidia_lid, battery);
+        if (keep_memory) progress->saw_ac = 1;
+        // A closed laptop being unplugged may be going into a bag. The
+        // powered state survives a stale lock receipt, not a physical open.
+        if (nvidia_lid && progress->saw_ac && battery.present && battery.discharging &&
+            !battery.external_power && !reserve && now < deadline) {
+            deadline = now;
+            cycle.disk_reason = "AC removed while closed";
+        }
         if (keep_memory && now >= ac_check) {
             // Do not move the battery deadline. An unplug after that deadline
             // must save on the very next wake, including an early one.
@@ -1116,8 +1132,10 @@ int power_suspend_by(power_lid_check lid_closed, void *lid, time_t deadline, tim
         int settle = slept == SUSPEND_FAILED && !fallback ? 0 : LID_SETTLE_MS;
         // A long suspend may resume the input device after the alarm or
         // power controller. An open event ends this wait immediately.
-        if ((slept == WOKE_EARLY || slept == WOKE_AT_DEADLINE) && report.duration >= 30000)
+        if ((slept == WOKE_EARLY || slept == WOKE_AT_DEADLINE) && report.duration >= 30000) {
+            progress->long_sleep = 1;
             settle = LID_LONG_WAKE_MS;
+        }
         if (lid_closed && !lid_closed(lid, settle)) break;
         if (lid_closed && slept == WOKE_EARLY) {
             note_closed_wake(&cycle, &report);

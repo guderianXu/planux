@@ -99,6 +99,18 @@ int checkInterface(QGuiApplication &app, QQmlApplicationEngine &engine, Controll
         if (!shots.isEmpty() &&
             !window->grabWindow().save(QDir(shots).filePath(QString("profiles-%1.png").arg(w))))
             return 38;
+        auto *viewer = window->findChild<QObject *>("profileSourceDialog");
+        auto *text = window->findChild<QObject *>("profileSourceText");
+        if (!viewer || !text || !QMetaObject::invokeMethod(viewer, "showProfile", Q_ARG(QString, QStringLiteral("second"))) ||
+            !viewer->property("visible").toBool() || !text->property("readOnly").toBool() ||
+            text->property("placeholderText").toString().isEmpty()) return 118;
+        QMetaObject::invokeMethod(viewer, "close");
+        auto *details = window->findChild<QObject *>("profileDetails");
+        const QString id = w == 800 ? "first" : "second";
+        if (!details || !QMetaObject::invokeMethod(details, "showProfile", Q_ARG(QString, id)) ||
+            !details->property("visible").toBool() || details->property("key").toString() != id) return 116;
+        app.processEvents();
+        QMetaObject::invokeMethod(details, "close");
     }
     // Exercise delegates and filtering without connecting to a running core.
     const auto fixture = QJsonDocument::fromJson(R"([

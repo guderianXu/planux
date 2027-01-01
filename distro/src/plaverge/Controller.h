@@ -205,6 +205,8 @@ class Controller : public QObject {
     Q_INVOKABLE void setLogLevel(QString level);
     Q_INVOKABLE QString directory(QString key) const;
     Q_INVOKABLE void openDirectory(QString key);
+    Q_INVOKABLE QVariantMap profileDetails(const QString &id) const;
+    Q_INVOKABLE QVariantMap profileSource(const QString &id) const;
     Q_INVOKABLE QString runtimeYaml() const;
     Q_INVOKABLE QString diagnostics() const;
     Q_INVOKABLE void copyText(const QString &text);

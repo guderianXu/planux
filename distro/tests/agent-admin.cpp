@@ -9,6 +9,15 @@
 #include <fcntl.h>
 
 int main() {
+    assert(diagnostic({"/usr/bin/planux-update","status"})=="update-status");
+    assert(diagnostic({"/usr/bin/planux-admin","system-space"})=="system-space");
+    assert(diagnostic({"/usr/bin/planux-admin","system-logs"}).isEmpty());
+    assert(diagnostic({"/usr/bin/planux-update","status",""}).isEmpty());
+    assert(diagnostic({"/usr/bin/planux-update","trial"}).isEmpty());
+    assert(diagnostic({"/bin/planux-update","status"}).isEmpty());
+    assert(diagnostic({"/usr/bin/planux-admin","deploy-pladesk"})=="deploy-pladesk");
+    assert(diagnostic({"/usr/bin/planux-admin","deploy-pladesk","extra"}).isEmpty());
+    assert(diagnostic({"/usr/bin/install","deploy-pladesk"}).isEmpty());
     QTemporaryDir dir;
     assert(dir.isValid());
     QFile stub(dir.filePath("mock"));
@@ -16,6 +25,7 @@ int main() {
     stub.write(R"(#!/bin/dash
 set -eu
 cd "${0%/*}"
+if test "$1" = -k; then rm -f timestamp; exit 0; fi
 case "$1:$2" in
  --review:/usr/bin/id)
     echo review >>events
@@ -23,7 +33,10 @@ case "$1:$2" in
     if test -e hold; then exec /bin/sleep 3; fi
     echo approved;;
  -A:-p)
-    test "$*" = '-A -p plaagent-session -v'
+    case "$3" in
+      plaagent-inline:*) test "$4" = -v;;
+      *) test "$*" = '-A -p plaagent-session -v';;
+    esac
     echo password >>events
     test ! -e cancel || exit 1
     : > timestamp;;
@@ -64,6 +77,42 @@ esac
     assert(!session.validated.isValid());
     touch("cancel"); assert(run()==126);
     assert(QFile::remove(dir.filePath("cancel")) && run()==0);
+    // Core alone must not bypass the system review, even after validation.
+    const auto args=QByteArrayLiteral("/usr/bin/id\0空 格\0\0");
+    const auto id=QByteArray(32,'a');
+    const auto request=QByteArray(1,'\0')+id+args;
+    assert(run(request)==126);
+    int gui[2];
+    assert(!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,gui));
+    session.reviews.gui=gui[1];
+    int service[2],client[2];
+    assert(!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,service));
+    assert(!socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,client));
+    assert(packet(service[0],"Ostatus") && packet(service[0],QByteArrayLiteral("X\0")));
+    assert(receiveDiagnostic(service[1],client[1],session.reviews)==0);
+    char response[16];
+    assert(recv(client[0],response,sizeof response,0)==7 && QByteArray(response,7)=="Ostatus");
+    assert(packet(service[0],"invalid"));
+    assert(receiveDiagnostic(service[1],client[1],session.reviews)==126);
+    close(service[0]);
+    assert(receiveDiagnostic(service[1],client[1],session.reviews)==126);
+    close(service[1]); close(client[0]); close(client[1]);
+    timespec now{};
+    assert(!clock_gettime(CLOCK_BOOTTIME,&now));
+    // Even a valid policy-only receipt cannot run a non-diagnostic through sudo.
+    assert(packet(gui[0],id+'\n'+QByteArray::number(qint64(now.tv_sec))+"\npolicy:"+SudoRequest::preview(args).toUtf8()));
+    assert(run(request)==126);
+    auto approve=[&](int age=0) {
+        assert(packet(gui[0],id+'\n'+QByteArray::number(qint64(now.tv_sec)-age)+'\n'+SudoRequest::preview(args).toUtf8()));
+    };
+    approve(30); assert(run(request)==126);
+    approve(); assert(run(request+QByteArrayLiteral("extra\0"))==126);
+    assert(packet(gui[0],QByteArray(32,'b')+"\n0\nold"));
+    approve(); assert(run(request)==0);
+    assert(run(request)==126); // consumed, never replayable
+    approve(); assert(run(request)==0);
+    close(gui[0]);
+    assert(run(request)==126);
     touch("hold");
     std::thread lock([&]{ usleep(250000); close(lease[1]); });
     assert(run()==126);
@@ -71,5 +120,5 @@ esac
     assert(!live(-1));
     QFile events(dir.filePath("events"));
     assert(events.open(QIODevice::ReadOnly));
-    assert(events.readAll()=="review\npassword\nexecute\nreview\nexecute\nreview\nreview\npassword\nreview\npassword\nexecute\nreview\n");
+    assert(events.readAll()=="review\npassword\nexecute\nreview\nexecute\nreview\nreview\npassword\nreview\npassword\nexecute\npassword\nexecute\nexecute\nreview\n");
 }

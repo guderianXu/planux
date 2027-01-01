@@ -300,6 +300,14 @@ items:
     if (!loadProfiles() || entries.size() != 2 || profileName() != "Test" || interval() != 60 || due(4599) ||
         !due(4600) || read("old/profiles.yaml") != source.trimmed())
         return 53;
+    const auto local = entries.at(0).toObject();
+    const auto raw = profileSource(local["id"].toString()).value("text").toString();
+    if (raw.isEmpty() || raw.toUtf8() != read(snapshot(local)) ||
+        !profileSource("missing").contains("error")) return 117;
+    const auto localDetails = profileDetails(entries.at(0).toObject()["id"].toString());
+    if (localDetails.value("proxies").toInt() != 1 || !profileDetails("missing").isEmpty() ||
+        profileDetails(active).value("host").toString() != "example.invalid" ||
+        QJsonDocument::fromVariant(profileDetails(active)).toJson().contains("token")) return 115;
     const auto original = read("profiles.json");
     migrateProfiles(old);
     if (read("profiles.json") != original || running() || busy)

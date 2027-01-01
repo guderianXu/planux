@@ -31,6 +31,8 @@ define PLANUX_SESSION_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0644 $(@D)/sudo.pam $(TARGET_DIR)/etc/pam.d/sudo
 	$(INSTALL) -D -m 0440 $(@D)/sudoers-planux $(TARGET_DIR)/etc/sudoers.d/planux-session
 	$(INSTALL) -D -m 0755 $(@D)/planux-admin $(TARGET_DIR)/usr/bin/planux-admin
+	$(INSTALL) -D -m 0755 $(@D)/planux-agent-policy $(TARGET_DIR)/usr/sbin/planux-agent-policy
+	$(INSTALL) -D -m 0755 $(@D)/plaagent-update $(TARGET_DIR)/usr/bin/plaagent-update
 endef
 
 # A cached build must also pick up key rotation and opt-out. Only copy the

@@ -411,3 +411,46 @@ void Controller::update(QString value) {
         launch();
     });
 }
+
+QVariantMap Controller::profileSource(const QString &id) const {
+    const auto name = snapshot(entry(id));
+    QFile file(dir.filePath(name));
+    const QFileInfo info(file);
+    if (name.isEmpty() || info.isSymLink() || !info.isFile())
+        return {{"error", "没有本地 YAML 文件，请先更新订阅"}};
+    if (!file.open(QIODevice::ReadOnly)) return {{"error", "无法打开订阅文件"}};
+    constexpr int limit = 8 * 1024 * 1024;
+    const auto data = file.read(limit + 1);
+    if (file.error() != QFile::NoError) return {{"error", "读取订阅文件失败"}};
+    if (data.size() > limit) return {{"error", "文件超过 8 MiB，请通过订阅文件详情在访达中打开"}};
+    if (data.isEmpty()) return {{"error", "订阅文件为空"}};
+    return {{"text", QString::fromUtf8(data)}};
+}
+
+QVariantMap Controller::profileDetails(const QString &id) const {
+    const auto item = entry(id);
+    if (item.isEmpty()) return {};
+    QVariantMap result{{"host", QUrl(item["url"].toString()).host()},
+                       {"status", "暂无本地文件，请先更新订阅"}};
+    const auto name = snapshot(item);
+    QFile file(dir.filePath(name));
+    const QFileInfo info(file);
+    if (name.isEmpty() || info.isSymLink() || !info.isFile()) return result;
+    result.insert("path", info.absoluteFilePath());
+    result.insert("bytes", info.size());
+    result.insert("modified", info.lastModified().toString("yyyy-MM-dd HH:mm:ss"));
+    result.insert("status", "无法读取配置文件");
+    if (!file.open(QIODevice::ReadOnly)) return result;
+    const auto data = file.read(8388609);
+    if (data.size() > 8388608 || file.error() != QFile::NoError) return result;
+    try {
+        const auto doc = YAML::Load(data.toStdString());
+        if (!doc.IsMap()) return result;
+        for (auto key : {"proxies", "proxy-groups", "rules", "proxy-providers"})
+            result.insert(key, int(doc[key].size()));
+        result.remove("status");
+    } catch (const YAML::Exception &) {
+        result.insert("status", "无法解析 YAML 文件");
+    }
+    return result;
+}
