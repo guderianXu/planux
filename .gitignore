@@ -14,3 +14,6 @@
 *.o
 __pycache__/
 *.pyc
+
+# Local PlaAgent Windows SDKs and libraries
+/deps/plaagent-windows/
